@@ -3143,6 +3143,7 @@ dependencies = [
  "oxideav-speex",
  "percent-encoding",
  "rayon",
+ "regex",
  "serde",
  "serde_json",
  "ts-rs",

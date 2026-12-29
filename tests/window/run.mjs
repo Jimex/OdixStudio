@@ -148,6 +148,8 @@ class App {
     if (text) await this.type(text);
     else await this.key('Delete', 46);
   }
+  /** Chooses in a drop-down list, whose own menu isn't part of the page. */
+  choose = (find, value) => this.js(`(()=>{const s=${find};Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(s,${JSON.stringify(value)});s.dispatchEvent(new Event('change',{bubbles:true}))})()`);
   /** The text editor that is in view. */
   editor = `[...document.querySelectorAll('.monaco .view-lines')].find(e=>e.offsetParent)`;
   /** Puts the cursor at the end of the text and types. */
@@ -295,8 +297,31 @@ async function words(dir) {
   ok('links in the preview');
 
   await app.click(app.field('Filter headwords'));
-  await app.type('NAP');
-  await app.until(async () => (await app.rows()).length === 1, 'the filter');
+  await app.type('CAT');
+  const how = value => app.choose(app.field('How headwords match'), value);
+  const listed = (rows, what) => app.until(async () => (await app.rows()).join() === rows, what);
+  await listed('cat nap', 'what starts with it');
+  await how('exact');
+  await listed('', 'no entry of just this word');
+  await app.replace(app.field('Filter headwords'), 'Bee');
+  await listed('bee,bee,bee', 'the exact word');
+  await how('starts');
+  await app.replace(app.field('Filter headwords'), 'NAP');
+  await listed('', 'nothing that starts with it');
+  await how('contains');
+  await listed('cat nap', 'what contains it');
+  await app.picture('filter');
+  await how('regex');
+  await app.replace(app.field('Filter headwords'), '^(bee|P.t)$');
+  await listed('bee,bee,bee,pet', 'what fits the regular expression');
+  await app.type('(');
+  await app.until(async () => (await app.js(`document.querySelector('.filter .bad')?.textContent`)) === 'Unclosed group', 'what is wrong with it');
+  await app.picture('regex');
+  await listed('bee,bee,bee,pet', 'the list as it was');
+  await app.replace(app.field('Filter headwords'), 'NAP');
+  await app.until(() => app.js(`!document.querySelector('.filter .bad')`), 'no problem any more');
+  await how('ends');
+  await listed('cat nap', 'what ends with it');
   assert.match(await app.js(`document.querySelector('footer').textContent`), /^1 of 7 entries/);
   await app.replace(app.field('Filter headwords'), '');
   await app.until(async () => (await app.rows()).length === 7, 'the whole list');
@@ -604,6 +629,7 @@ async function large(dir) {
   await app.type('word 1');
   await app.until(async () => (await app.js(visible))[0] === 'word 100000', 'the first row of a filter');
   await app.replace(app.field('Filter headwords'), '9999');
+  await app.choose(app.field('How headwords match'), 'contains');
   // The selected entry has 9999 in it and stays in view.
   await app.until(async () => (await app.js(visible)).at(-1) === `word ${many - 1}`, 'the selected entry in a filter');
   await app.until(async () => /^\d+ of 330,000/.test(await app.js(`${seen('footer')}[0].textContent`)), 'the filter');
@@ -733,7 +759,7 @@ async function solution(dir) {
   await menu('Second', 'Move to group…');
   await app.until(() => app.js(`!!document.querySelector('dialog select')`), 'the groups');
   await app.picture('move');
-  await app.js(`(()=>{const s=document.querySelector('dialog select');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(s,'');s.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+  await app.choose(`document.querySelector('dialog select')`, '');
   await app.button('Move');
   await shows(['▾ Old', '▾ Inner', '  words <', 'Second'], 'the project in no group');
   await app.click(node('Inner'));

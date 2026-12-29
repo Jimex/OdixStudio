@@ -14,7 +14,7 @@ import {Redirects} from './Redirects';
 import {Settings, type SettingsHandle} from './Settings';
 import {Snapshots, when} from './Snapshots';
 import {type Doc, TextEditor} from './TextEditor';
-import type {Changed, CheckResult, Draft, EntryDetail, Generation, ListView, ProjectState, Recovered, Status, Unsaved} from './types';
+import type {Changed, CheckResult, Draft, EntryDetail, Generation, ListView, Match, ProjectState, Recovered, Status, Unsaved} from './types';
 import type {ListHandle} from './VirtualList';
 
 export interface ProjectHandle {
@@ -32,6 +32,8 @@ const PARTS: Record<string, string> = {
   entry_header: 'Before each entry',
   entry_footer: 'After each entry',
 };
+/** How a headword has to match the filter. */
+const MATCHES: Record<Match, string> = {starts: 'Starts with', contains: 'Contains', ends: 'Ends with', exact: 'Exact', regex: 'Regex'};
 /** Minutes between snapshots while the project is open. */
 const SNAPSHOT_EVERY = 30;
 
@@ -56,6 +58,10 @@ export function ProjectPane({project, first, list, active, onRenamed, onStatus, 
   const [state, setState] = useState(first);
   const [view, viewRef, setView] = useLive(list);
   const [query, setQuery] = useState('');
+  const [match, setMatch] = useState<Match>('starts');
+  // Why the filter can't be used, such as half a regular expression. The list stays as it was.
+  const [filterProblem, setFilterProblem] = useState<string | null>(null);
+  const filters = useRef(0);
   const [viewFilter, setViewFilter] = useState('');
   const [status, setStatus] = useState<Status | null>(null);
   // `entry` is what is saved, `draft` what is in the editor.
@@ -217,6 +223,8 @@ export function ProjectPane({project, first, list, active, onRenamed, onStatus, 
     const position = e && (await api.position(project, e.uid));
     setState(s);
     setQuery('');
+    filters.current++;
+    setFilterProblem(null);
     setStatus(null);
     setViewFilter(`refreshed ${l.gen}`);
     setView(l);
@@ -306,17 +314,20 @@ export function ProjectPane({project, first, list, active, onRenamed, onStatus, 
     });
   };
 
-  const filter = (query: string, status: Status | null) => {
+  const filter = (query: string, match: Match, status: Status | null) => {
     setQuery(query);
+    setMatch(match);
     setStatus(status);
-    void api.filter(project, query, status).then(async v => {
+    const n = ++filters.current;
+    void api.filter(project, query, match, status).then(async v => {
+      if (n === filters.current) setFilterProblem(null);
       if (!v) return;
       const uid = entryRef.current?.uid;
       const position = uid ? await api.position(project, uid) : null;
       newerView(v);
-      setViewFilter(`${status ?? ''} ${query}`);
+      setViewFilter(`${query && match} ${status ?? ''} ${query}`);
       if (uid) setPicked({uid, position});
-    }, e => setProblem(failure(e).message));
+    }, e => n === filters.current && setFilterProblem(failure(e).message));
   };
 
   const follow = (link: string) => {
@@ -458,18 +469,22 @@ export function ProjectPane({project, first, list, active, onRenamed, onStatus, 
       <main>
         <aside>
           <div className="filter">
-            <input ref={filterRef} type="search" value={query} onChange={e => filter(e.target.value, status)} placeholder="Filter headwords" aria-label="Filter headwords" title="Ctrl+P" spellCheck={false}
+            <input ref={filterRef} type="search" value={query} onChange={e => filter(e.target.value, match, status)} placeholder="Filter headwords" aria-label="Filter headwords" aria-invalid={!!filterProblem} title="Ctrl+P" spellCheck={false}
               onKeyDown={e => {
                 if (e.key === 'ArrowDown') {
                   e.preventDefault();
                   listRef.current?.focus();
                 }
               }} />
-            <select value={status ?? ''} onChange={e => filter(query, (e.target.value || null) as Status | null)} aria-label="Filter by status">
-              <option value="">All</option>
+            <select value={match} onChange={e => filter(query, e.target.value as Match, status)} aria-label="How headwords match" title={match === 'regex' ? 'Fits any part of a headword as it is written; ^ and $ are its start and end' : 'Upper and lower case and the like count as in the dictionary’s settings'}>
+              {(Object.keys(MATCHES) as Match[]).map(m => <option key={m} value={m}>{MATCHES[m]}</option>)}
+            </select>
+            <select value={status ?? ''} onChange={e => filter(query, match, (e.target.value || null) as Status | null)} aria-label="Filter by status">
+              <option value="">Any status</option>
               <option value="none">No status</option>
               {(['draft', 'needs-review', 'done'] as const).map(s => <option key={s} value={s}>{STATUS[s]}</option>)}
             </select>
+            {filterProblem && <span className="bad" role="alert">{filterProblem}</span>}
           </div>
           <EntryList ref={listRef} project={project} view={view} filter={viewFilter} selected={picked?.uid ?? null} position={picked?.position ?? null} onSelect={select} />
           <footer>

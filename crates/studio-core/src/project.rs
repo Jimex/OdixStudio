@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::drafts::{Recovered, Session, Unsaved};
-use crate::list::{Index, ListView, Row};
+use crate::list::{Index, ListView, Match, Query, Row};
 use crate::media::{content_type, copy_files, Listing, Media, MediaFiles, MediaSource};
 use crate::preview::{base_path, host_page, Preview, Renderer};
 use crate::redirects::{RedirectRow, RedirectTarget, RedirectView, Redirects};
@@ -197,7 +197,7 @@ pub struct CheckResult {
 
 struct View {
     gen: u64,
-    query: String,
+    query: Query,
     status: Option<EntryStatus>,
     rows: Arc<Vec<u32>>,
 }
@@ -239,7 +239,7 @@ impl OpenProject {
     pub(crate) fn new(project: Project) -> Result<OpenProject> {
         let m = project.manifest();
         let index = Index::load(project.db(), m.dictionary.key_rules())?;
-        let rows = index.filter("", None, &|| false).unwrap_or_default();
+        let rows = index.filter(&Query::all(), None, &|| false).unwrap_or_default();
         Ok(OpenProject {
             id: m.project_id,
             manifest: project.manifest_path().to_owned(),
@@ -249,7 +249,7 @@ impl OpenProject {
             listing: Mutex::default(),
             redirects: Mutex::default(),
             index: RwLock::new(index),
-            view: Mutex::new(View { gen: 1, query: String::new(), status: None, rows }),
+            view: Mutex::new(View { gen: 1, query: Query::all(), status: None, rows }),
             views: AtomicU64::new(1),
             pages: Mutex::default(),
             page_count: AtomicU64::new(0),
@@ -279,19 +279,21 @@ impl OpenProject {
         ListView { gen: v.gen, total: v.rows.len(), first: index.rows(&v.rows, 0, FIRST_ROWS) }
     }
 
-    /// Shows only entries whose headword contains `query` and that have this status. `None` when
-    /// a newer call came in the meantime.
-    pub fn filter(&self, query: &str, status: Option<Status>) -> Option<ListView> {
+    /// Shows only entries whose headword matches `query` and that have this status. `None` when
+    /// a newer call came in the meantime. A regular expression that can't be used fails and leaves
+    /// the list as it is.
+    pub fn filter(&self, query: &str, how: Match, status: Option<Status>) -> Result<Option<ListView>> {
+        let index = self.index.read().unwrap_or_else(|e| e.into_inner());
+        let query = Query::new(query, how, index.rules())?;
         let gen = self.views.fetch_add(1, Ordering::SeqCst) + 1;
         let status = status.map(EntryStatus::from);
-        let index = self.index.read().unwrap_or_else(|e| e.into_inner());
-        let rows = index.filter(query, status, &|| self.views.load(Ordering::SeqCst) > gen)?;
+        let Some(rows) = index.filter(&query, status, &|| self.views.load(Ordering::SeqCst) > gen) else { return Ok(None) };
         let mut v = locked(&self.view);
         if v.gen > gen {
-            return None;
+            return Ok(None);
         }
-        *v = View { gen, query: query.to_owned(), status, rows };
-        Some(ListView { gen, total: v.rows.len(), first: index.rows(&v.rows, 0, FIRST_ROWS) })
+        *v = View { gen, query, status, rows };
+        Ok(Some(ListView { gen, total: v.rows.len(), first: index.rows(&v.rows, 0, FIRST_ROWS) }))
     }
 
     /// Rows of the view `gen`; `None` when it isn't the newest any more.
@@ -816,8 +818,8 @@ impl OpenProject {
         *self.renderer.write().unwrap_or_else(|e| e.into_inner()) = renderer;
         *self.media.write().unwrap_or_else(|e| e.into_inner()) = media;
         let gen = self.views.fetch_add(1, Ordering::SeqCst) + 1;
-        let rows = index.filter("", None, &|| false).unwrap_or_default();
-        *locked(&self.view) = View { gen, query: String::new(), status: None, rows };
+        let rows = index.filter(&Query::all(), None, &|| false).unwrap_or_default();
+        *locked(&self.view) = View { gen, query: Query::all(), status: None, rows };
         Ok(())
     }
 

@@ -97,9 +97,9 @@ aside { border-right: 1px solid var(--line); }
 .menu { position: fixed; z-index: 10; display: flex; flex-direction: column; min-width: 170px; padding: 4px; background: var(--field); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 4px 16px #0003; }
 .menu button { border: 0; background: none; text-align: left; padding: 4px 10px; }
 .menu button:is(:hover, :focus):enabled { background: var(--picked); outline: none; }
-.filter { display: flex; gap: 6px; padding: 8px; }
-.filter input { flex: 1; }
-.filter select { width: 82px; }
+.filter { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 8px; }
+.filter input, .filter .bad { grid-column: 1 / 3; }
+.filter [aria-invalid='true'] { border-color: light-dark(#a3281c, #ef9a90); }
 .list { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; background: var(--field); border-block: 1px solid var(--line); contain: strict; }
 .row { position: absolute; inset: 0 0 auto; height: 26px; padding: 0 8px; display: flex; align-items: center; gap: 8px; cursor: default; user-select: none; }
 .row.selected { background: var(--picked); }

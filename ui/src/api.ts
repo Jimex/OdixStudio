@@ -1,7 +1,7 @@
 // The backend's commands. Every one about a project names it: the backend has no current project.
 import {Channel, invoke} from '@tauri-apps/api/core';
 import type {
-  Changed, CheckResult, Draft, EntryDetail, Generation, ImportResult, JobProgress, ListView, MediaFiles, MediaSource, NewProject, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Row, Settings, SnapshotInfo,
+  Changed, CheckResult, Draft, EntryDetail, Generation, ImportResult, JobProgress, ListView, Match, MediaFiles, MediaSource, NewProject, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Row, Settings, SnapshotInfo,
   SolutionView, Status, TemplateText, Unsaved,
 } from './types';
 
@@ -61,7 +61,7 @@ export const api = {
 
   state: (project: string) => invoke<ProjectState>('project_state', {project}),
   list: (project: string) => invoke<ListView>('list', {project}),
-  filter: (project: string, query: string, status: Status | null) => invoke<ListView | null>('filter', {project, query, status}),
+  filter: (project: string, query: string, how: Match, status: Status | null) => invoke<ListView | null>('filter', {project, query, how, status}),
   rows: (project: string, gen: number, start: number, count: number) => invoke<Row[] | null>('rows', {project, gen, start, count}),
   entry: (project: string, uid: string) => invoke<EntryDetail | null>('entry', {project, uid}),
   position: (project: string, uid: string) => invoke<number | null>('position', {project, uid}),

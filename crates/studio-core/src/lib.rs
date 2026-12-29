@@ -18,7 +18,7 @@ mod tests;
 
 pub use drafts::{Recovered, Unsaved};
 pub use jobs::{Cancel, JobProgress, Reporter};
-pub use list::{ListView, Row};
+pub use list::{ListView, Match, Row};
 pub use media::{Media, MediaFile, MediaFiles, MediaSource};
 pub use preview::{Preview, PREVIEW_CSP};
 pub use project::{Changed, CheckResult, Draft, EntryDetail, Generation, OpenProject, MissingFile, ProjectState, SnapshotInfo, Status, TemplateText};
@@ -49,6 +49,7 @@ mod bindings {
             out.push_str("\n\n");
         };
         add(crate::Status::decl());
+        add(crate::Match::decl());
         add(crate::Row::decl());
         add(crate::ListView::decl());
         add(crate::EntryDetail::decl());

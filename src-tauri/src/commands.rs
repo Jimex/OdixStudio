@@ -7,7 +7,7 @@ use std::sync::{Mutex, PoisonError};
 
 use serde::Serialize;
 use studio_core::{
-    Cancel, Changed, CheckResult, Draft, EntryDetail, Error, Generation, ImportResult, JobProgress, ListView, MediaFiles, MediaSource, NewProject, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Reporter,
+    Cancel, Changed, CheckResult, Draft, EntryDetail, Error, Generation, ImportResult, JobProgress, ListView, Match, MediaFiles, MediaSource, NewProject, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Reporter,
     Row, Settings, SnapshotInfo, SolutionView, Status, Studio, TemplateText, Unsaved, Uuid,
 };
 use tauri::ipc::{Channel, Invoke};
@@ -157,8 +157,8 @@ fn list(studio: State<Studio>, project: Uuid) -> Answer<ListView> {
 }
 
 #[tauri::command(async)]
-fn filter(studio: State<Studio>, project: Uuid, query: String, status: Option<Status>) -> Answer<Option<ListView>> {
-    Ok(studio.project(project)?.filter(&query, status))
+fn filter(studio: State<Studio>, project: Uuid, query: String, how: Match, status: Option<Status>) -> Answer<Option<ListView>> {
+    Ok(studio.project(project)?.filter(&query, how, status)?)
 }
 
 #[tauri::command(async)]

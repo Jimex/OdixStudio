@@ -2,6 +2,8 @@
 
 export type Status = "none" | "draft" | "needs-review" | "done";
 
+export type Match = "starts" | "contains" | "ends" | "exact" | "regex";
+
 export type Row = [string, string, Status];
 
 export type ListView = { gen: number, total: number, 

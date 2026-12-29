@@ -9,7 +9,7 @@ use odix_project::{Edit, EntryStatus, Manifest, Project, Target, Uuid};
 use odix_tools::job::NoJob;
 use odix_workspace::Workspace;
 
-use crate::{Cancel, Changed, Draft, Error, OpenProject, RedirectTarget, Reporter, Status, Studio, Unsaved};
+use crate::{Cancel, Changed, Draft, Error, Match, OpenProject, RedirectTarget, Reporter, Status, Studio, Unsaved};
 
 /// A folder under the system temp folder, deleted on drop.
 struct Dir(PathBuf);
@@ -138,23 +138,41 @@ fn filters_find_what_a_slow_search_finds() {
     let p = OpenProject::new(p).unwrap();
     let all: Vec<_> = (0..70).flat_map(|i| p.rows(p.list().gen, i * 1000, 1000).unwrap()).collect();
     assert_eq!(all.len(), 70_000);
-    for query in ["", "a", "KAMI", "\u{4e2d}a", "\u{c9}T", "999", "u sto", "nothing"] {
-        let want: Vec<_> = all.iter().filter(|r| rules.normalize(&r.1).contains(&rules.normalize(query))).cloned().collect();
-        let v = p.filter(query, None).unwrap();
+    type Fits = fn(&str, &str) -> bool;
+    let ways: [(Match, Fits); 4] = [(Match::Starts, |k, q| k.starts_with(q)), (Match::Contains, |k, q| k.contains(q)), (Match::Ends, |k, q| k.ends_with(q)), (Match::Exact, |k, q| q.is_empty() || k == q)];
+    for (query, (how, fits)) in ["", "a", "KAMI", "\u{4e2d}a", "\u{c9}T", "999", "u sto", all[35_000].1.as_str(), "nothing"].into_iter().flat_map(|q| ways.map(|w| (q, w))) {
+        let want: Vec<_> = all.iter().filter(|r| fits(&rules.normalize(&r.1), &rules.normalize(query))).cloned().collect();
+        let v = p.filter(query, how, None).unwrap().unwrap();
         let got: Vec<_> = (0..v.total.div_ceil(1000)).flat_map(|i| p.rows(v.gen, i * 1000, 1000).unwrap()).collect();
-        assert!(got == want && v.first == want[..want.len().min(200)], "{query:?}: {} instead of {}", got.len(), want.len());
+        assert!(got == want && v.first == want[..want.len().min(200)], "{query:?} {how:?}: {} instead of {}", got.len(), want.len());
         for i in [0, want.len() / 2, want.len().saturating_sub(1)] {
             if let Some(r) = want.get(i) {
-                assert_eq!(p.position(r.0).unwrap(), Some(i), "{query:?}");
+                assert_eq!(p.position(r.0).unwrap(), Some(i), "{query:?} {how:?}");
             }
         }
     }
+    assert!(p.filter(&all[35_000].1, Match::Exact, None).unwrap().unwrap().total > 0);
+    // A regular expression sees the headword as it is written, but for upper and lower case.
+    for (query, plain) in [("^mi.*99$", Some("mi")), ("[0-4]{3}|\u{c9}t", None), ("(?-i)Mi", None), ("u  ?s", None)] {
+        let r = regex::RegexBuilder::new(query).case_insensitive(true).build().unwrap();
+        let want: Vec<_> = all.iter().filter(|x| r.is_match(&x.1)).cloned().collect();
+        let v = p.filter(query, Match::Regex, None).unwrap().unwrap();
+        let got: Vec<_> = (0..v.total.div_ceil(1000)).flat_map(|i| p.rows(v.gen, i * 1000, 1000).unwrap()).collect();
+        assert!(got == want && !want.is_empty(), "{query:?}: {} instead of {}", got.len(), want.len());
+        assert!(plain.is_none_or(|s| want.iter().all(|x| x.1.to_lowercase().starts_with(s))));
+    }
+    let before = p.list();
+    for (bad, why) in [("(a", "unclosed group"), ("a(?=b)", "look-around"), ("a{9999}{9999}", "size limit")] {
+        let e = p.filter(bad, Match::Regex, None).unwrap_err();
+        assert!(e.code() == "invalid" && e.to_string().contains(why) && !e.to_string().contains('\n'), "{e}");
+    }
+    assert_eq!(p.list(), before);
     // Rows of an older view are refused, so that they are never shown in a newer one.
-    let old = p.filter("a", None).unwrap().gen;
-    let v = p.filter("", Some(Status::Draft)).unwrap();
+    let old = p.filter("a", Match::Contains, None).unwrap().unwrap().gen;
+    let v = p.filter("", Match::Contains, Some(Status::Draft)).unwrap().unwrap();
     assert_eq!((v.total, p.rows(old, 0, 10)), (0, None));
     // A change keeps the filter, and says when the entry isn't in it.
-    p.filter("kami", Some(Status::None)).unwrap();
+    p.filter("kami", Match::Contains, Some(Status::None)).unwrap().unwrap();
     let r = p.add("kamikami").unwrap();
     assert!(r.entry.is_some() && r.position.is_none());
     let r = p.save(&Draft { status: Status::None, ..draft(&p, r.entry.unwrap().uid) }).unwrap();
@@ -624,7 +642,7 @@ fn settings_change_the_list_and_the_page() {
     // Both now have the same key.
     assert!(p.index_is_right());
     assert_eq!((heads(&p.list().first), p.find("a'b").unwrap()), (vec!["a-b", "ab"], Some(b)));
-    assert_eq!(p.filter("a-b", None).unwrap().total, 2);
+    assert_eq!(p.filter("a-b", Match::Contains, None).unwrap().unwrap().total, 2);
 
     for bad in [crate::Settings { title: " ".into(), ..old.clone() }, crate::Settings { file_name: "a/b".into(), ..old.clone() }, crate::Settings { default_profile: "x".into(), ..old.clone() }, crate::Settings { content: odix_core::ContentType::HtmlCompact, ..old.clone() }] {
         assert_eq!(p.save_settings(&bad, &NoJob).unwrap_err().code(), "invalid");
