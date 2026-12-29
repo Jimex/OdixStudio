@@ -12,6 +12,7 @@ use odix_project::library::LibraryFile;
 use odix_project::manifest::{Resource, ResourceKind};
 use odix_project::snapshot::{self, Snapshot};
 use odix_project::update::{Choice, Group};
+use odix_project::publish::publish;
 use odix_project::{check, media, path, Database, Edit, EntryStatus, Error, Import, Manifest, Mode, Project, Target, Uuid};
 use odix_tools::job::{check as check_job, Job, NoJob};
 use odix_tools::{resources, templates};
@@ -188,6 +189,15 @@ pub struct MissingFile {
     pub first: String,
 }
 
+/// A word that is linked, but that no entry and no redirect has.
+#[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
+pub struct DeadLink {
+    pub word: String,
+    pub links: usize,
+    /// Where the first link is, as for [`MissingFile`].
+    pub first: String,
+}
+
 /// What an author has to repair. Long lists are cut to [`MAX_ROWS`]; the counts are of all.
 #[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
 pub struct CheckResult {
@@ -211,6 +221,52 @@ pub struct CheckResult {
     pub missing_sources: Vec<String>,
     /// What is wrong with the libraries the project uses.
     pub library_problems: Vec<String>,
+    /// These aren't counted as problems.
+    pub dead_links: Vec<DeadLink>,
+    pub dead_links_count: usize,
+}
+
+impl From<check::Check> for CheckResult {
+    fn from(mut c: check::Check) -> CheckResult {
+        let problems = c.problems();
+        let counts = (c.nowhere.len(), c.circles.len(), c.control_characters.len(), c.missing_media.len(), c.dead_links.len());
+        for v in [&mut c.nowhere, &mut c.circles, &mut c.control_characters] {
+            v.truncate(MAX_ROWS);
+        }
+        CheckResult {
+            problems,
+            entries: c.entries,
+            redirects: c.redirects,
+            nowhere: c.nowhere,
+            nowhere_count: counts.0,
+            circles: c.circles,
+            circles_count: counts.1,
+            entries_without_key: c.without_key.0,
+            redirects_without_key: c.without_key.1,
+            control_characters: c.control_characters,
+            control_characters_count: counts.2,
+            missing_media: c.missing_media.into_iter().take(MAX_ROWS).map(|m| MissingFile { path: m.path, links: m.links, first: m.first }).collect(),
+            missing_media_count: counts.3,
+            missing_sources: c.missing_sources,
+            library_problems: c.library_problems,
+            dead_links: c.dead_links.into_iter().take(MAX_ROWS).map(|l| DeadLink { word: l.word, links: l.links, first: l.first }).collect(),
+            dead_links_count: counts.4,
+        }
+    }
+}
+
+/// A build that can be published, and what was found in it.
+#[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
+pub struct PublishCheck {
+    pub build: Generation,
+    pub check: CheckResult,
+    /// Those of `author`, `licence` and `languages` that the settings leave empty.
+    pub unset: Vec<String>,
+    /// How many entries have these statuses.
+    pub draft: usize,
+    pub needs_review: usize,
+    /// The profile makes no full-text index.
+    pub no_full_text: bool,
 }
 
 struct View {
@@ -242,6 +298,10 @@ pub struct OpenProject {
     redirects: Mutex<Redirects>,
     /// What importing a source would change. Lock it before `project`.
     comparison: Mutex<Option<Comparing>>,
+    /// The build that is to be published.
+    ready: Mutex<Option<build::Generation>>,
+    /// The folder that was published last.
+    published: Mutex<Option<PathBuf>>,
     /// What a search found. Lock it before `project`.
     finding: Mutex<Option<Finding>>,
     /// The newest pages with their numbers. The one before may still be loading.
@@ -278,6 +338,8 @@ impl OpenProject {
             redirects: Mutex::default(),
             comparison: Mutex::default(),
             finding: Mutex::default(),
+            ready: Mutex::default(),
+            published: Mutex::default(),
             index: RwLock::new(index),
             view: Mutex::new(View { gen: 1, query: Query::all(), status: None, rows }),
             views: AtomicU64::new(1),
@@ -816,8 +878,37 @@ impl OpenProject {
     /// Builds the project as it is saved. The editor can go on meanwhile.
     pub fn build(&self, profile: Option<String>, job: &dyn Job) -> Result<Generation> {
         // Not while holding the project: a build opens it itself.
-        let b = build::build(&self.manifest, &BuildOptions { profile, out: None }, job)?;
+        let b = build::build(&self.manifest, &BuildOptions { profile, out: None, check: false }, job)?;
         Ok(Generation::from(&b))
+    }
+
+    // Publishing
+
+    /// Builds the project as it is saved and checks just that, to be published next.
+    pub fn prepare_publish(&self, profile: Option<String>, job: &dyn Job) -> Result<PublishCheck> {
+        *locked(&self.ready) = None;
+        let mut b = build::build(&self.manifest, &BuildOptions { profile, out: None, check: true }, job)?;
+        let (found, r) = b.checked.take().ok_or_else(|| Error::Invalid("the build was not checked".into()))?;
+        let out = PublishCheck { build: Generation::from(&b), check: found.into(), unset: r.unset.into_iter().map(str::to_owned).collect(), draft: r.draft, needs_review: r.needs_review, no_full_text: r.no_full_text };
+        *locked(&self.ready) = Some(b.generation);
+        Ok(out)
+    }
+
+    /// Puts the build that was prepared in a new folder in `to`, and returns that folder. `day` is
+    /// today where the author is.
+    pub fn publish(&self, to: &Path, day: &str, job: &dyn Job) -> Result<String> {
+        let ready = locked(&self.ready).clone().ok_or_else(|| Error::Invalid("there is no build to publish".into()))?;
+        let done = publish(&self.manifest, &ready, to, day, job)?;
+        let folder = done.odix.parent().unwrap_or(to).to_owned();
+        *locked(&self.ready) = None;
+        let text = folder.display().to_string();
+        *locked(&self.published) = Some(folder);
+        Ok(text)
+    }
+
+    /// The folder that was published last, if it is still there.
+    pub fn published_folder(&self) -> Result<PathBuf> {
+        locked(&self.published).clone().filter(|f| f.is_dir()).ok_or_else(|| Error::Invalid("the published folder is not there any more".into()))
     }
 
     // Redirects
@@ -1066,29 +1157,7 @@ impl OpenProject {
     /// Looks for what the author has to repair in the project as it is saved.
     pub fn check(&self, job: &dyn Job) -> Result<CheckResult> {
         // Not while holding the project: this takes a while.
-        let mut c = check::check(&self.manifest, job)?;
-        let problems = c.problems();
-        let counts = (c.nowhere.len(), c.circles.len(), c.control_characters.len(), c.missing_media.len());
-        for v in [&mut c.nowhere, &mut c.circles, &mut c.control_characters] {
-            v.truncate(MAX_ROWS);
-        }
-        Ok(CheckResult {
-            problems,
-            entries: c.entries,
-            redirects: c.redirects,
-            nowhere: c.nowhere,
-            nowhere_count: counts.0,
-            circles: c.circles,
-            circles_count: counts.1,
-            entries_without_key: c.without_key.0,
-            redirects_without_key: c.without_key.1,
-            control_characters: c.control_characters,
-            control_characters_count: counts.2,
-            missing_media: c.missing_media.into_iter().take(MAX_ROWS).map(|m| MissingFile { path: m.path, links: m.links, first: m.first }).collect(),
-            missing_media_count: counts.3,
-            missing_sources: c.missing_sources,
-            library_problems: c.library_problems,
-        })
+        Ok(check::check(&self.manifest, job)?.into())
     }
 
     // Recovery

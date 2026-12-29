@@ -742,6 +742,31 @@ fn the_check_names_what_is_wrong() {
 }
 
 #[test]
+fn what_was_checked_is_published() {
+    let dir = Dir::new();
+    let (p, _) = project(&dir, [("ant", "<img src=\"/no.png\"><a href=\"entry://wasp\">w</a>"), ("bee", "")]);
+    std::fs::create_dir(dir.join("out")).unwrap();
+    let names = || std::fs::read_dir(dir.join("out")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+    assert_eq!(p.publish(&dir.join("out"), "2026-12-29", &NoJob).unwrap_err().code(), "invalid", "nothing was prepared");
+    let c = p.prepare_publish(Some("draft".into()), &NoJob).unwrap();
+    assert_eq!((c.check.problems, c.check.dead_links_count, c.check.dead_links[0].word.as_str()), (1, 1, "wasp"));
+    assert_eq!((c.unset, c.draft, c.needs_review, c.no_full_text), (vec!["author".to_owned(), "licence".into(), "languages".into()], 0, 0, true));
+    assert!(names().is_empty() && p.published_folder().is_err());
+    // What is edited now isn't in it.
+    p.add("cat").unwrap();
+    let folder = p.publish(&dir.join("out"), "2026-12-29", &NoJob).unwrap();
+    assert_eq!((names(), p.published_folder().unwrap().display().to_string()), (vec!["example 2026-12-29".to_owned()], folder.clone()));
+    assert_eq!(odix_core::Odix::open(Path::new(&folder).join("example.odix")).unwrap().header.entry_count, 2);
+    assert!(p.publish(&dir.join("out"), "2026-12-29", &NoJob).is_err(), "once for each check");
+    // Another build of the profile takes its place before it is published.
+    p.prepare_publish(Some("draft".into()), &NoJob).unwrap();
+    p.build(Some("draft".into()), &NoJob).unwrap();
+    assert_eq!(p.publish(&dir.join("out"), "2026-12-29", &NoJob).unwrap_err().code(), "build-gone");
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert!(p.published_folder().is_err() && names().is_empty());
+}
+
+#[test]
 fn a_project_uses_part_of_a_library_and_makes_it_its_own() {
     let dir = Dir::new();
     let (p, _) = project(&dir, [("ant", "<img src=\"img/a.png\">")]);

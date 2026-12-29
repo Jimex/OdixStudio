@@ -215,6 +215,12 @@ export type MissingFile = { path: string, links: number,
  */
 first: string, };
 
+export type DeadLink = { word: string, links: number, 
+/**
+ * Where the first link is, as for [`MissingFile`].
+ */
+first: string, };
+
 export type CheckResult = { problems: number, entries: number, redirects: number, 
 /**
  * Redirects that lead to no entry, as `key → target`.
@@ -235,7 +241,25 @@ control_characters: Array<string>, control_characters_count: number, missing_med
 /**
  * What is wrong with the libraries the project uses.
  */
-library_problems: Array<string>, };
+library_problems: Array<string>, 
+/**
+ * These aren't counted as problems.
+ */
+dead_links: Array<DeadLink>, dead_links_count: number, };
+
+export type PublishCheck = { build: Generation, check: CheckResult, 
+/**
+ * Those of `author`, `licence` and `languages` that the settings leave empty.
+ */
+unset: Array<string>, 
+/**
+ * How many entries have these statuses.
+ */
+draft: number, needs_review: number, 
+/**
+ * The profile makes no full-text index.
+ */
+no_full_text: boolean, };
 
 export type ProjectItem = { id: string, 
 /**

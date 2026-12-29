@@ -1,7 +1,7 @@
 // The backend's commands. Every one about a project names it: the backend has no current project.
 import {Channel, invoke} from '@tauri-apps/api/core';
 import type {
-  BuildStep, BulkDone, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, FoundRow, FoundTexts, FoundView, Generation, Group, Imported, ImportResult, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Row, Rows, Search, Settings, SnapshotInfo,
+  BuildStep, BulkDone, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, FoundRow, FoundTexts, FoundView, Generation, Group, Imported, ImportResult, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, ProjectState, PublishCheck, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Row, Rows, Search, Settings, SnapshotInfo,
   SolutionView, SourceLook, SourceRelation, Status, TemplateText, Unsaved,
 } from './types';
 
@@ -115,6 +115,11 @@ export const api = {
   settings: (project: string) => invoke<Settings>('settings', {project}),
   saveSettings: (project: string, settings: Settings, progress: (p: JobProgress) => void) => start<void>('save_settings', {project, settings}, progress),
   reloadSettings: (project: string, progress: (p: JobProgress) => void) => start<void>('reload_settings', {project}, progress),
+  /** Builds and checks what `publish` then puts in a new folder in `to`. */
+  preparePublish: (project: string, profile: string, progress: (p: JobProgress) => void) => start<PublishCheck>('prepare_publish', {project, profile}, progress),
+  /** Gives the new folder. */
+  publish: (project: string, to: string, day: string, progress: (p: JobProgress) => void) => start<string>('publish', {project, to, day}, progress),
+  openPublished: (project: string) => invoke<void>('open_published', {project}),
   check: (project: string, progress: (p: JobProgress) => void) => start<CheckResult>('check', {project}, progress),
 
   // Several entries at once. Null means that the rows are of an older list. `show` is the entry in the editor.

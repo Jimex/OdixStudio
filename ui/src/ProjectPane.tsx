@@ -12,6 +12,7 @@ import {useKeep} from './keep';
 import {useLive} from './live';
 import {Media} from './Media';
 import {Preview} from './Preview';
+import {NotYet, PublishDialog, remarks, today} from './Publish';
 import {Redirects} from './Redirects';
 import {RenameDialog} from './Rename';
 import {type Asked, Replace, type Scope} from './Replace';
@@ -19,7 +20,7 @@ import {covers, marked, type Marks, size} from './selection';
 import {Settings, type SettingsHandle} from './Settings';
 import {Snapshots, when} from './Snapshots';
 import {type Doc, TextEditor} from './TextEditor';
-import type {BulkDone, Changed, CheckResult, ComparisonView, Draft, EntryDetail, FoundView, Generation, JobProgress, LinksView, ListView, Match, ProjectState, Recovered, Rows, SourceLook, SourceRelation, Status, Unsaved} from './types';
+import type {BulkDone, Changed, CheckResult, ComparisonView, Draft, EntryDetail, FoundView, Generation, JobProgress, LinksView, ListView, Match, ProjectState, PublishCheck, Recovered, Rows, SourceLook, SourceRelation, Status, Unsaved} from './types';
 import type {Keys, ListHandle} from './VirtualList';
 import {entries, followed, leading} from './words';
 
@@ -85,6 +86,10 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
   const [adding, setAdding] = useState(false);
   const [built, setBuilt] = useState<Generation | null>(null);
   const [profile, setProfile] = useState(first.default_profile);
+  const [publishing, setPublishing] = useState(false);
+  // What was built and has problems, until the author decides, and where the last one was put.
+  const [ready, setReady] = useState<{check: PublishCheck; to: string} | null>(null);
+  const [published, setPublished] = useState<{folder: string; remarks: string} | null>(null);
   const {job, run} = useJob();
   const listRef = useRef<ListHandle>(null);
   const filterRef = useRef<HTMLInputElement>(null);
@@ -554,6 +559,37 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
     }
   };
 
+  // Not in the queue of `act`, so that the editor can go on meanwhile.
+  const publish = async (to: string, profile: string) => {
+    setPublishing(false);
+    setPublished(null);
+    setReady(null);
+    setBuilt(null);
+    if (!(await save())) return;
+    try {
+      const {revision} = await api.state(project);
+      const check = await run('Checking and building', progress => api.preparePublish(project, profile, progress));
+      setChecked({result: check.check, revision});
+      if (check.check.problems) setReady({check, to});
+      else await put(check, to);
+    } catch (e) {
+      const f = failure(e);
+      if (f.code !== 'cancelled') setProblem(f.message);
+    }
+  };
+  const put = async (check: PublishCheck, to: string) => {
+    setProblem(null);
+    try {
+      const folder = await run('Publishing', progress => api.publish(project, to, today(), progress));
+      setPublished({folder, remarks: remarks(check)});
+      setReady(null);
+    } catch (e) {
+      const f = failure(e);
+      if (f.code === 'build-gone') setReady(null);
+      if (f.code !== 'cancelled') setProblem(f.code === 'build-gone' ? 'Nothing was published: the project was built again meanwhile, so what was checked is gone. Publish once more.' : f.message);
+    }
+  };
+
   const move = (by: -1 | 1) => {
     if (!entry) return;
     const order = [...entry.siblings];
@@ -617,9 +653,10 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
           {state.profiles.map(p => <option key={p}>{p}</option>)}
         </select>
         <button className="primary" onClick={() => void build()} disabled={!!job} title="Ctrl+Shift+B">Build</button>
+        <button onClick={() => setPublishing(true)} disabled={!!job} title="Check, build, and put the finished files in a folder">Publish…</button>
         <span className="gap" />
         <button onClick={() => setSnapshots(true)}>Snapshots…</button>
-        <button onClick={() => void importInto()} disabled={!writable || !!job} title="A newer version of the dictionary, another one, or changes made elsewhere">Import into this project…</button>
+        <button onClick={() => void importInto()} disabled={!writable || !!job} title="A newer version of the dictionary, another one, or changes made elsewhere">Import into project…</button>
       </div>
       {!writable && <div className="notice">Another window or program has this project open. You can read it here, but not change it.</div>}
       {recovered.length > 0 && (
@@ -654,6 +691,16 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
             {built.left_out.length > 0 && ` ${built.left_out.length.toLocaleString()} redirects lead to no entry and were left out: ${built.left_out.slice(0, 5).join(', ')}${built.left_out.length > 5 ? '…' : ''}`}
           </span>
           <button onClick={() => setBuilt(null)} aria-label="Close">✕</button>
+        </div>
+      )}
+      {ready && <NotYet check={ready.check} busy={!!job} onShow={() => show('check')} onPublish={() => void put(ready.check, ready.to)} onLeave={() => setReady(null)} />}
+      {published && (
+        <div className="notice good" role="status">
+          <span>Published in <code>{published.folder}</code>. {published.remarks}</span>
+          <span className="does">
+            <button className="plain" onClick={() => void act(() => api.openPublished(project))}>Open the folder</button>
+            <button onClick={() => setPublished(null)} aria-label="Close">✕</button>
+          </span>
         </div>
       )}
       {job && <JobBar job={job} />}
@@ -787,6 +834,7 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
       {source && <SourceDialog files={source.files} look={source.look} onCompare={r => void compare(source.files, r)} onClose={() => setSource(null)} />}
       {renaming && <RenameDialog project={project} entry={renaming.entry} typed={renaming.typed} onRename={(h, all, follow) => rename(renaming.entry.uid, h, all, follow)} onClose={() => setRenaming(null)} />}
       {snapshots && <Snapshots project={project} writable={writable && !job} onRestore={restore} onClose={() => setSnapshots(false)} />}
+      {publishing && <PublishDialog project={project} profiles={state.profiles} chosen={state.default_profile} onPublish={(to, p) => void publish(to, p)} onClose={() => setPublishing(false)} />}
       {adding && (
         <NewEntry onClose={() => setAdding(false)}
           onAdd={headword => {

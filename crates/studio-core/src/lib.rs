@@ -24,7 +24,7 @@ pub use jobs::{Cancel, JobProgress, Reporter};
 pub use list::{ListView, Match, Row};
 pub use media::{LibraryEntry, LibraryFolder, LibraryUse, Media, MediaFile, MediaFiles, MediaSource};
 pub use preview::{Preview, PREVIEW_CSP};
-pub use project::{Changed, CheckResult, Draft, EntryDetail, Generation, OpenProject, MissingFile, ProjectState, SnapshotInfo, Status, TemplateText};
+pub use project::{Changed, CheckResult, DeadLink, Draft, EntryDetail, Generation, OpenProject, MissingFile, ProjectState, PublishCheck, SnapshotInfo, Status, TemplateText};
 pub use redirects::{RedirectRow, RedirectTarget, RedirectView};
 pub use replace::{BulkDone, FoundRow, FoundTexts, FoundView, LinksView, Replaced, Rows, Search};
 pub use settings::{BuildProfile, Settings};
@@ -78,7 +78,9 @@ mod bindings {
         add(crate::BuildProfile::decl());
         add(crate::Settings::decl());
         add(crate::MissingFile::decl());
+        add(crate::DeadLink::decl());
         add(crate::CheckResult::decl());
+        add(crate::PublishCheck::decl());
         add(crate::ProjectItem::decl());
         add(crate::GroupItem::decl());
         add(crate::BuildAllSettings::decl());

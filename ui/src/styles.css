@@ -22,13 +22,16 @@ button:disabled { opacity: 0.5; }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 
-.toolbar { display: flex; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--line); flex: none; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--line); flex: none; }
 .toolbar .gap { width: 10px; }
+.toolbar button { white-space: nowrap; }
 .notice { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid var(--line); background: light-dark(#fff6da, #433a1d); max-height: 30vh; overflow: auto; flex: none; user-select: text; }
 .notice.error { background: light-dark(#fbe3e0, #502824); }
 .notice.good { background: light-dark(#e2f1e3, #213d25); }
 .notice button { border: 0; background: none; }
 .notice.recovered button { border: 1px solid var(--line); background: var(--field); margin: 4px 0 0 8px; }
+.notice .does { flex: none; }
+.notice .plain { border: 1px solid var(--line); background: var(--field); }
 .notice code { overflow-wrap: anywhere; }
 .job { display: flex; gap: 12px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); flex: none; }
 .job progress { flex: 1; accent-color: var(--accent); }

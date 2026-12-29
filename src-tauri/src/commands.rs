@@ -7,7 +7,7 @@ use std::sync::{Mutex, PoisonError};
 
 use serde::Serialize;
 use studio_core::{
-    BuildStep, BulkDone, Cancel, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, Error, FoundRow, FoundTexts, FoundView, Generation, Group, ImportResult, Imported, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Reporter,
+    BuildStep, BulkDone, Cancel, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, Error, FoundRow, FoundTexts, FoundView, Generation, Group, ImportResult, Imported, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, ProjectState, PublishCheck, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Reporter,
     Row, Rows, Search, Settings, SnapshotInfo, SolutionView, SourceLook, SourceRelation, Status, Studio, TemplateText, Unsaved, Uuid,
 };
 use tauri::ipc::{Channel, Invoke};
@@ -233,6 +233,26 @@ fn preview(studio: State<Studio>, project: Uuid, draft: Draft, template: Option<
 fn build(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, profile: Option<String>, job: u32, progress: Channel<JobProgress>) -> Answer<Generation> {
     let project = studio.project(project)?;
     jobs.run(job, progress, |j| project.build(profile, j))
+}
+
+/// Builds and checks what is to be published. Nothing outside the project's folder changes.
+#[tauri::command(async)]
+fn prepare_publish(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, profile: Option<String>, job: u32, progress: Channel<JobProgress>) -> Answer<PublishCheck> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.prepare_publish(profile, j))
+}
+
+/// Puts what was prepared in a new folder in `to`.
+#[tauri::command(async)]
+fn publish(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, to: PathBuf, day: String, job: u32, progress: Channel<JobProgress>) -> Answer<String> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.publish(&to, &day, j))
+}
+
+/// Shows the folder that was published last in Explorer.
+#[tauri::command(async)]
+fn open_published(studio: State<Studio>, project: Uuid) -> Answer<()> {
+    show_folder(studio.project(project)?.published_folder()?)
 }
 
 #[tauri::command(async)]
@@ -609,6 +629,9 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         redo,
         preview,
         build,
+        prepare_publish,
+        publish,
+        open_published,
         keep_draft,
         forget_draft,
         recovered,

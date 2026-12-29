@@ -34,6 +34,8 @@ What differs, what is preselected and what is written is `odix-project`'s (`upda
 
 ## Changing many entries
 
+Publishing is `odix-project`'s too (`publish.rs`): `prepare_publish` builds and checks, `publish` copies that very build. Like Build, both run outside `act`'s queue in `ProjectPane.tsx`, so that editing goes on.
+
 Replacing and renaming with links are `odix-project`'s (`bulk.rs` there). `replace.rs` holds what a search found, and `Replace.tsx` is its tab; `Rename.tsx` asks before a rename.
 
 - **Selected rows belong to one `gen` of the list** (`marks` in `ProjectPane.tsx`), and commands get them as ranges with it; for an older list they do nothing. Saving the open entry gives the list a new number too, so `saveEntry` takes the selection along when no row can have moved.

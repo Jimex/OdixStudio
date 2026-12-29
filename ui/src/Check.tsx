@@ -40,7 +40,7 @@ export function Check({result, stale, busy, onCheck, onRedirect, onPlace}: {
         {result && <b role="status">{result.problems ? n(result.problems, 'problem', 'problems') : 'No problems'} in {n(result.entries, 'entry', 'entries')} and {n(result.redirects, 'redirect', 'redirects')}</b>}
         {result && stale && <span className="quiet">The project has changed since this check.</span>}
       </div>
-      {!result && <p className="hint">Looks for redirects that lead nowhere, linked media that are missing, and words nobody can look up. Choose a line of the result to go there.</p>}
+      {!result && <p className="hint">Looks for redirects that lead nowhere, linked media that are missing, words nobody can look up, and links to words without an entry. Choose a line of the result to go there.</p>}
       {result && (
         <>
           <Group title={n(result.nowhere_count, 'redirect leads nowhere', 'redirects lead nowhere')} count={result.nowhere_count} hint="No entry has this headword. A build leaves these redirects out.">{lines(result.nowhere, result.nowhere_count, redirect)}</Group>
@@ -58,6 +58,12 @@ export function Check({result, stale, busy, onCheck, onRedirect, onPlace}: {
             {result.library_problems.map(s => <div key={s} className="line">{failure({code: '', message: s}).message}</div>)}
           </Group>
           <Group title={n(result.control_characters_count, 'word has a control character', 'words have control characters')} count={result.control_characters_count} hint="A line break or an invisible control character is in the headword or key.">{lines(result.control_characters, result.control_characters_count, onPlace)}</Group>
+          <Group title={n(result.dead_links_count, 'linked word has no entry', 'linked words have no entry')} count={result.dead_links_count} hint="Not counted as a problem, since links to words outside the dictionary are common. A build keeps them.">
+            {result.dead_links.map(l => (
+              <button key={l.word} className="line" onClick={() => onPlace(l.first)}><span className="grow">{l.word}</span><span className="quiet">{n(l.links, 'link', 'links')}, first in {l.first}</span></button>
+            ))}
+            {result.dead_links_count > result.dead_links.length && <p className="hint">and {(result.dead_links_count - result.dead_links.length).toLocaleString()} more</p>}
+          </Group>
           <Group title="Words nobody can look up" count={result.entries_without_key + result.redirects_without_key} hint="Nothing is left of these words when the settings’ rules for looking up are applied.">
             <div className="line">{n(result.entries_without_key, 'entry', 'entries')}, {n(result.redirects_without_key, 'redirect', 'redirects')}</div>
           </Group>

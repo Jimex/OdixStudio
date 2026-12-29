@@ -35,6 +35,9 @@ undo
 redo
 preview
 build
+prepare_publish
+publish
+open_published
 keep_draft
 forget_draft
 recovered

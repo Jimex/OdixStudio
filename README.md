@@ -16,6 +16,7 @@ What works so far:
 - undo and redo of entries and redirects, also after a restart
 - snapshots to go back to, and unsaved texts brought back after a crash
 - the project check, and builds with progress and cancelling
+- publish: check and build in one go, then the finished files in a new dated folder in one you choose
 
 Not yet: MDict's numbered styles and custom data in the settings, which stay as they were imported.
 
@@ -43,4 +44,4 @@ cargo test -p odix-studio
 node tests/window/run.mjs target/release/odix-studio.exe
 ```
 
-`tests/window/run.mjs` opens eight windows for about 30 seconds; `PART=words`, `recovery`, `tabs`, `large`, `solution`, `library`, `compare` or `bulk` runs one part. It uses temporary folders and browser profiles of its own.
+`tests/window/run.mjs` opens nine windows for about 30 seconds; `PART=words`, `recovery`, `tabs`, `large`, `solution`, `library`, `compare`, `bulk` or `publish` runs one part. It uses temporary folders and browser profiles of its own.

@@ -1,6 +1,6 @@
 // Drives the real window with real mouse and keyboard input, through WebView2's debugging port.
 //   node tests/window/run.mjs [path of the program] [folder for pictures]
-// PART=words, recovery, tabs, large, solution, library, compare or bulk runs one part.
+// PART=words, recovery, tabs, large, solution, library, compare, bulk or publish runs one part.
 // Everything is made in a temporary folder with a browser profile of its own.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -130,6 +130,8 @@ class App {
     for (const type of ['mousePressed', 'mouseReleased']) await this.cdp('Input.dispatchMouseEvent', {type, x, y, button: 'left', clickCount: 1});
   }
   async click(find) {
+    // For an instant after a dialog opened, the browser still gives clicks to the preview under it.
+    await this.js(`document.querySelector('dialog')&&new Promise(r=>setTimeout(r,100))`);
     const [x, y] = await this.spot(find);
     await this.clickAt(x, y);
   }
@@ -625,6 +627,9 @@ async function large(dir) {
   await app.until(async () => (await app.js(`document.querySelectorAll('.node').length`)) === 2 && (await app.rows()).length === 0, 'the second project');
   await app.click(`document.querySelector('.node')`);
   await app.until(async () => (await app.js(visible)).at(-1) === `word ${many - 1}`, 'the last row again');
+  // Also beside a Solution on a scaled screen the buttons fit in one line.
+  assert(await app.js(`${seen('.project-bar')}[0].getBoundingClientRect().height<50`), 'the toolbar is broken into lines');
+  await app.picture('scaled');
   // From the end of the list to a filter without the selected entry: its first rows are shown.
   await app.click(app.field('Filter headwords'));
   await app.type('word 1');
@@ -1121,7 +1126,7 @@ async function compare(dir) {
   const sides = () => app.js(`[...document.querySelectorAll('.monaco-diff-editor .view-lines')].filter(e=>e.offsetParent).map(e=>e.innerText.replaceAll('\\u00a0',' ').trim())`);
   const start = async files => {
     app.dialogs.push(files.map(f => inDir(f)));
-    await app.button('Import into this project…');
+    await app.button('Import into project…');
   };
 
   for (const w of ['bee', 'dog']) {
@@ -1404,7 +1409,95 @@ async function bulk(dir) {
   ok('renaming many');
 }
 
-const parts = [words, recovery, tabs, large, solution, library, compare, bulk].filter(f => !process.env.PART || f.name === process.env.PART);
+/** The last check, and the finished files in a folder. */
+async function publish(dir) {
+  const inDir = (...p) => path.join(dir, ...p);
+  const file = inDir('words.txt');
+  texts(file, ['ant\r\n<p>an ant</p>', 'bee\r\n<p>a <img src="bee.png"> bee, see <a href="entry://wasp">wasp</a></p>']);
+  fs.mkdirSync(inDir('out'));
+  fs.writeFileSync(inDir('out', 'mine.txt'), 'mine');
+  const out = () => fs.readdirSync(inDir('out')).sort();
+  const app = await App.start(dir);
+  await importTexts(app, file, 2);
+  const project = inDir('words project');
+  const says = part => app.until(async () => (await app.notice()).includes(part), part, 30000);
+  const quiet = () => app.until(() => app.js(`!document.querySelector('.job')`), 'the end of the job', 30000);
+  const ask = async () => {
+    await app.button('Publish…');
+    await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the dialog');
+  };
+  const given = () => app.js(`[document.querySelector('dialog input').value,document.querySelector('dialog select').value].join('|')`);
+
+  // A problem: nothing is published before the author decides.
+  await ask();
+  assert.equal(await given(), '|release');
+  app.dialogs.push(inDir('out'));
+  await app.button('Browse…');
+  await app.until(async () => (await given()) === `${inDir('out')}|release`, 'the folder');
+  await app.picture('publish');
+  await app.button('Publish');
+  await says('Not published yet. The check found: 1 media file is missing. The settings name no author, licence or language. 1 linked word has no entry.');
+  await quiet();
+  assert.deepEqual(out(), ['mine.txt']);
+  await app.button('Show the problems');
+  await app.until(async () => /1 media file is missing[^]*bee\.png[^]*1 linked word has no entry[^]*wasp/.test(await app.panel()), 'the problems');
+  await app.picture('publish-problems');
+
+  // What is typed meanwhile belongs to the next one.
+  await app.tab('Entry');
+  await app.open('ant');
+  await app.write(' LATER');
+  await app.key('s', 83, {ctrl: true});
+  await app.until(async () => !(await app.unsaved()), 'saving meanwhile');
+  await app.button('Publish anyway');
+  await says('Published in');
+  const [first] = out().filter(n => n !== 'mine.txt');
+  const now = new Date();
+  assert.equal(first, `words ${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`);
+  assert.equal(await app.js(`${seen('.notice code')}[0].textContent`), inDir('out', first));
+  assert(!(await app.notice()).includes('Not published yet'));
+  const size = n => fs.statSync(inDir('out', n, 'words.odix')).size;
+  assert.deepEqual([fs.readdirSync(inDir('out', first)), size(first)], [['words.odix'], fs.statSync(path.join(project, 'build', 'release', '1', 'words.odix')).size]);
+  await app.picture('published');
+  ok('publishing in spite of a problem');
+
+  // Repaired: published at once, in the same folder, which is remembered.
+  fs.mkdirSync(path.join(project, 'resources'), {recursive: true});
+  fs.writeFileSync(path.join(project, 'resources', 'bee.png'), 'x');
+  await ask();
+  assert.equal(await given(), `${inDir('out')}|release`);
+  await app.button('Publish');
+  await says(`${first} (2)`);
+  assert.deepEqual([out(), fs.readdirSync(inDir('out', `${first} (2)`))], [['mine.txt', first, `${first} (2)`], ['words.odix', 'words.res.zip']]);
+
+  // Refused, and overtaken by another build.
+  await quiet();
+  await ask();
+  await app.replace(`document.querySelector('dialog input')`, project);
+  await app.button('Publish');
+  await says('own folder');
+  await quiet();
+  fs.unlinkSync(path.join(project, 'resources', 'bee.png'));
+  await ask();
+  await app.replace(`document.querySelector('dialog input')`, inDir('out'));
+  await app.choose(`document.querySelector('dialog select')`, 'draft');
+  await app.button('Publish');
+  await says('The profile “draft” makes no full-text index.');
+  await quiet();
+  await app.button('Build');
+  await says('Built 2 entries');
+  await quiet();
+  await app.button('Publish anyway');
+  await says('Nothing was published: the project was built again meanwhile');
+  assert.equal(out().length, 3);
+  assert(!(await app.notice()).includes('Not published yet'));
+  assert.equal(fs.readFileSync(inDir('out', 'mine.txt'), 'utf8'), 'mine');
+  assert.deepEqual(app.errors, []);
+  await app.close();
+  ok('publishing without problems, a refusal, and a build in between');
+}
+
+const parts = [words, recovery, tabs, large, solution, library, compare, bulk, publish].filter(f => !process.env.PART || f.name === process.env.PART);
 const giveUp = why => {
   console.error(why);
   for (const a of running) a.process.kill();
