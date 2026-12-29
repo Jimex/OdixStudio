@@ -59,6 +59,16 @@ set_media
 add_media_source
 add_media_files
 open_media_folder
+add_library
+locate_library
+set_library_files
+library_folder
+own_copy
+create_library
+library
+library_files
+add_library_files
+open_library_folder
 settings
 save_settings
 reload_settings

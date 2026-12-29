@@ -98,6 +98,10 @@ aside { border-right: 1px solid var(--line); }
 .node:hover button, .node:focus-visible button { visibility: visible; }
 .node .arrow { width: 10px; color: var(--quiet); }
 .node.group { font-weight: 600; }
+.library-page { flex: 1; min-width: 0; overflow: auto; padding-bottom: 20px; user-select: text; }
+.library-page h1 { font-size: 18px; font-weight: 600; margin: 14px 12px 6px; }
+.library-page h2 { font-size: 14px; margin: 18px 12px 6px; }
+.library-page code { overflow-wrap: anywhere; }
 .drop-into { outline: 2px solid var(--accent); outline-offset: -2px; }
 .drop-before::before, .drop-after::after { content: ''; position: absolute; inset: 0 0 auto; height: 2px; background: var(--accent); pointer-events: none; }
 .drop-after::after { inset: auto 0 0; }
@@ -148,5 +152,11 @@ dialog .field button { margin-top: 4px; white-space: nowrap; }
 dialog .files { max-height: 120px; overflow: auto; color: var(--quiet); }
 dialog .marks { max-height: 40vh; overflow: auto; }
 dialog .marks label { margin-bottom: 4px; }
+dialog .choices { height: 40vh; border-top: 1px solid var(--line); padding-top: 6px; }
+.choices:disabled { opacity: 0.5; }
+.level .level { padding-left: 18px; }
+.choice { display: grid; grid-template-columns: 20px 1fr auto; align-items: center; gap: 4px; }
+.choice button { border: 0; background: none; padding: 0; }
+dialog .choice label.check { display: flex; margin: 0; padding: 2px 0; overflow-wrap: anywhere; }
 dialog .files span { display: block; overflow-wrap: anywhere; }
 dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }

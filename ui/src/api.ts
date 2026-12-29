@@ -1,7 +1,7 @@
 // The backend's commands. Every one about a project names it: the backend has no current project.
 import {Channel, invoke} from '@tauri-apps/api/core';
 import type {
-  BuildStep, Changed, CheckResult, Draft, EntryDetail, Generation, ImportResult, JobProgress, ListView, Match, MediaFiles, MediaSource, NewProject, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Row, Settings, SnapshotInfo,
+  BuildStep, Changed, CheckResult, Draft, EntryDetail, Generation, ImportResult, JobProgress, LibraryFolder, LibraryView, ListView, Match, MediaFiles, MediaSource, NewProject, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Row, Settings, SnapshotInfo,
   SolutionView, Status, TemplateText, Unsaved,
 } from './types';
 
@@ -50,7 +50,7 @@ export const api = {
   setBuildAll: (profile: string, stopOnError: boolean, marks: [string, boolean][]) => invoke<SolutionView>('set_build_all', {profile, stopOnError, marks}),
   /** `step` hears when a project's turn comes and what became of it. The result has every project, also after cancelling. */
   buildAll: (step: (s: BuildStep) => void, progress: (p: JobProgress) => void) => start<BuildStep[]>('build_all', {steps: new Channel<BuildStep>(step)}, progress),
-  /** Its files stay. */
+  /** Its files stay. This and the calls above take libraries of the Solution too. */
   removeProject: (project: string) => invoke<SolutionView>('remove_project', {project}),
   openMember: (project: string, progress: (p: JobProgress) => void) => start<SolutionView>('open_member', {project}, progress),
   closeProject: (project: string) => invoke<SolutionView>('close_project', {project}),
@@ -96,6 +96,21 @@ export const api = {
   /** Gives the names that are there already; nothing is copied then, unless `replace`. */
   addMediaFiles: (project: string, source: string, files: string[], replace: boolean) => invoke<string[]>('add_media_files', {project, source, files, replace}),
   openMediaFolder: (project: string, source: string) => invoke<void>('open_media_folder', {project, source}),
+
+  // Shared libraries, as a project uses them.
+  addLibrary: (project: string, path: string) => invoke<void>('add_library', {project, path}),
+  locateLibrary: (project: string, library: string, path: string) => invoke<void>('locate_library', {project, library, path}),
+  /** The files and folders (`fonts/`) the project takes; null for all. */
+  setLibraryFiles: (project: string, library: string, only: string[] | null) => invoke<void>('set_library_files', {project, library, only}),
+  libraryFolder: (project: string, library: string, folder: string) => invoke<LibraryFolder>('library_folder', {project, library, folder}),
+  /** Puts what the project takes into a ZIP of its own, in the library's place. */
+  ownCopy: (project: string, library: string, progress: (p: JobProgress) => void) => start<void>('own_copy', {project, library}, progress),
+  // Shared libraries, in the Solution.
+  createLibrary: (folder: string, name: string) => invoke<NewProject>('create_library', {folder, name}),
+  library: (library: string) => invoke<LibraryView>('library', {library}),
+  libraryFiles: (library: string, query: string) => invoke<MediaFiles>('library_files', {library, query}),
+  addLibraryFiles: (library: string, source: string, files: string[], replace: boolean) => invoke<string[]>('add_library_files', {library, source, files, replace}),
+  openLibraryFolder: (library: string, source: string) => invoke<void>('open_library_folder', {library, source}),
 
   settings: (project: string) => invoke<Settings>('settings', {project}),
   saveSettings: (project: string, settings: Settings, progress: (p: JobProgress) => void) => start<void>('save_settings', {project, settings}, progress),

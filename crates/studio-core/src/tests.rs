@@ -197,7 +197,7 @@ fn links_find_entries_as_a_reader_does() {
 fn the_preview_is_the_page_of_the_built_file() {
     let dir = Dir::new();
     let mut m = Manifest::new("example", "Ex <1>");
-    m.resources = vec![Resource { kind: ResourceKind::Folder, path: "media".into(), unknown: Default::default() }];
+    m.resources = vec![Resource::new(ResourceKind::Folder, "media")];
     let mut p = Project::create(&dir.join("p"), m).unwrap();
     dir.write("p/templates/page_head.html", "<link rel=\"stylesheet\" href=\"a.css\">\n");
     dir.write("p/templates/entry_header.html", "<h1 id=\"e{{entry_id}}\">{{headword}} in {{dict_title}}</h1>");
@@ -237,7 +237,7 @@ fn only_media_of_the_project_are_served() {
         zip.write_all(data.as_bytes()).unwrap();
     }
     let mut m = Manifest::new("example", "Example");
-    let source = |kind, path: &str| Resource { kind, path: path.into(), unknown: Default::default() };
+    let source = Resource::new;
     m.resources = vec![source(ResourceKind::Folder, "media"), source(ResourceKind::Zip, "media.zip"), source(ResourceKind::Zip, "missing.zip"), source(ResourceKind::Folder, "missing")];
     let p = Project::create(&dir.join("p"), m).unwrap();
     dir.write("p/media/b.css", "folder b");
@@ -739,4 +739,131 @@ fn the_check_names_what_is_wrong() {
     p.add_redirect("z", RedirectTarget::Headword("y".into())).unwrap();
     let c = p.check(&NoJob).unwrap();
     assert_eq!((c.problems, c.nowhere, c.nowhere_count, c.circles), (4, vec!["x \u{2192} nothing".to_owned()], 1, vec!["y \u{2192} z".to_owned(), "z \u{2192} y".to_owned()]));
+}
+
+#[test]
+fn a_project_uses_part_of_a_library_and_makes_it_its_own() {
+    let dir = Dir::new();
+    let (p, _) = project(&dir, [("ant", "<img src=\"img/a.png\">")]);
+    let lib = odix_project::library::create(&dir.join("shared"), "Shared").unwrap();
+    let id = lib.get().library_id;
+    for (name, text) in [("style.css", "shared"), ("secret.css", "secret"), ("img/a.png", "a"), ("img/sub/b.png", "b")] {
+        dir.write(&format!("shared/resources/{name}"), text);
+    }
+    dir.write("shared/private.txt", "private");
+    dir.write("p/resources/style.css", "own");
+    let get = |name: &str| {
+        let r = p.serve(&format!("res/{name}"));
+        (r.status == 200).then(|| String::from_utf8(r.body).unwrap())
+    };
+    let some = |s: &str| Some(s.to_owned());
+    p.add_library(&lib.path).unwrap();
+    assert_eq!(p.add_library(&lib.path).unwrap_err().code(), "invalid", "twice");
+    let link = "../shared/shared.odixlib";
+    let row = |p: &OpenProject| p.media().into_iter().find(|s| s.path == link).unwrap();
+    let use_of = |p: &OpenProject| row(p).library.unwrap();
+    assert_eq!((row(&p).files, row(&p).problem, use_of(&p).name, use_of(&p).files, use_of(&p).only), (4, None, some("Shared"), 4, None));
+    assert_eq!((get("style.css"), get("img/a.png"), get("secret.css")), (some("own"), some("a"), some("secret")));
+
+    // Only a part of it, and never what is beside its media.
+    let level = |folder: &str| p.library_folder(id, folder).unwrap().entries.into_iter().map(|e| (e.path, e.files)).collect::<Vec<_>>();
+    assert_eq!(level(""), [("img/".to_owned(), 2), ("secret.css".into(), 1), ("style.css".into(), 1)]);
+    assert_eq!(level("img/"), [("img/sub/".to_owned(), 1), ("img/a.png".into(), 1)]);
+    p.set_library_files(id, Some(vec!["img/".into(), "style.css".into(), "gone/".into()])).unwrap();
+    assert_eq!((row(&p).files, use_of(&p).nothing), (3, vec!["gone/".to_owned()]));
+    for bad in ["secret.css", "img/../secret.css", "img/..%2fsecret.css", "../private.txt", "private.txt", "../shared.odixlib"] {
+        assert_eq!(get(bad), None, "{bad}");
+    }
+    assert_eq!((get("img/sub/b.png"), p.media_files("css").files.iter().map(|f| (f.path.as_str(), f.source, f.hidden)).collect::<Vec<_>>()), (some("b"), vec![("style.css", 0, false), ("style.css", 1, true)]));
+    assert_eq!(p.set_library_files(id, Some(vec![])).unwrap_err().code(), "invalid");
+    assert_eq!(p.add_media_files(link, std::slice::from_ref(&lib.path), true).unwrap_err().code(), "invalid", "not from here");
+    assert_eq!(p.media_folder(link).unwrap().canonicalize().unwrap(), dir.join("shared").canonicalize().unwrap());
+    p.set_media(&[link.into(), "resources".into()]).unwrap();
+    assert_eq!(get("style.css"), some("shared"));
+
+    // Moved: the project opens and says so, and finds it again.
+    std::fs::rename(dir.join("shared"), dir.join("moved")).unwrap();
+    drop(p);
+    let p = OpenProject::open(&dir.join("p/example.odixproj"), &NoJob).unwrap();
+    assert!(row(&p).problem.unwrap().contains("there is no such file") && use_of(&p).name.is_none() && use_of(&p).nothing.is_empty());
+    assert_eq!((p.check(&NoJob).unwrap().library_problems.len(), p.media_folder(link).unwrap_err().code()), (1, "library"));
+    assert!(!dir.join("shared").exists());
+    let other = odix_project::library::create(&dir.join("other"), "Other").unwrap();
+    assert_eq!(p.locate_library(id, &other.path).unwrap_err().code(), "invalid");
+    p.locate_library(id, &dir.join("moved/shared.odixlib")).unwrap();
+    assert!(p.media()[0].problem.is_none());
+
+    // Its own copy takes the library's place and makes the same files.
+    let build = |p: &OpenProject| {
+        let odix = PathBuf::from(p.build(Some("draft".into()), &NoJob).unwrap().odix);
+        (std::fs::read(&odix).unwrap(), std::fs::read(odix.with_file_name("example.res.zip")).unwrap())
+    };
+    let before = build(&p);
+    let cancel = Cancel::default();
+    cancel.cancel();
+    assert_eq!(p.own_copy(id, &Reporter::new(cancel, |_| {})).unwrap_err().code(), "cancelled");
+    assert!(!dir.join("p/packages").exists());
+    p.own_copy(id, &NoJob).unwrap();
+    let m = p.media();
+    assert_eq!((m[0].path.as_str(), m[0].files, m[0].library.is_none(), m[1].path.as_str()), ("packages/Shared.zip", 3, true, "resources"));
+    std::fs::remove_dir_all(dir.join("moved")).unwrap();
+    assert_eq!(build(&p), before);
+    assert_eq!(p.own_copy(id, &NoJob).unwrap_err().code(), "invalid");
+    assert!(!std::fs::read_to_string(dir.join("p/example.odixproj")).unwrap().contains("\"library\""));
+}
+
+#[test]
+fn a_library_has_a_page_in_the_solution() {
+    let dir = Dir::new();
+    let studio = Studio::default();
+    let first = studio.create_project(&dir.join("first"), "First", false).unwrap().project;
+    assert_eq!(studio.create_library(&dir.join("shared"), "Shared").unwrap_err().code(), "invalid", "no Solution to put it in");
+    assert!(!dir.join("shared").exists());
+    studio.save_solution(&dir.join("all")).unwrap();
+    let second = studio.create_project(&dir.join("second"), "Second", true).unwrap().project;
+    let new = studio.create_library(&dir.join("shared"), " Shared ").unwrap();
+    let id = new.project;
+    let item = new.solution.projects.last().unwrap();
+    assert_eq!((item.id, item.library, item.title.as_str(), item.build_all, item.open, item.problem.as_ref()), (id, true, "Shared", false, false, None));
+    let path = PathBuf::from(&item.path);
+
+    // Files go into it here, and reach every project that uses it.
+    let css = [dir.write("new/style.css", "one")];
+    assert!(studio.library(id).unwrap().used_by.is_empty());
+    studio.project(second).unwrap().add_library(&path).unwrap();
+    assert_eq!(studio.add_library_files(id, "resources", &css, false).unwrap(), Vec::<String>::new());
+    let v = studio.library(id).unwrap();
+    assert_eq!((v.name.as_str(), v.sources[0].path.as_str(), v.sources[0].files, v.used_by), ("Shared", "resources", 1, vec![second]));
+    assert_eq!((studio.library_files(id, "").total, studio.library_files(id, "x").total), (1, 0));
+    let get = || String::from_utf8(studio.serve(&format!("/{second}/res/style.css")).body).unwrap();
+    assert_eq!(get(), "one");
+    dir.write("new/style.css", "two");
+    assert_eq!(studio.add_library_files(id, "resources", &css, false).unwrap(), ["style.css"]);
+    studio.add_library_files(id, "resources", &css, true).unwrap();
+    assert_eq!(get(), "two");
+
+    // It is no project: not opened, not built, not mixed up with one.
+    assert_eq!(studio.open_member(id, &NoJob).unwrap_err().code(), "invalid");
+    assert_eq!(studio.library(first).unwrap_err().code(), "invalid");
+    assert!(studio.library_source(id, "..").is_err() && studio.library_source(id, "none").is_err());
+    let v = studio.set_build_all("draft", false, &[(id, true)]).unwrap();
+    assert!(!v.projects.iter().find(|p| p.id == id).unwrap().build_all);
+    for p in [first, second] {
+        studio.project(p).unwrap().add("ant").unwrap();
+    }
+    let steps = studio.build_all(&NoJob, &|_| {}).unwrap();
+    assert_eq!(steps.iter().map(|s| (s.project, s.state)).collect::<Vec<_>>(), [(first, StepState::Built), (second, StepState::Built)], "{steps:?}");
+    studio.set_build_all("draft", false, &[(first, false), (second, false)]).unwrap();
+    assert_eq!(studio.build_all(&NoJob, &|_| {}).unwrap_err().code(), "invalid", "a library alone is nothing to build");
+
+    std::fs::rename(dir.join("shared"), dir.join("moved")).unwrap();
+    let item = |v: crate::SolutionView| v.projects.into_iter().find(|p| p.id == id).unwrap();
+    let i = item(studio.solution().unwrap());
+    assert!(i.missing && i.library && i.problem.unwrap().contains("library"));
+    assert_eq!(studio.library(id).unwrap_err().code(), "invalid");
+    assert!(item(studio.locate_project(id, &dir.join("moved/shared.odixlib")).unwrap()).problem.is_none());
+    // Taken off the list, it stays on the disk and in the project that uses it.
+    studio.remove_project(id).unwrap();
+    assert!(dir.join("moved/resources/style.css").is_file());
+    assert!(studio.project(second).unwrap().media()[1].library.is_some());
 }

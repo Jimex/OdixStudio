@@ -51,11 +51,12 @@ export function BuildAllSettings({solution, onSave, onClose}: {solution: Solutio
   const [profile, setProfile] = useState(solution.build_all.profile);
   const [stop, setStop] = useState(solution.build_all.stop_on_error);
   const [marks, setMarks] = useState<Record<string, boolean>>({});
+  const projects = solution.projects.filter(p => !p.library);
   const marked = (p: SolutionView['projects'][number]) => marks[p.id] ?? p.build_all;
-  const profiles = [...new Set([...solution.projects.flatMap(p => p.profiles), solution.build_all.profile])].sort();
-  const without = solution.projects.filter(p => marked(p) && !p.problem && !p.profiles.includes(profile));
+  const profiles = [...new Set([...projects.flatMap(p => p.profiles), solution.build_all.profile])].sort();
+  const without = projects.filter(p => marked(p) && !p.problem && !p.profiles.includes(profile));
   return (
-    <Dialog title="Settings of Build All" action="Save" ready onSubmit={() => onSave(profile, stop, solution.projects.filter(p => marked(p) !== p.build_all).map(p => [p.id, marked(p)]))} onClose={onClose}>
+    <Dialog title="Settings of Build All" action="Save" ready onSubmit={() => onSave(profile, stop, projects.filter(p => marked(p) !== p.build_all).map(p => [p.id, marked(p)]))} onClose={onClose}>
       <label>
         Build profile
         <select value={profile} onChange={e => setProfile(e.target.value)} aria-label="Profile of Build All" autoFocus>
@@ -69,7 +70,7 @@ export function BuildAllSettings({solution, onSave, onClose}: {solution: Solutio
       </label>
       <p>Projects to build, in this order:</p>
       <div className="marks">
-        {solution.projects.map(p => (
+        {projects.map(p => (
           <label className="check" key={p.id}>
             <input type="checkbox" checked={marked(p)} onChange={e => setMarks({...marks, [p.id]: e.target.checked})} />
             {p.title}

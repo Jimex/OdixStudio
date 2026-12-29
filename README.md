@@ -7,6 +7,7 @@ What works so far:
 - create, open and import projects
 - Solutions (`.odixsln`): several projects open side by side, in groups and in an order of your own; a project can also be opened alone
 - Build All: the projects of a Solution one after another, while you go on editing
+- shared libraries (`.odixlib`): stylesheets, fonts and other media that several projects use, all of them or a part
 - browse and filter the entries; edit headword, text, status and order with a live preview, which also plays Speex sounds
 - redirects, the shared templates, media sources and the dictionary's settings
 - undo and redo of entries and redirects, also after a restart
@@ -39,4 +40,4 @@ cargo test -p odix-studio
 node tests/window/run.mjs target/release/odix-studio.exe
 ```
 
-`tests/window/run.mjs` opens five windows for about 20 seconds; `PART=words`, `recovery`, `tabs`, `large` or `solution` runs one part. It uses temporary folders and browser profiles of its own.
+`tests/window/run.mjs` opens six windows for about 20 seconds; `PART=words`, `recovery`, `tabs`, `large`, `solution` or `library` runs one part. It uses temporary folders and browser profiles of its own.

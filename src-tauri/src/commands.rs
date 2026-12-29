@@ -7,7 +7,7 @@ use std::sync::{Mutex, PoisonError};
 
 use serde::Serialize;
 use studio_core::{
-    BuildStep, Cancel, Changed, CheckResult, Draft, EntryDetail, Error, Generation, ImportResult, JobProgress, ListView, Match, MediaFiles, MediaSource, NewProject, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Reporter,
+    BuildStep, Cancel, Changed, CheckResult, Draft, EntryDetail, Error, Generation, ImportResult, JobProgress, LibraryFolder, LibraryView, ListView, Match, MediaFiles, MediaSource, NewProject, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Reporter,
     Row, Settings, SnapshotInfo, SolutionView, Status, Studio, TemplateText, Unsaved, Uuid,
 };
 use tauri::ipc::{Channel, Invoke};
@@ -351,10 +351,13 @@ fn add_media_files(studio: State<Studio>, project: Uuid, source: String, files: 
     Ok(studio.project(project)?.add_media_files(&source, &files, replace)?)
 }
 
-/// Shows a media folder of the project in Explorer.
+/// Shows a media folder of the project, or the folder of a library it uses, in Explorer.
 #[tauri::command(async)]
 fn open_media_folder(studio: State<Studio>, project: Uuid, source: String) -> Answer<()> {
-    let folder = studio.project(project)?.media_folder(&source)?;
+    show_folder(studio.project(project)?.media_folder(&source)?)
+}
+
+fn show_folder(folder: PathBuf) -> Answer<()> {
     // Explorer would open a program that is given to it; after this it is a folder for certain.
     std::fs::create_dir_all(&folder).map_err(|e| Error::Io(folder.clone(), e))?;
     // It wants backslashes, and quotes, because a comma ends a path without them.
@@ -366,6 +369,62 @@ fn open_media_folder(studio: State<Studio>, project: Uuid, source: String) -> An
     explorer.arg(shown);
     explorer.spawn().map_err(|e| Error::Io(folder, e))?;
     Ok(())
+}
+
+/// Lets the project use a shared library.
+#[tauri::command(async)]
+fn add_library(studio: State<Studio>, project: Uuid, path: PathBuf) -> Answer<()> {
+    Ok(studio.project(project)?.add_library(&path)?)
+}
+
+#[tauri::command(async)]
+fn locate_library(studio: State<Studio>, project: Uuid, library: Uuid, path: PathBuf) -> Answer<()> {
+    Ok(studio.project(project)?.locate_library(library, &path)?)
+}
+
+/// Sets which files the project takes from a library: all without `only`.
+#[tauri::command(async)]
+fn set_library_files(studio: State<Studio>, project: Uuid, library: Uuid, only: Option<Vec<String>>) -> Answer<()> {
+    Ok(studio.project(project)?.set_library_files(library, only)?)
+}
+
+/// What is directly in a folder of a library, for choosing.
+#[tauri::command(async)]
+fn library_folder(studio: State<Studio>, project: Uuid, library: Uuid, folder: String) -> Answer<LibraryFolder> {
+    Ok(studio.project(project)?.library_folder(library, &folder)?)
+}
+
+#[tauri::command(async)]
+fn own_copy(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, library: Uuid, job: u32, progress: Channel<JobProgress>) -> Answer<()> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.own_copy(library, j))
+}
+
+// The page of a library in the Solution.
+
+#[tauri::command(async)]
+fn create_library(studio: State<Studio>, folder: PathBuf, name: String) -> Answer<NewProject> {
+    Ok(studio.create_library(&folder, &name)?)
+}
+
+#[tauri::command(async)]
+fn library(studio: State<Studio>, library: Uuid) -> Answer<LibraryView> {
+    Ok(studio.library(library)?)
+}
+
+#[tauri::command(async)]
+fn library_files(studio: State<Studio>, library: Uuid, query: String) -> MediaFiles {
+    studio.library_files(library, &query)
+}
+
+#[tauri::command(async)]
+fn add_library_files(studio: State<Studio>, library: Uuid, source: String, files: Vec<PathBuf>, replace: bool) -> Answer<Vec<String>> {
+    Ok(studio.add_library_files(library, &source, &files, replace)?)
+}
+
+#[tauri::command(async)]
+fn open_library_folder(studio: State<Studio>, library: Uuid, source: String) -> Answer<()> {
+    show_folder(studio.library_source(library, &source)?)
 }
 
 #[tauri::command(async)]
@@ -454,6 +513,16 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         add_media_source,
         add_media_files,
         open_media_folder,
+        add_library,
+        locate_library,
+        set_library_files,
+        library_folder,
+        own_copy,
+        create_library,
+        library,
+        library_files,
+        add_library_files,
+        open_library_folder,
         settings,
         save_settings,
         reload_settings,

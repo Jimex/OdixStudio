@@ -37,14 +37,14 @@ export const parent = (path: string) => path.replace(/[\\/][^\\/]*$/, '');
 /** `name` as Windows can store it. */
 export const fileName = (name: string) => name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').replace(/^ | ?[. ]*$/g, '');
 
-function FolderField({value, name, onChange}: {value: string; name: string; onChange: (path: string) => void}) {
+function FolderField({value, name, of = 'project', onChange}: {value: string; name: string; of?: 'project' | 'library'; onChange: (path: string) => void}) {
   const browse = async () => {
-    const dir = await open({directory: true, title: 'Where should the project folder go?'});
-    if (dir) onChange(`${dir.replace(/[\\/]$/, '')}\\${name || 'dictionary'}`);
+    const dir = await open({directory: true, title: `Where should the ${of} folder go?`});
+    if (dir) onChange(`${dir.replace(/[\\/]$/, '')}\\${name || (of === 'project' ? 'dictionary' : 'shared')}`);
   };
   return (
     <label>
-      Project folder
+      {of === 'project' ? 'Project folder' : 'Library folder'}
       <span className="field">
         <input value={value} onChange={e => onChange(e.target.value)} placeholder="A new or empty folder" spellCheck={false} />
         <button type="button" onClick={() => void browse()}>Browse…</button>
@@ -77,6 +77,22 @@ export function NewProject({into, onCreate, onClose}: {into: Into; onCreate: (fo
       </label>
       <FolderField value={folder} name={fileName(title)} onChange={setFolder} />
       <IntoField into={into} add={add} onChange={setAdd} />
+    </Dialog>
+  );
+}
+
+export function NewLibrary({beside, onCreate, onClose}: {beside: string; onCreate: (folder: string, name: string) => void; onClose: () => void}) {
+  const [name, setName] = useState('');
+  const [chosen, setFolder] = useState<string | null>(null);
+  const folder = chosen ?? (fileName(name) ? `${beside}\\${fileName(name)}` : '');
+  return (
+    <Dialog title="New shared library" action="Create" ready={!!name.trim() && !!folder.trim()} onSubmit={() => onCreate(folder.trim(), name)} onClose={onClose}>
+      <p className="hint">Holds stylesheets, scripts, fonts, pictures or sounds that several dictionaries use.</p>
+      <label>
+        Name
+        <input value={name} onChange={e => setName(e.target.value)} autoFocus />
+      </label>
+      <FolderField of="library" value={folder} name={fileName(name)} onChange={setFolder} />
     </Dialog>
   );
 }

@@ -19,12 +19,12 @@ mod tests;
 pub use drafts::{Recovered, Unsaved};
 pub use jobs::{Cancel, JobProgress, Reporter};
 pub use list::{ListView, Match, Row};
-pub use media::{Media, MediaFile, MediaFiles, MediaSource};
+pub use media::{LibraryEntry, LibraryFolder, LibraryUse, Media, MediaFile, MediaFiles, MediaSource};
 pub use preview::{Preview, PREVIEW_CSP};
 pub use project::{Changed, CheckResult, Draft, EntryDetail, Generation, OpenProject, MissingFile, ProjectState, SnapshotInfo, Status, TemplateText};
 pub use redirects::{RedirectRow, RedirectTarget, RedirectView};
 pub use settings::{BuildProfile, Settings};
-pub use studio::{BuildAllSettings, BuildStep, GroupItem, ImportResult, NewProject, ProjectItem, SolutionView, StepState, Studio};
+pub use studio::{BuildAllSettings, BuildStep, GroupItem, ImportResult, LibraryView, NewProject, ProjectItem, SolutionView, StepState, Studio};
 
 pub use odix_project::{EntryStatus, Error, Uuid};
 
@@ -64,6 +64,9 @@ mod bindings {
         add(crate::RedirectRow::decl());
         add(crate::RedirectView::decl());
         add(crate::TemplateText::decl());
+        add(crate::LibraryUse::decl());
+        add(crate::LibraryEntry::decl());
+        add(crate::LibraryFolder::decl());
         add(crate::MediaSource::decl());
         add(crate::MediaFile::decl());
         add(crate::MediaFiles::decl());
@@ -77,6 +80,7 @@ mod bindings {
         add(crate::SolutionView::decl());
         add(crate::StepState::decl());
         add(crate::BuildStep::decl());
+        add(crate::LibraryView::decl());
         add(crate::NewProject::decl());
         add(crate::ImportResult::decl());
         add(crate::JobProgress::decl());

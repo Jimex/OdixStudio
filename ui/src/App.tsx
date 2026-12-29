@@ -3,9 +3,10 @@ import {ask, open, save as chooseFile} from '@tauri-apps/plugin-dialog';
 import {memo, type RefObject, useEffect, useRef, useState} from 'react';
 import {api, failure} from './api';
 import {BuildAllPanel, BuildAllSettings, type BuildRun} from './BuildAll';
-import {ChooseGroup, fileName, ImportProject, NameDialog, NewProject, parent} from './dialogs';
+import {ChooseGroup, fileName, ImportProject, NameDialog, NewLibrary, NewProject, parent} from './dialogs';
 import {Explorer, type ExplorerActions, type Status} from './Explorer';
 import {JobBar, useJob} from './jobs';
+import {LibraryPage} from './Library';
 import {useLive} from './live';
 import {type ProjectHandle, ProjectPane} from './ProjectPane';
 import {Recover} from './Snapshots';
@@ -41,6 +42,7 @@ const DAMAGED = ['corrupt', 'database', 'not-a-project', 'io'];
 
 type Asked =
   | {kind: 'new'}
+  | {kind: 'new-library'}
   | {kind: 'import'; sources: string[]}
   | {kind: 'new-group'; parent: string | null}
   | {kind: 'rename-group'; id: string; name: string}
@@ -54,9 +56,9 @@ interface Hooks {
   status: (id: string, s: Status) => void;
 }
 /** Drawn again only when something in it changed, not with everything around it. */
-const Held = memo(({pane, active, hooks}: {pane: Pane; active: boolean; hooks: RefObject<Hooks>}) => (
+const Held = memo(({pane, active, shared, hooks}: {pane: Pane; active: boolean; shared: number; hooks: RefObject<Hooks>}) => (
   <div className="pane" hidden={!active}>
-    <ProjectPane project={pane.id} first={pane.state} list={pane.list} active={active} onRenamed={() => hooks.current.renamed()} onStatus={s => hooks.current.status(pane.id, s)}
+    <ProjectPane project={pane.id} first={pane.state} list={pane.list} active={active} shared={shared} onRenamed={() => hooks.current.renamed()} onStatus={s => hooks.current.status(pane.id, s)}
       ref={h => {
         if (h) hooks.current.handles.set(pane.id, h);
         else hooks.current.handles.delete(pane.id);
@@ -76,6 +78,8 @@ export function App() {
   const [notes, setNotes] = useState<string[]>([]);
   const [asked, setAsked] = useState<Asked | null>(null);
   const [damaged, setDamaged] = useState<{path: string; problem: string; snapshots: SnapshotInfo[]; retry: () => Promise<void>} | null>(null);
+  // Goes up when files of a library were changed, for the projects that show them.
+  const [shared, setShared] = useState(0);
   const {job, run} = useJob();
   // Build All goes on beside everything else.
   const all = useJob();
@@ -146,7 +150,8 @@ export function App() {
     const item = solutionRef.current?.projects.find(p => p.id === id);
     if (!item) return;
     if (!retried) setProblem(null);
-    if (item.missing) return setProblem(`${item.problem} If its folder was moved, choose “Locate…” in the menu of the project.`);
+    if (item.missing) return setProblem(`${item.problem} If its folder was moved, choose “Locate…” in its menu.`);
+    if (item.library) return setCurrent(id);
     try {
       if (!item.open) setSolution(await run(`Opening “${item.title}”`, progress => api.openMember(id, progress)));
       const [state, list] = await Promise.all([api.state(id), api.list(id)]);
@@ -224,6 +229,8 @@ export function App() {
   useEffect(() => {
     if (!solution) return;
     for (const p of panesRef.current) if (!solution.projects.some(x => x.id === p.id)) void close(p.id, api.closeProject);
+    const id = currentRef.current;
+    if (id && !solution.projects.some(x => x.id === id) && panesRef.current.every(p => p.id !== id)) setCurrent(panesRef.current.at(-1)?.id ?? null);
   }, [solution]);
 
   useEffect(() => {
@@ -328,16 +335,18 @@ export function App() {
     close: id => void close(id, api.closeProject),
     remove: id => void close(id, api.removeProject),
     locate: async id => {
-      const path = await open({title: `Where is “${titleOf(id)}” now?`, filters: [{name: 'ODIX project', extensions: ['odixproj']}]});
+      const library = solutionRef.current!.projects.find(p => p.id === id)?.library;
+      const path = await open({title: `Where is “${titleOf(id)}” now?`, filters: [library ? {name: 'ODIX library', extensions: ['odixlib']} : {name: 'ODIX project', extensions: ['odixproj']}]});
       if (path) await alter(() => api.locateProject(id, path));
     },
     moveProject: (id, group, before) => void alter(() => api.moveProject(id, group, before)),
     moveGroup: (id, parent, before) => void alter(() => api.moveGroup(id, parent, before)),
     removeGroup: id => void alter(() => api.removeGroup(id)),
     addProjects: async group => {
-      const paths = await open({title: 'Add projects to the Solution', multiple: true, filters: [{name: 'ODIX project', extensions: ['odixproj']}]});
+      const paths = await open({title: 'Add projects or shared libraries to the Solution', multiple: true, filters: [{name: 'ODIX project or library', extensions: ['odixproj', 'odixlib']}]});
       for (const path of paths ?? []) if (!(await alter(() => api.addProject(path, group)))) break;
     },
+    newLibrary: () => setAsked({kind: 'new-library'}),
     newGroup: parent => setAsked({kind: 'new-group', parent}),
     renameGroup: id => setAsked({kind: 'rename-group', id, name: solutionRef.current!.groups.find(g => g.id === id)!.name}),
     chooseGroup: project => setAsked({kind: 'choose-group', project}),
@@ -367,6 +376,8 @@ export function App() {
     switch (asked.kind) {
       case 'new':
         return <NewProject into={into} onClose={onClose} onCreate={(folder, title, add) => void make(add, () => api.createProject(folder, title, add))} />;
+      case 'new-library':
+        return <NewLibrary beside={parent(solution!.path!)} onClose={onClose} onCreate={(folder, name) => void make(true, () => api.createLibrary(folder, name))} />;
       case 'import':
         return (
           <ImportProject sources={asked.sources} into={into} onClose={onClose}
@@ -405,7 +416,8 @@ export function App() {
       {solution ? (
         <div className="workspace">
           {solution.path && <Explorer key={solution.path} solution={solution} current={current} status={status} busy={!!job} building={!!all.job} does={does} />}
-          {panes.map(p => <Held key={p.key} pane={p} active={p.id === current} hooks={hooks} />)}
+          {panes.map(p => <Held key={p.key} pane={p} active={p.id === current} shared={shared} hooks={hooks} />)}
+          {solution.projects.some(p => p.library && p.id === current) && <LibraryPage key={current} library={current!} titleOf={titleOf} onOpen={does.open} onChange={() => setShared(n => n + 1)} />}
           {!current && !job && <p className="empty">{solution.projects.length ? 'Choose a project from the Solution.' : 'This Solution has no projects yet.'}</p>}
         </div>
       ) : (

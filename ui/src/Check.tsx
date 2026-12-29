@@ -1,5 +1,6 @@
 // What the author has to repair.
 import type {ReactNode} from 'react';
+import {failure} from './api';
 import type {CheckResult} from './types';
 
 const n = (count: number, one: string, many: string) => `${count.toLocaleString()} ${count === 1 ? one : many}`;
@@ -52,6 +53,9 @@ export function Check({result, stale, busy, onCheck, onRedirect, onPlace}: {
           </Group>
           <Group title={n(result.missing_sources.length, 'media source is missing', 'media sources are missing')} count={result.missing_sources.length} hint="The project names them, but they aren’t in its folder.">
             {result.missing_sources.map(s => <div key={s} className="line">{s}</div>)}
+          </Group>
+          <Group title={n(result.library_problems.length, 'problem with a shared library', 'problems with shared libraries')} count={result.library_problems.length} hint="A library that can’t be used stops a build. The Media tab can locate one that was moved.">
+            {result.library_problems.map(s => <div key={s} className="line">{failure({code: '', message: s}).message}</div>)}
           </Group>
           <Group title={n(result.control_characters_count, 'word has a control character', 'words have control characters')} count={result.control_characters_count} hint="A line break or an invisible control character is in the headword or key.">{lines(result.control_characters, result.control_characters_count, onPlace)}</Group>
           <Group title="Words nobody can look up" count={result.entries_without_key + result.redirects_without_key} hint="Nothing is left of these words when the settings’ rules for looking up are applied.">

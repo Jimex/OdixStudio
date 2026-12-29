@@ -109,15 +109,57 @@ position: number | null, };
 
 export type TemplateText = { part: string, text: string, };
 
+export type LibraryUse = { id: string, 
+/**
+ * Missing when it can't be read.
+ */
+name: string | null, 
+/**
+ * How many files it has.
+ */
+files: number, 
+/**
+ * The files and folders (`fonts/`) the project takes; all when missing.
+ */
+only: Array<string> | null, 
+/**
+ * Those of them that aren't in the library.
+ */
+nothing: Array<string>, };
+
+export type LibraryEntry = { 
+/**
+ * Its path in the library; a folder's ends in `/`.
+ */
+path: string, 
+/**
+ * How many files are in the folder.
+ */
+files: number, };
+
+export type LibraryFolder = { entries: Array<LibraryEntry>, 
+/**
+ * How many more there are.
+ */
+more: number, };
+
 export type MediaSource = { 
 /**
- * In the project's folder, with forward slashes.
+ * In the project's folder, with forward slashes; for a library, from there to its file.
  */
-path: string, is_zip: boolean, files: number, 
+path: string, is_zip: boolean, 
+/**
+ * How many files the project takes from it.
+ */
+files: number, 
 /**
  * Why it can't be used.
  */
-problem: string | null, };
+problem: string | null, 
+/**
+ * For a shared library.
+ */
+library: LibraryUse | null, };
 
 export type MediaFile = { path: string, 
 /**
@@ -185,11 +227,19 @@ entries_without_key: number, redirects_without_key: number,
 /**
  * Headwords and keys with a line break or another control character.
  */
-control_characters: Array<string>, control_characters_count: number, missing_media: Array<MissingFile>, missing_media_count: number, missing_sources: Array<string>, };
+control_characters: Array<string>, control_characters_count: number, missing_media: Array<MissingFile>, missing_media_count: number, missing_sources: Array<string>, 
+/**
+ * What is wrong with the libraries the project uses.
+ */
+library_problems: Array<string>, };
 
 export type ProjectItem = { id: string, 
 /**
- * Its dictionary's title, or its file's name when that can't be read.
+ * Whether it is a shared library and not a project. It can't be opened or built.
+ */
+library: boolean, 
+/**
+ * Its dictionary's title or the library's name, or its file's name when that can't be read.
  */
 title: string, path: string, 
 /**
@@ -238,6 +288,16 @@ export type BuildStep = { project: string, title: string, path: string, state: S
  * Why it failed.
  */
 problem: string | null, };
+
+export type LibraryView = { name: string, path: string, 
+/**
+ * Its folders and ZIPs, in the order they are searched.
+ */
+sources: Array<MediaSource>, 
+/**
+ * The projects of the Solution that use it, as far as they can be read.
+ */
+used_by: string[], };
 
 export type NewProject = { solution: SolutionView, project: string, };
 

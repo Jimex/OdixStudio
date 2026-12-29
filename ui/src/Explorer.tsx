@@ -18,7 +18,9 @@ export interface ExplorerActions {
   moveProject: (id: string, group: string | null, before: string | null) => void;
   moveGroup: (id: string, parent: string | null, before: string | null) => void;
   removeGroup: (id: string) => void;
+  /** Projects and libraries that exist already. */
   addProjects: (group: string | null) => void;
+  newLibrary: () => void;
   /** These ask for a name or a group first. */
   newGroup: (parent: string | null) => void;
   renameGroup: (id: string) => void;
@@ -97,7 +99,7 @@ export function Explorer({solution, current, status, busy, building, does}: {sol
     const order = [{text: 'Move up', does: step(n, -1)}, {text: 'Move down', does: step(n, 1)}];
     if (n.kind === 'group') {
       return [
-        {text: 'Add project…', does: when(!busy, () => does.addProjects(n.id))},
+        {text: 'Add project or library…', does: when(!busy, () => does.addProjects(n.id))},
         {text: 'New group in it…', does: when(!busy, () => does.newGroup(n.id))},
         {text: 'Rename…', does: when(!busy, () => does.renameGroup(n.id))},
         ...order,
@@ -107,8 +109,8 @@ export function Explorer({solution, current, status, busy, building, does}: {sol
     const p = solution.projects.find(x => x.id === n.id)!;
     const free = !busy && !status[p.id]?.busy;
     return [
-      p.missing ? {text: 'Locate…', does: when(!busy, () => does.locate(p.id))} : {text: 'Open', does: when(!busy || p.open, () => does.open(p.id))},
-      {text: 'Close', does: when(free && p.open, () => does.close(p.id))},
+      p.missing ? {text: 'Locate…', does: when(!busy, () => does.locate(p.id))} : {text: 'Open', does: when(!busy || p.open || p.library, () => does.open(p.id))},
+      ...(p.library ? [] : [{text: 'Close', does: when(free && p.open, () => does.close(p.id))}]),
       ...order,
       {text: 'Move to group…', does: when(!busy && solution.groups.length > 0, () => does.chooseGroup(p.id))},
       {text: 'Remove from Solution', does: when(free, () => does.remove(p.id))},
@@ -199,9 +201,10 @@ export function Explorer({solution, current, status, busy, building, does}: {sol
   };
   const project = (p: ProjectItem, depth: number) => {
     const s = p.open ? status[p.id] : undefined;
-    return row({kind: 'project', id: p.id}, depth, p.title, p.problem ? `${p.problem}\n${p.path}` : p.path, `project${p.id === current ? ' current' : ''}${p.open ? '' : ' closed'}`, (
+    return row({kind: 'project', id: p.id}, depth, p.title, p.problem ? `${p.problem}\n${p.path}` : p.path, `project${p.id === current ? ' current' : ''}${p.open || p.library ? '' : ' closed'}`, (
       <>
         <span className="name">{p.title}</span>
+        {p.library && !p.problem && <span className="mark">library</span>}
         {p.problem && <span className="mark bad">unavailable</span>}
         {s?.busy && <span className="mark">working</span>}
         {s?.dirty && <span title="Not saved">•</span>}
@@ -209,6 +212,7 @@ export function Explorer({solution, current, status, busy, building, does}: {sol
     ));
   };
   const marked = solution.projects.filter(p => p.build_all).length;
+  const projects = solution.projects.filter(p => !p.library).length;
   const inside = (parent: string | null, depth: number): ReactNode => (
     <>
       {solution.groups.filter(g => g.parent === parent).map(g => (
@@ -230,12 +234,15 @@ export function Explorer({solution, current, status, busy, building, does}: {sol
         ])}>⋯</button>
       </div>
       <div className="adding">
-        <button onClick={() => does.addProjects(null)} disabled={busy}>Add project…</button>
-        <button onClick={() => does.newGroup(null)} disabled={busy}>New group…</button>
+        <button onClick={() => does.addProjects(null)} disabled={busy}>Add project or library…</button>
       </div>
       <div className="adding">
-        <button className="primary" onClick={does.buildAll} disabled={busy || building || !marked} title={`Builds ${marked} of ${solution.projects.length} projects with the profile “${solution.build_all.profile}”`}>Build All</button>
-        <button onClick={does.buildAllSettings} disabled={busy || !solution.projects.length} aria-label="Settings of Build All">Settings…</button>
+        <button onClick={() => does.newGroup(null)} disabled={busy}>New group…</button>
+        <button onClick={does.newLibrary} disabled={busy} title="A shared library holds media that several projects use">New library…</button>
+      </div>
+      <div className="adding">
+        <button className="primary" onClick={does.buildAll} disabled={busy || building || !marked} title={`Builds ${marked} of ${projects} projects with the profile “${solution.build_all.profile}”`}>Build All</button>
+        <button onClick={does.buildAllSettings} disabled={busy || !projects} aria-label="Settings of Build All">Settings…</button>
       </div>
       <div className={`tree${drag ? ' dragging' : ''}${drag?.drop && !drag.drop.at ? ' drop-into' : ''}`} role="tree" aria-label="Projects" ref={tree} onPointerMove={moved} onPointerUp={up} onPointerCancel={cancelDrag}>
         {inside(null, 0)}

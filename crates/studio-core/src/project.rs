@@ -7,9 +7,10 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime};
 
 use odix_project::build::{self, BuildOptions, Built};
+use odix_project::library::LibraryFile;
 use odix_project::manifest::{Resource, ResourceKind};
 use odix_project::snapshot::{self, Snapshot};
-use odix_project::{check, Database, Edit, EntryStatus, Error, Manifest, Mode, Project, Target, Uuid};
+use odix_project::{check, media, path, Database, Edit, EntryStatus, Error, Manifest, Mode, Project, Target, Uuid};
 use odix_tools::job::{Job, NoJob};
 use odix_tools::{resources, templates};
 use percent_encoding::percent_decode_str;
@@ -18,7 +19,7 @@ use ts_rs::TS;
 
 use crate::drafts::{Recovered, Session, Unsaved};
 use crate::list::{Index, ListView, Match, Query, Row};
-use crate::media::{content_type, copy_files, Listing, Media, MediaFiles, MediaSource};
+use crate::media::{content_type, copy_files, library_folder, LibraryFolder, Listing, Media, MediaFiles, MediaSource};
 use crate::preview::{base_path, host_page, Preview, Renderer};
 use crate::redirects::{RedirectRow, RedirectTarget, RedirectView, Redirects};
 use crate::settings::Settings;
@@ -201,6 +202,8 @@ pub struct CheckResult {
     pub missing_media: Vec<MissingFile>,
     pub missing_media_count: usize,
     pub missing_sources: Vec<String>,
+    /// What is wrong with the libraries the project uses.
+    pub library_problems: Vec<String>,
 }
 
 struct View {
@@ -600,7 +603,7 @@ impl OpenProject {
             let p = locked(&self.project);
             (p.folder().to_owned(), p.manifest().clone())
         };
-        let new = Listing::read(&folder, &m);
+        let new = Listing::read(&folder, &m.resources);
         *self.media.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(Media::open(&folder, &m));
         let mut l = locked(&self.listing);
         *l = new;
@@ -667,22 +670,95 @@ impl OpenProject {
         if m.resources.iter().any(|r| r.path == path) {
             return Err(Error::Invalid(format!("{path} is one of the media sources already")));
         }
-        m.resources.push(Resource { kind, path, unknown: Default::default() });
+        m.resources.push(Resource::new(kind, &path));
         self.change_manifest(&mut project, m, &NoJob)
     }
 
-    /// The folder of a media source that is one.
+    /// The folder of a media source that is one, or that a library is in.
     pub fn media_folder(&self, source: &str) -> Result<PathBuf> {
+        let link = locked(&self.project).manifest().resources.iter().find(|r| r.path == source && r.kind == ResourceKind::Library).cloned();
+        match link {
+            Some(r) => Ok(media::library(self.folder(), &r)?.path.parent().unwrap_or(self.folder()).to_owned()),
+            None => self.own_folder(source),
+        }
+    }
+
+    /// A media folder of the project itself.
+    fn own_folder(&self, source: &str) -> Result<PathBuf> {
         let project = locked(&self.project);
         let found = project.manifest().resources.iter().find(|r| r.path == source && r.kind == ResourceKind::Folder);
         found.map(|r| project.folder().join(&r.path)).ok_or_else(|| Error::Invalid(format!("{source:?} is not a media folder of the project")))
+    }
+
+    // Libraries. The project only names them; nothing here changes one.
+
+    /// Uses a library, as the last source.
+    pub fn add_library(&self, file: &Path) -> Result<()> {
+        let mut project = locked(&self.project);
+        let mut m = project.manifest().clone();
+        m.add_library(self.folder(), file)?;
+        self.change_manifest(&mut project, m, &NoJob)
+    }
+
+    /// Changes how the project uses a library.
+    fn change_library(&self, id: Uuid, f: impl FnOnce(&mut Resource) -> Result<()>) -> Result<()> {
+        let mut project = locked(&self.project);
+        let mut m = project.manifest().clone();
+        f(m.resources.iter_mut().find(|r| r.id == Some(id)).ok_or_else(|| not_used(id))?)?;
+        self.change_manifest(&mut project, m, &NoJob)
+    }
+
+    /// Says where a library is now, after its folder or the project's was moved.
+    pub fn locate_library(&self, id: Uuid, file: &Path) -> Result<()> {
+        let file = path::absolute(file)?;
+        let found = LibraryFile::open(&file)?.get().library_id;
+        if found != id {
+            return Err(Error::Invalid(format!("{} is another library (its library_id is {found}, not {id})", file.display())));
+        }
+        let to = path::relative(&path::absolute(self.folder())?, &file)?;
+        self.change_library(id, |r| {
+            r.path = to;
+            Ok(())
+        })
+    }
+
+    /// Sets which files and folders of a library the project takes; `None` for all.
+    pub fn set_library_files(&self, id: Uuid, only: Option<Vec<String>>) -> Result<()> {
+        self.change_library(id, |r| {
+            r.only = only;
+            Ok(())
+        })
+    }
+
+    /// What is directly in a folder of a library the project uses, also what it doesn't take.
+    pub fn library_folder(&self, id: Uuid, folder: &str) -> Result<LibraryFolder> {
+        let link = locked(&self.project).manifest().library(id).cloned().ok_or_else(|| not_used(id))?;
+        library_folder(self.folder(), &link, folder)
+    }
+
+    /// Puts what the project takes from a library into a ZIP of its own, in the library's place.
+    /// The built files stay the same.
+    pub fn own_copy(&self, id: Uuid, job: &dyn Job) -> Result<()> {
+        self.session()?;
+        let link = locked(&self.project).manifest().library(id).cloned().ok_or_else(|| not_used(id))?;
+        // Not while holding the project: the editor goes on.
+        let own = media::own_copy(&self.manifest, id, job)?;
+        let zip = self.folder().join(&own.path);
+        self.change_library(id, |r| {
+            if *r != link {
+                return Err(Error::Invalid("how the project uses the library was changed meanwhile; try again".into()));
+            }
+            *r = own;
+            Ok(())
+        })
+        .inspect_err(|_| _ = std::fs::remove_file(&zip))
     }
 
     /// Copies files into a media folder. Gives the names that are there already; nothing is copied
     /// then, unless `replace`.
     pub fn add_media_files(&self, source: &str, files: &[PathBuf], replace: bool) -> Result<Vec<String>> {
         self.session()?;
-        copy_files(&self.media_folder(source)?, files, replace)
+        copy_files(&self.own_folder(source)?, files, replace)
     }
 
     // Settings. Undo doesn't cover them either.
@@ -730,6 +806,7 @@ impl OpenProject {
             missing_media: c.missing_media.into_iter().take(MAX_ROWS).map(|m| MissingFile { path: m.path, links: m.links, first: m.first }).collect(),
             missing_media_count: counts.3,
             missing_sources: c.missing_sources,
+            library_problems: c.library_problems,
         })
     }
 
@@ -836,6 +913,10 @@ impl OpenProject {
         let anew = Index::load(project.db(), project.manifest().dictionary.key_rules()).unwrap();
         index.all() == anew.all()
     }
+}
+
+fn not_used(library: Uuid) -> Error {
+    Error::Invalid(format!("the project doesn't use the library {library}"))
 }
 
 fn detail(db: &Database, uid: Uuid) -> Result<Option<EntryDetail>> {

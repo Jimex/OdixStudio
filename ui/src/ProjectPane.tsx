@@ -44,12 +44,14 @@ const bare = (text: string) => text.replace(/[\r\n]+$/, '');
 type Texts = Record<string, string>;
 const changedParts = (saved: Texts, texts: Texts) => Object.keys(PARTS).filter(p => p in texts && bare(texts[p]) !== saved[p]);
 
-export function ProjectPane({project, first, list, active, onRenamed, onStatus, ref}: {
+export function ProjectPane({project, first, list, active, shared, onRenamed, onStatus, ref}: {
   project: string;
   first: ProjectState;
   list: ListView;
   /** Whether it is in view. */
   active: boolean;
+  /** Goes up when files of a library were changed. */
+  shared: number;
   /** The title may be another one now. */
   onRenamed: () => void;
   onStatus: (s: PaneStatus) => void;
@@ -92,6 +94,12 @@ export function ProjectPane({project, first, list, active, onRenamed, onStatus, 
   const [checked, setChecked] = useState<{result: CheckResult; revision: number} | null>(null);
   // Goes up when something other than the entry changes the page.
   const [page, setPage] = useState(0);
+  const sharedShown = useRef(shared);
+  useEffect(() => {
+    if (sharedShown.current === shared) return;
+    sharedShown.current = shared;
+    setPage(n => n + 1);
+  }, [shared]);
   const [recovered, setRecovered] = useState<Recovered[]>([]);
   const [snapshots, setSnapshots] = useState(false);
 
@@ -545,7 +553,7 @@ export function ProjectPane({project, first, list, active, onRenamed, onStatus, 
           {!draft && tab === 'templates' && <p className="empty">Add an entry to see the templates with it.</p>}
         </section>
         {panel('redirects', <Redirects project={project} active={tab === 'redirects'} writable={writable} revision={state.revision} query={redirectQuery} onQuery={setRedirectQuery} current={entry} change={change} onFollow={followRedirect} />)}
-        {panel('media', <Media project={project} active={tab === 'media'} writable={writable} busy={!!job} run={run} onChange={() => setPage(n => n + 1)} />)}
+        {panel('media', <Media project={project} active={tab === 'media'} shared={shared} writable={writable} busy={!!job} run={run} onChange={() => setPage(n => n + 1)} />)}
         {panel('settings', (
           <Settings ref={settings} project={project} writable={writable} version={settingsVersion} run={run} onDirty={setSettingsDirty}
             onSaved={async () => {

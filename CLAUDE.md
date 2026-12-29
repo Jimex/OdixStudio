@@ -18,6 +18,8 @@ ODIX Studio is the desktop editor for dictionary projects. [README.md](README.md
 - **A Solution without a file holds one project**, the one that was opened alone. What would need a list asks for a file first; there is never an unsaved Solution to lose.
 - **Removing a project closes it and leaves its files.**
 - **Build All works on a copy of the list and on saved projects**, so everything but leaving the Solution can go on meanwhile (`build_all` in `studio.rs`, `BuildAll.tsx`). What is typed is saved first; a text that can't be saved stops it. A failed or cancelled project is a step's state, never an error of the command.
+- **A library in the list is not a project** (`ProjectItem.library`): it has a page (`Library.tsx`), but no pane, no lock and no build. Whatever goes through `solution.projects` has to ask.
+- **A library's files are changed only on its own page,** which says which projects use it. A project's Media tab only names it, chooses from it or copies it, because other dictionaries would change unnoticed. After such a change `shared` in `App.tsx` goes up, and the open projects look again.
 - **Dragging in the explorer uses pointer events.** The system's drag and drop would let the preview and other programs take part.
 
 ## Recovery

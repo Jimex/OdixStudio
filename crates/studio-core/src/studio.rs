@@ -5,13 +5,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use odix_project::import::{import, ImportOptions};
+use odix_project::library::{self, LibraryFile};
+use odix_project::manifest::ResourceKind;
 use odix_project::{snapshot, Error, Manifest, Project, Uuid};
 use odix_tools::job::Job;
-use odix_workspace::solution::{Item, OnError, EXTENSION};
+use odix_workspace::solution::{Item, OnError, EXTENSION, LIBRARY};
 use odix_workspace::{Outcome, State, Workspace};
 use serde::Serialize;
 use ts_rs::TS;
 
+use crate::media::{copy_files, Listing, MediaFiles, MediaSource};
 use crate::preview::Preview;
 use crate::project::{Generation, OpenProject, SnapshotInfo};
 use crate::{locked, Result};
@@ -20,7 +23,9 @@ use crate::{locked, Result};
 pub struct ProjectItem {
     #[ts(type = "string")]
     pub id: Uuid,
-    /// Its dictionary's title, or its file's name when that can't be read.
+    /// Whether it is a shared library and not a project. It can't be opened or built.
+    pub library: bool,
+    /// Its dictionary's title or the library's name, or its file's name when that can't be read.
     pub title: String,
     pub path: String,
     /// The group it is in.
@@ -86,7 +91,19 @@ pub struct SolutionView {
     pub build_all: BuildAllSettings,
 }
 
-/// A new project, which is open now.
+/// A library of the Solution, for its page.
+#[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
+pub struct LibraryView {
+    pub name: String,
+    pub path: String,
+    /// Its folders and ZIPs, in the order they are searched.
+    pub sources: Vec<MediaSource>,
+    /// The projects of the Solution that use it, as far as they can be read.
+    #[ts(type = "string[]")]
+    pub used_by: Vec<Uuid>,
+}
+
+/// A new project, which is open now, or a new library.
 #[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
 pub struct NewProject {
     pub solution: SolutionView,
@@ -116,6 +133,8 @@ pub struct Studio {
     /// Held while a project is being opened or closed: opened a second time meanwhile, it would be
     /// found locked by ourselves.
     opening: Mutex<()>,
+    /// What was in the libraries when somebody last looked at their pages.
+    libraries: Mutex<HashMap<Uuid, Listing>>,
 }
 
 impl Studio {
@@ -202,7 +221,7 @@ impl Studio {
         self.change(|w| w.remove_group(id))
     }
 
-    /// Adds a project that exists already. It isn't opened.
+    /// Adds a project or a library that exists already. It isn't opened.
     pub fn add_project(&self, manifest: &Path, group: Option<&str>) -> Result<SolutionView> {
         self.change(|w| w.add(manifest, group).map(drop))
     }
@@ -238,7 +257,7 @@ impl Studio {
         // Another program may have changed the list.
         self.solution();
         let w = saved(&locked(&self.opened))?.clone();
-        if !w.solution().projects.iter().any(|p| p.build_all) {
+        if w.solution().to_build().next().is_none() {
             return Err(Error::Invalid("no project is marked for Build All".into()));
         }
         let mut steps = Vec::new();
@@ -279,8 +298,8 @@ impl Studio {
         if self.opened(id).is_none() {
             let w = locked(&self.opened).workspace.clone().ok_or_else(none_open)?;
             let item = w.solution().project(id).ok_or_else(not_listed)?;
-            if let s @ (State::Other(_) | State::UnknownKind) = w.state(item) {
-                return Err(Error::Invalid(problem(&s, &item.kind).unwrap_or_default()));
+            if let s @ (State::Other(_) | State::Library(_) | State::UnknownKind) = w.state(item) {
+                return Err(Error::Invalid(problem(&s, &item.kind).unwrap_or_else(|| "a library can't be opened as a project".into())));
             }
             let project = OpenProject::open(&w.manifest_path(item), job)?;
             let mut o = locked(&self.opened);
@@ -327,6 +346,56 @@ impl Studio {
         Ok(ImportResult { solution: new.solution, project: new.project, entries: r.entries, redirects: r.redirects, warnings: r.warnings })
     }
 
+    /// Makes an empty library in a new or empty folder and adds it to the open Solution.
+    pub fn create_library(&self, folder: &Path, name: &str) -> Result<NewProject> {
+        saved(&locked(&self.opened))?;
+        let l = library::create(folder, named(name)?)?;
+        let solution = self.add_project(&l.path, None).map_err(|e| Error::Invalid(format!("the new library is in {}, but it could not be added to the Solution: {e}", l.path.display())))?;
+        Ok(NewProject { solution, project: l.get().library_id })
+    }
+
+    /// A library of the Solution, as it is on the disk now.
+    fn library_file(&self, id: Uuid) -> Result<(Workspace, LibraryFile)> {
+        let w = locked(&self.opened).workspace.clone().ok_or_else(none_open)?;
+        let item = w.solution().project(id).ok_or_else(|| Error::Invalid("the library is not in the open Solution".into()))?;
+        match w.state(item) {
+            State::Library(_) => {
+                let file = LibraryFile::open(&w.manifest_path(item))?;
+                Ok((w, file))
+            }
+            s => Err(Error::Invalid(problem(&s, &item.kind).unwrap_or_else(|| "this is a project, not a library".into()))),
+        }
+    }
+
+    /// What a library holds and who uses it.
+    pub fn library(&self, id: Uuid) -> Result<LibraryView> {
+        let (w, file) = self.library_file(id)?;
+        let listing = Listing::read(file.path.parent().unwrap_or(&file.path), &file.get().resources);
+        let sources = listing.sources.clone();
+        locked(&self.libraries).insert(id, listing);
+        let used_by = w.solution().projects.iter().filter(|p| matches!(w.state(p), State::Available(m) if m.library(id).is_some())).map(|p| p.id).collect();
+        Ok(LibraryView { name: file.get().name.clone(), path: file.path.display().to_string(), sources, used_by })
+    }
+
+    /// The library's files whose path contains `query`, as they were when [`Studio::library`] was
+    /// called.
+    pub fn library_files(&self, id: Uuid, query: &str) -> MediaFiles {
+        locked(&self.libraries).get(&id).map_or(MediaFiles { total: 0, files: Vec::new() }, |l| l.find(query))
+    }
+
+    /// The folder of a library's source that is one.
+    pub fn library_source(&self, id: Uuid, source: &str) -> Result<PathBuf> {
+        let (_, file) = self.library_file(id)?;
+        let found = file.get().resources.iter().find(|r| r.path == source && r.kind == ResourceKind::Folder);
+        found.map(|r| file.path.with_file_name("").join(&r.path)).ok_or_else(|| Error::Invalid(format!("{source:?} is not a folder of the library")))
+    }
+
+    /// Copies files into a folder of a library, for every project that uses it. Gives the names that
+    /// are there already; nothing is copied then, unless `replace`.
+    pub fn add_library_files(&self, id: Uuid, source: &str, files: &[PathBuf], replace: bool) -> Result<Vec<String>> {
+        copy_files(&self.library_source(id, source)?, files, replace)
+    }
+
     fn show_new(&self, project: Project, add: bool) -> Result<NewProject> {
         let manifest = project.manifest_path().to_owned();
         let project = OpenProject::new(project)?;
@@ -362,6 +431,7 @@ impl Studio {
         }
         o.workspace = Some(workspace);
         drop(o);
+        locked(&self.libraries).clear();
         // Closing a database can take a moment.
         drop(old);
         drop(opening);
@@ -411,13 +481,14 @@ impl Studio {
             let profiles = if let State::Available(m) = &state { m.profiles.keys().cloned().collect() } else { Vec::new() };
             ProjectItem {
                 id: p.id,
+                library: p.kind == LIBRARY,
                 title: title(&state, &path),
                 path: path.display().to_string(),
                 group: p.group.clone(),
                 problem: problem(&state, &p.kind),
                 missing: matches!(state, State::Missing | State::Other(_)),
                 open: open.contains(&p.id),
-                build_all: p.build_all,
+                build_all: p.build_all && p.kind != LIBRARY,
                 profiles,
             }
         });
@@ -433,9 +504,13 @@ impl Studio {
     }
 }
 
-/// The dictionary's title, or the file's name when the project can't be read.
+/// The dictionary's title or the library's name, or the file's name when it can't be read.
 fn title(state: &State, path: &Path) -> String {
-    if let State::Available(m) = state { m.dictionary.title.clone() } else { stem(path) }
+    match state {
+        State::Available(m) => m.dictionary.title.clone(),
+        State::Library(l) => l.name.clone(),
+        _ => stem(path),
+    }
 }
 
 fn step(w: &Workspace, item: &Item, outcome: Option<&Outcome>) -> BuildStep {
@@ -488,7 +563,9 @@ fn same_file(p: &OpenProject, manifest: &Path) -> bool {
 
 fn problem(s: &State, kind: &str) -> Option<String> {
     Some(match s {
-        State::Available(_) => return None,
+        State::Available(_) | State::Library(_) => return None,
+        State::Missing if kind == LIBRARY => "The library\u{2019}s file is missing.".into(),
+        State::Other(_) if kind == LIBRARY => "Another library is at this place.".into(),
         State::Missing => "The project file is missing.".into(),
         State::Other(_) => "Another project is at this place.".into(),
         State::UnknownKind => format!("This version can't open a project of the kind \u{201c}{kind}\u{201d}."),

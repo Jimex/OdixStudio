@@ -1,19 +1,19 @@
-//! The media of a project, for the preview: the manifest's folders and ZIPs, the first one that
-//! has a path wins, as in a build.
+//! The media of a project, for the preview: the manifest's folders, ZIPs and libraries, the first
+//! one that has a path wins, as in a build.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use odix_core::resource::resource_path;
-use odix_project::manifest::ResourceKind;
+use odix_project::manifest::{Resource, ResourceKind};
+use odix_project::media::{self, Part};
 use odix_project::{Manifest, Uuid};
-use odix_tools::resources;
-use unicode_normalization::UnicodeNormalization;
 use serde::Serialize;
 use ts_rs::TS;
+use unicode_normalization::UnicodeNormalization;
 use zip::ZipArchive;
 
 use crate::{locked, Error, Result};
@@ -21,15 +21,50 @@ use crate::{locked, Error, Result};
 /// The most files one call lists.
 const MAX_FILES: usize = 500;
 
-/// A folder or ZIP the project's media are in.
+/// A folder, ZIP or library the project's media are in.
 #[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
 pub struct MediaSource {
-    /// In the project's folder, with forward slashes.
+    /// In the project's folder, with forward slashes; for a library, from there to its file.
     pub path: String,
     pub is_zip: bool,
+    /// How many files the project takes from it.
     pub files: usize,
     /// Why it can't be used.
     pub problem: Option<String>,
+    /// For a shared library.
+    pub library: Option<LibraryUse>,
+}
+
+/// How a project uses a library.
+#[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
+pub struct LibraryUse {
+    #[ts(type = "string")]
+    pub id: Uuid,
+    /// Missing when it can't be read.
+    pub name: Option<String>,
+    /// How many files it has.
+    pub files: usize,
+    /// The files and folders (`fonts/`) the project takes; all when missing.
+    pub only: Option<Vec<String>>,
+    /// Those of them that aren't in the library.
+    pub nothing: Vec<String>,
+}
+
+/// A file or folder of a library, for choosing.
+#[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
+pub struct LibraryEntry {
+    /// Its path in the library; a folder's ends in `/`.
+    pub path: String,
+    /// How many files are in the folder.
+    pub files: usize,
+}
+
+/// What is directly in a folder of a library, folders first.
+#[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
+pub struct LibraryFolder {
+    pub entries: Vec<LibraryEntry>,
+    /// How many more there are.
+    pub more: usize,
 }
 
 #[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
@@ -56,20 +91,37 @@ pub(crate) struct Listing {
 }
 
 impl Listing {
-    pub fn read(folder: &Path, m: &Manifest) -> Listing {
+    /// Reads what is in these sources of the project or library in `folder`.
+    pub fn read(folder: &Path, resources: &[Resource]) -> Listing {
         let (mut out, mut seen) = (Listing::default(), HashSet::new());
-        for (source, r) in m.resources.iter().enumerate() {
-            let path = folder.join(&r.path);
-            let is_zip = r.kind == ResourceKind::Zip;
-            let (mut names, problem) = match path.exists() {
-                // Git keeps no empty folders, so the usual one may be missing.
-                false if !is_zip && r.path == "resources" => (Vec::new(), None),
-                false => (Vec::new(), Some("It is missing.".to_owned())),
-                true => resources::member_names(&path).map_or_else(|e| (Vec::new(), Some(format!("{e:#}"))), |n| (n, None)),
-            };
-            names.sort_unstable();
-            out.sources.push(MediaSource { path: r.path.clone(), is_zip, files: names.len(), problem });
-            out.files.extend(names.into_iter().map(|path| MediaFile { hidden: !seen.insert(path.clone()), path, source }));
+        for (source, r) in resources.iter().enumerate() {
+            // Files that two sources of a library have count once: the project sees one library.
+            let (mut all, mut taken, mut problem) = (BTreeSet::new(), BTreeSet::new(), None);
+            match media::parts(folder, r) {
+                Err(Error::Library(_, why)) => problem = Some(format!("It can\u{2019}t be used: {why}.")),
+                Err(e) => problem = Some(e.to_string()),
+                Ok(parts) => {
+                    for p in &parts {
+                        match p.all_names() {
+                            _ if p.is_missing() => problem = Some(if p.shared { format!("Its {} is missing.", p.name) } else { "It is missing.".into() }),
+                            Err(e) => problem = Some(e.to_string()),
+                            Ok(names) => {
+                                taken.extend(names.iter().filter(|n| p.takes(n)).cloned());
+                                all.extend(names);
+                            }
+                        }
+                    }
+                }
+            }
+            let library = r.id.map(|id| LibraryUse {
+                id,
+                name: media::library(folder, r).ok().map(|l| l.get().name.clone()),
+                files: all.len(),
+                nothing: r.only.iter().flatten().filter(|o| problem.is_none() && !taken.iter().any(|n| media::covers(&o.nfc().collect::<String>(), n))).cloned().collect(),
+                only: r.only.clone(),
+            });
+            out.sources.push(MediaSource { path: r.path.clone(), is_zip: r.kind == ResourceKind::Zip, files: taken.len(), problem, library });
+            out.files.extend(taken.into_iter().map(|path| MediaFile { hidden: !seen.insert(path.clone()), path, source }));
         }
         out
     }
@@ -87,7 +139,27 @@ impl Listing {
     }
 }
 
-/// Copies files into a folder of the project. Gives the names of those that are there already and
+/// What is directly in `folder` (`fonts/`, or empty for the whole) of the library that `r` names.
+pub(crate) fn library_folder(project: &Path, r: &Resource, folder: &str) -> Result<LibraryFolder> {
+    let mut names = BTreeSet::new();
+    for p in media::parts(project, r)? {
+        names.extend(p.all_names()?);
+    }
+    let (mut folders, mut files) = (BTreeMap::<&str, usize>::new(), Vec::new());
+    for n in names.iter().filter(|n| n.starts_with(folder)) {
+        match n[folder.len()..].find('/') {
+            Some(at) => *folders.entry(&n[..folder.len() + at + 1]).or_default() += 1,
+            None => files.push(LibraryEntry { path: n.clone(), files: 1 }),
+        }
+    }
+    let mut entries: Vec<LibraryEntry> = folders.into_iter().map(|(path, files)| LibraryEntry { path: path.into(), files }).collect();
+    entries.extend(files);
+    let more = entries.len().saturating_sub(MAX_FILES);
+    entries.truncate(MAX_FILES);
+    Ok(LibraryFolder { entries, more })
+}
+
+/// Copies files into a folder of a project or library. Gives the names of those that are there already and
 /// copies nothing then, unless `replace`.
 pub(crate) fn copy_files(to: &Path, files: &[PathBuf], replace: bool) -> Result<Vec<String>> {
     let mut named = Vec::new();
@@ -120,32 +192,32 @@ enum Source {
     Zip { file: Mutex<ZipArchive<BufReader<File>>>, names: HashMap<String, usize> },
 }
 
-pub struct Media(Vec<Source>);
+pub struct Media(Vec<(Part, Source)>);
 
 impl Media {
     /// A source that is missing or can't be read is left out: the project can be edited without
     /// it, and its list of media says what is wrong.
     pub(crate) fn open(folder: &Path, m: &Manifest) -> Media {
         let mut out = Vec::new();
-        for r in &m.resources {
-            let path = folder.join(&r.path);
-            match r.kind {
-                ResourceKind::Folder => out.push(Source::Folder(path)),
-                ResourceKind::Zip => {
-                    let Some(zip) = File::open(&path).ok().and_then(|f| ZipArchive::new(BufReader::new(f)).ok()) else { continue };
-                    let names = (0..zip.len()).filter_map(|i| Some((zip.name_for_index(i)?.replace('\\', "/").trim_start_matches('/').nfc().collect(), i))).collect();
-                    out.push(Source::Zip { file: Mutex::new(zip), names });
-                }
-            }
+        for p in m.resources.iter().filter_map(|r| media::parts(folder, r).ok()).flatten() {
+            let source = if p.is_zip {
+                let Some(zip) = File::open(&p.path).ok().and_then(|f| ZipArchive::new(BufReader::new(f)).ok()) else { continue };
+                let names = (0..zip.len()).filter_map(|i| Some((zip.name_for_index(i)?.replace('\\', "/").trim_start_matches('/').nfc().collect(), i))).collect();
+                Source::Zip { file: Mutex::new(zip), names }
+            } else {
+                Source::Folder(p.path.clone())
+            };
+            out.push((p, source));
         }
         Media(out)
     }
 
     /// The file a link names, `res://…` or its path. `None` when there is none, also for a path
-    /// that would lead out of the project's media, whatever way it is written.
+    /// that would lead out of the project's media, whatever way it is written, and for a file of a
+    /// library that the project doesn't take.
     pub fn read(&self, link: &str) -> Option<(String, Vec<u8>)> {
         let path = resource_path(link)?;
-        self.0.iter().find_map(|s| s.read(&path)).map(|data| (path, data))
+        self.0.iter().filter(|(p, _)| p.takes(&path)).find_map(|(_, s)| s.read(&path)).map(|data| (path, data))
     }
 }
 

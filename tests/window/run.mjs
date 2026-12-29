@@ -1,6 +1,6 @@
 // Drives the real window with real mouse and keyboard input, through WebView2's debugging port.
 //   node tests/window/run.mjs [path of the program] [folder for pictures]
-// PART=words, recovery, tabs, large or solution runs one part.
+// PART=words, recovery, tabs, large, solution or library runs one part.
 // Everything is made in a temporary folder with a browser profile of its own.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -247,7 +247,7 @@ async function words(dir) {
   await app.write(' more');
   await app.open('cat nap');
   await app.open('ant');
-  assert.match(await app.text(), /typed more$/);
+  await app.until(async () => /typed more$/.test(await app.text()), 'the saved text');
   await app.button('Undo');
   await app.until(async () => /typed$/.test(await app.text()), 'the undone text');
   await app.button('Undo');
@@ -814,7 +814,7 @@ async function solution(dir) {
   await shows(['▾ Main', '  words <'], 'the shorter list');
   assert(fs.existsSync(inDir('Second', 'Second.odixproj')) && fs.existsSync(inDir('Second', 'data', 'project.db')));
   app.dialogs.push([inDir('Second', 'Second.odixproj')]);
-  await menu('Main', 'Add project…');
+  await menu('Main', 'Add project or library…');
   await shows(['▾ Main', '  words <', '  Second'], 'the project added again');
   ok('closing, removing and adding a project');
 
@@ -829,7 +829,7 @@ async function solution(dir) {
   await shows(['▾ Main', '  words <'], 'the list of the other program');
   assert.equal(await app.js(`document.querySelector('.solution .name').textContent`), 'Theirs');
   app.dialogs.push([inDir('Second', 'Second.odixproj')]);
-  await app.button('Add project…');
+  await app.button('Add project or library…');
   await shows(['▾ Main', '  words <', 'Second'], 'both again');
   ok('changes of another program are taken over');
 
@@ -937,7 +937,160 @@ async function solution(dir) {
   await app.close();
 }
 
-const parts = [words, recovery, tabs, large, solution].filter(f => !process.env.PART || f.name === process.env.PART);
+async function library(dir) {
+  const inDir = (...p) => path.join(dir, ...p);
+  const put = (name, text) => {
+    fs.mkdirSync(path.dirname(inDir(name)), {recursive: true});
+    fs.writeFileSync(inDir(name), text);
+  };
+  const manifest = () => JSON.parse(fs.readFileSync(inDir('a project', 'a.odixproj'), 'utf8'));
+  const libraryFile = inDir('Shared files', 'Shared files.odixlib');
+  put('a.txt', 'ant\r\n<link rel="stylesheet" href="style.css"><b>ant</b>\r\n</>\r\n');
+  put('new/style.css', 'b{color:rgb(1,2,3)}');
+  put('new/other.js', '1');
+  const app = await App.start(dir);
+  const node = name => `[...document.querySelectorAll('.node')].find(n=>n.ariaLabel===${JSON.stringify(name)})`;
+  const menu = async (name, item) => {
+    const [x, y] = await app.spot(node(name));
+    for (const type of ['mousePressed', 'mouseReleased']) await app.cdp('Input.dispatchMouseEvent', {type, x, y, button: 'right', clickCount: 1});
+    await app.until(() => app.js(`!!document.querySelector('.menu')`), 'the menu');
+    await app.click(`[...document.querySelectorAll('.menu button')].find(b=>b.textContent===${JSON.stringify(item)}&&!b.disabled)`);
+  };
+  const page = () => app.js(`document.querySelector('.library-page')?.innerText??''`);
+  const colour = async () => {
+    const s = await app.previewSession();
+    return s && app.js(`document.querySelector('b')&&getComputedStyle(document.querySelector('b')).color`, s).catch(() => undefined);
+  };
+  const sources = () => app.js(`${seen('[aria-label="Media sources"] .line')}.map(l=>l.querySelector('.grow').innerText)`);
+  const has = (...lines) => app.until(async () => {
+    const s = await sources();
+    return s.length === lines.length && lines.every((l, i) => s[i].includes(l));
+  }, `the sources ${lines.join(', ')}`).catch(async e => assert.fail(`${e.message}; the sources: ${JSON.stringify(await sources())}`));
+
+  // A new library goes into the Solution and gets its files on its own page.
+  await importTexts(app, inDir('a.txt'), 1);
+  app.dialogs.push(inDir('All.odixsln'));
+  await app.button('New Solution…');
+  await app.until(() => app.js(`!!document.querySelector('.explorer')`), 'the Solution');
+  await app.button('New library…');
+  await app.until(() => app.js(`!!document.querySelector('dialog input')`), 'the dialog');
+  await app.type('Shared files');
+  await app.picture('library-new');
+  await app.button('Create');
+  await app.until(async () => (await page()).includes('No project of this Solution uses it yet'), 'the page of the library');
+  assert(fs.existsSync(libraryFile));
+  app.dialogs.push([inDir('new', 'style.css'), inDir('new', 'other.js')]);
+  await app.button('Add files…');
+  await app.until(async () => /folder, 2 files/.test(await page()) && (await page()).includes('style.css'), 'the files');
+  ok('a new library and its files');
+
+  // A project uses it, and its page shows the shared stylesheet.
+  await app.click(node('a'));
+  await app.open('ant');
+  await app.previewSays('ant');
+  await app.until(async () => (await colour()) === 'rgb(0, 0, 0)', 'the page without a stylesheet');
+  await app.tab('Media');
+  app.dialogs.push(libraryFile);
+  await app.button('Add library…');
+  await has('resources folder', 'Shared files shared, 2 files');
+  await app.picture('library-media');
+  assert.deepEqual([manifest().requires, manifest().resources.at(-1).path], [['library'], '../Shared files/Shared files.odixlib']);
+  await app.tab('Entry');
+  await app.until(async () => (await colour()) === 'rgb(1, 2, 3)', 'the shared stylesheet');
+  await app.click(node('Shared files'));
+  await app.until(async () => /Used by\s+a\s/.test(await page()), 'who uses it');
+  await app.picture('library-page');
+  // A change on the library's page reaches the project's.
+  put('new/style.css', 'b{color:rgb(4,5,6)}');
+  app.dialogs.push([inDir('new', 'style.css')], 'Replace');
+  await app.button('Add files…');
+  await app.until(() => fs.readFileSync(inDir('Shared files', 'resources', 'style.css'), 'utf8').includes('4,5,6'), 'the replaced file');
+  await app.click(`[...document.querySelectorAll('.library-page button')].find(b=>b.textContent==='a')`);
+  await app.until(async () => (await colour()) === 'rgb(4, 5, 6)', 'the new stylesheet in the project');
+  ok('a project uses a library, and sees its changes');
+
+  // Only a part of it: a folder, and a file in another.
+  put('Shared files/resources/img/a.png', 'a');
+  put('Shared files/resources/img/b.png', 'b');
+  put('Shared files/resources/fonts/c.woff', 'c');
+  await app.tab('Media');
+  await app.button('Look again');
+  await has('resources folder', 'shared, 5 files');
+  await app.button('Choose files…');
+  await app.until(() => app.js(`!!document.querySelector('dialog .choice')`), 'the files to choose');
+  const radio = i => app.click(`document.querySelectorAll('dialog input[type=radio]')[${i}]`);
+  const box = name => app.click(app.field(name));
+  await radio(1);
+  assert.equal(await app.js(`[...document.querySelectorAll('dialog button')].find(b=>b.textContent==='Save').disabled`), true, 'nothing chosen');
+  await box('fonts/');
+  await app.click(app.field('Show fonts/'));
+  await app.until(() => app.js(`${app.field('fonts/c.woff')}?.checked&&${app.field('fonts/c.woff')}.disabled`), 'the file in the chosen folder');
+  await app.click(app.field('Show img/'));
+  await app.until(() => app.js(`!!${app.field('img/a.png')}`), 'the open folder');
+  await box('img/a.png');
+  await app.picture('library-choose');
+  await app.button('Save');
+  await has('resources folder', 'shared, 2 of 5 files');
+  assert.deepEqual(manifest().resources.at(-1).only, ['fonts/', 'img/a.png']);
+  await app.tab('Entry');
+  await app.until(async () => (await colour()) === 'rgb(0, 0, 0)', 'the page without the file that was left out');
+  await app.tab('Media');
+  fs.rmSync(inDir('Shared files', 'resources', 'img', 'a.png'));
+  await app.button('Look again');
+  await has('resources folder', 'Not in the library: img/a.png');
+  await app.button('Choose files…');
+  await app.until(() => app.js(`!!document.querySelector('dialog .choice .bad')`), 'the missing file in the list');
+  await radio(0);
+  await app.button('Save');
+  await has('resources folder', 'shared, 4 files');
+  assert(!('only' in manifest().resources.at(-1)));
+  ok('choosing files of a library');
+
+  // Moved, it is reported in every place and found again.
+  fs.renameSync(inDir('Shared files'), inDir('Moved'));
+  await app.js(`dispatchEvent(new Event('focus'))`);
+  await app.until(async () => (await app.js(`${node('Shared files')}?.innerText??''`)).includes('unavailable'), 'the mark in the Solution');
+  await app.button('Look again');
+  await app.until(async () => (await sources())[1]?.includes('there is no such file'), 'the problem');
+  await app.picture('library-missing');
+  await app.button('Build');
+  await app.until(async () => (await app.notice()).includes('can\'t be used: there is no such file'), 'the failed build', 30000);
+  await app.tab('Check');
+  await app.button('Check the project');
+  await app.until(async () => (await app.panel()).includes('1 problem with a shared library'), 'the check', 30000);
+  const moved = inDir('Moved', 'Shared files.odixlib');
+  await app.tab('Media');
+  app.dialogs.push(moved);
+  await app.button('Locate…');
+  await has('resources folder', 'shared, 4 files');
+  app.dialogs.push(moved);
+  await menu('Shared files', 'Locate…');
+  await app.until(async () => !(await app.js(`${node('Shared files')}.innerText`)).includes('unavailable'), 'the library in the Solution');
+  ok('a library that was moved is found again');
+
+  // Its own copy takes the library's place. The library stays, and Build All leaves it alone.
+  await app.click(`[...document.querySelectorAll('.table button')].find(b=>b.ariaLabel==='Move Shared files up')`);
+  await has('shared, 4 files', 'resources folder');
+  await app.button('Make own copy');
+  await has('packages/Shared files.zip ZIP, 4 files', 'resources folder');
+  assert(fs.existsSync(moved) && !('id' in manifest().resources[0]) && !manifest().requires.length);
+  await app.click(app.field('Settings of Build All'));
+  await app.until(() => app.js(`!!document.querySelector('dialog .marks')`), 'the settings');
+  assert.deepEqual(await app.js(`[...document.querySelectorAll('dialog .marks label')].map(l=>l.textContent)`), ['a']);
+  await app.button('Cancel');
+  await app.button('Build All');
+  await app.until(async () => (await app.notice()).includes('1 built'), 'Build All', 30000);
+  await app.click(node('Shared files'));
+  await app.until(async () => (await page()).includes('No project of this Solution uses it yet'), 'the library nobody uses');
+  await menu('Shared files', 'Remove from Solution');
+  await app.until(() => app.js(`document.querySelectorAll('.node').length===1&&!document.querySelector('.library-page')`), 'the Solution without it');
+  assert(fs.existsSync(path.join(dir, 'Moved', 'resources', 'style.css')));
+  assert.deepEqual(app.errors.filter(e => !e.includes('/res/style.css')), []);
+  await app.close();
+  ok('an own copy, and a library is never built');
+}
+
+const parts = [words, recovery, tabs, large, solution, library].filter(f => !process.env.PART || f.name === process.env.PART);
 const giveUp = why => {
   console.error(why);
   for (const a of running) a.process.kill();
