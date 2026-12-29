@@ -261,6 +261,11 @@ impl OpenProject {
         self.id
     }
 
+    /// The project's file.
+    pub(crate) fn manifest(&self) -> &Path {
+        &self.manifest
+    }
+
     pub fn state(&self) -> Result<ProjectState> {
         state(&locked(&self.project))
     }

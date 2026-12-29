@@ -7,7 +7,7 @@ use std::sync::{Mutex, PoisonError};
 
 use serde::Serialize;
 use studio_core::{
-    Cancel, Changed, CheckResult, Draft, EntryDetail, Error, Generation, ImportResult, JobProgress, ListView, MediaFiles, MediaSource, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Reporter,
+    Cancel, Changed, CheckResult, Draft, EntryDetail, Error, Generation, ImportResult, JobProgress, ListView, MediaFiles, MediaSource, NewProject, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Reporter,
     Row, Settings, SnapshotInfo, SolutionView, Status, Studio, TemplateText, Unsaved, Uuid,
 };
 use tauri::ipc::{Channel, Invoke};
@@ -55,18 +55,95 @@ fn solution(studio: State<Studio>) -> Option<SolutionView> {
 }
 
 #[tauri::command(async)]
+fn new_solution(studio: State<Studio>, path: PathBuf) -> Answer<SolutionView> {
+    Ok(studio.new_solution(&path)?)
+}
+
+#[tauri::command(async)]
+fn open_solution(studio: State<Studio>, path: PathBuf) -> Answer<SolutionView> {
+    Ok(studio.open_solution(&path)?)
+}
+
+#[tauri::command(async)]
+fn save_solution(studio: State<Studio>, path: PathBuf) -> Answer<SolutionView> {
+    Ok(studio.save_solution(&path)?)
+}
+
+#[tauri::command(async)]
+fn close_solution(studio: State<Studio>) {
+    studio.close();
+}
+
+#[tauri::command(async)]
+fn rename_solution(studio: State<Studio>, name: String) -> Answer<SolutionView> {
+    Ok(studio.rename_solution(&name)?)
+}
+
+#[tauri::command(async)]
+fn add_group(studio: State<Studio>, name: String, parent: Option<String>) -> Answer<SolutionView> {
+    Ok(studio.add_group(&name, parent.as_deref())?)
+}
+
+#[tauri::command(async)]
+fn rename_group(studio: State<Studio>, id: String, name: String) -> Answer<SolutionView> {
+    Ok(studio.rename_group(&id, &name)?)
+}
+
+#[tauri::command(async)]
+fn move_group(studio: State<Studio>, id: String, parent: Option<String>, before: Option<String>) -> Answer<SolutionView> {
+    Ok(studio.move_group(&id, parent.as_deref(), before.as_deref())?)
+}
+
+#[tauri::command(async)]
+fn remove_group(studio: State<Studio>, id: String) -> Answer<SolutionView> {
+    Ok(studio.remove_group(&id)?)
+}
+
+#[tauri::command(async)]
+fn add_project(studio: State<Studio>, path: PathBuf, group: Option<String>) -> Answer<SolutionView> {
+    Ok(studio.add_project(&path, group.as_deref())?)
+}
+
+#[tauri::command(async)]
+fn move_project(studio: State<Studio>, project: Uuid, group: Option<String>, before: Option<Uuid>) -> Answer<SolutionView> {
+    Ok(studio.move_project(project, group.as_deref(), before)?)
+}
+
+#[tauri::command(async)]
+fn locate_project(studio: State<Studio>, project: Uuid, path: PathBuf) -> Answer<SolutionView> {
+    Ok(studio.locate_project(project, &path)?)
+}
+
+#[tauri::command(async)]
+fn remove_project(studio: State<Studio>, project: Uuid) -> Answer<SolutionView> {
+    Ok(studio.remove_project(project)?)
+}
+
+#[tauri::command(async)]
+fn close_project(studio: State<Studio>, project: Uuid) -> Answer<SolutionView> {
+    Ok(studio.close_project(project)?)
+}
+
+/// Opens a project of the Solution.
+#[tauri::command(async)]
+fn open_member(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, job: u32, progress: Channel<JobProgress>) -> Answer<SolutionView> {
+    jobs.run(job, progress, |j| studio.open_member(project, j))
+}
+
+#[tauri::command(async)]
 fn open_project(studio: State<Studio>, jobs: State<Jobs>, path: PathBuf, job: u32, progress: Channel<JobProgress>) -> Answer<SolutionView> {
     jobs.run(job, progress, |j| studio.open_project(&path, j))
 }
 
 #[tauri::command(async)]
-fn create_project(studio: State<Studio>, folder: PathBuf, title: String) -> Answer<SolutionView> {
-    Ok(studio.create_project(&folder, &title)?)
+fn create_project(studio: State<Studio>, folder: PathBuf, title: String, add: bool) -> Answer<NewProject> {
+    Ok(studio.create_project(&folder, &title, add)?)
 }
 
+#[allow(clippy::too_many_arguments)] // They are what the interface sends.
 #[tauri::command(async)]
-fn import_project(studio: State<Studio>, jobs: State<Jobs>, sources: Vec<PathBuf>, folder: PathBuf, expand_compact: bool, job: u32, progress: Channel<JobProgress>) -> Answer<ImportResult> {
-    jobs.run(job, progress, |j| studio.import(&sources, &folder, expand_compact, j))
+fn import_project(studio: State<Studio>, jobs: State<Jobs>, sources: Vec<PathBuf>, folder: PathBuf, expand_compact: bool, add: bool, job: u32, progress: Channel<JobProgress>) -> Answer<ImportResult> {
+    jobs.run(job, progress, |j| studio.import(&sources, &folder, expand_compact, add, j))
 }
 
 #[tauri::command(async)]
@@ -308,6 +385,21 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         cancel_job,
         solution,
+        new_solution,
+        open_solution,
+        save_solution,
+        close_solution,
+        rename_solution,
+        add_group,
+        rename_group,
+        move_group,
+        remove_group,
+        add_project,
+        move_project,
+        locate_project,
+        remove_project,
+        close_project,
+        open_member,
         open_project,
         create_project,
         import_project,

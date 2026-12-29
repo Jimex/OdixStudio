@@ -5,13 +5,14 @@ A desktop editor for dictionaries in the [ODIX format](../odix/README.md). It wo
 What works so far:
 
 - create, open and import projects
+- Solutions (`.odixsln`): several projects open side by side, in groups and in an order of your own; a project can also be opened alone
 - browse and filter the entries; edit headword, text, status and order with a live preview, which also plays Speex sounds
 - redirects, the shared templates, media sources and the dictionary's settings
 - undo and redo of entries and redirects, also after a restart
 - snapshots to go back to, and unsaved texts brought back after a crash
 - the project check, and builds with progress and cancelling
 
-Not yet: saving Solutions to a file; MDict's numbered styles and custom data in the settings, which stay as they were imported.
+Not yet: building all projects of a Solution at once; MDict's numbered styles and custom data in the settings, which stay as they were imported.
 
 ## Layout
 
@@ -37,4 +38,4 @@ cargo test -p odix-studio
 node tests/window/run.mjs target/release/odix-studio.exe
 ```
 
-`tests/window/run.mjs` opens four windows for about 20 seconds; `PART=words`, `recovery`, `tabs` or `large` runs one part. It uses temporary folders and browser profiles of its own.
+`tests/window/run.mjs` opens five windows for about 20 seconds; `PART=words`, `recovery`, `tabs`, `large` or `solution` runs one part. It uses temporary folders and browser profiles of its own.

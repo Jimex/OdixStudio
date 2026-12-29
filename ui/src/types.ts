@@ -187,22 +187,37 @@ control_characters: Array<string>, control_characters_count: number, missing_med
 
 export type ProjectItem = { id: string, 
 /**
- * Its dictionary's title, or its path when it can't be read.
+ * Its dictionary's title, or its file's name when that can't be read.
  */
 title: string, path: string, 
 /**
+ * The group it is in.
+ */
+group: string | null, 
+/**
  * Why it can't be used, if so.
  */
-problem: string | null, };
+problem: string | null, 
+/**
+ * Whether it isn't where the Solution says.
+ */
+missing: boolean, open: boolean, };
+
+export type GroupItem = { id: string, name: string, 
+/**
+ * The group this one is in.
+ */
+parent: string | null, };
 
 export type SolutionView = { name: string, 
 /**
- * Its file; missing for one that was never saved, such as the one around a project that was
- * opened alone.
+ * Its file; missing for the one around a project that was opened alone.
  */
-path: string | null, projects: Array<ProjectItem>, };
+path: string | null, groups: Array<GroupItem>, projects: Array<ProjectItem>, };
 
-export type ImportResult = { solution: SolutionView, entries: number, redirects: number, warnings: Array<string>, };
+export type NewProject = { solution: SolutionView, project: string, };
+
+export type ImportResult = { solution: SolutionView, project: string, entries: number, redirects: number, warnings: Array<string>, };
 
 export type JobProgress = { 
 /**

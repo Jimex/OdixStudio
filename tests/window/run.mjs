@@ -1,6 +1,6 @@
 // Drives the real window with real mouse and keyboard input, through WebView2's debugging port.
 //   node tests/window/run.mjs [path of the program] [folder for pictures]
-// PART=words, recovery, tabs or large runs one part.
+// PART=words, recovery, tabs, large or solution runs one part.
 // Everything is made in a temporary folder with a browser profile of its own.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -15,6 +15,8 @@ import {fileURLToPath} from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const program = path.resolve(process.argv[2] ?? path.join(here, '../../target/debug/odix-studio.exe'));
 const pictures = process.argv[3];
+/** An expression for what can be seen: every open project has a pane, and only one is in view. */
+const seen = selector => `[...document.querySelectorAll(${JSON.stringify(selector)})].filter(e=>e.getClientRects().length)`;
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const ok = name => console.log(`ok   ${name}`);
 
@@ -98,7 +100,9 @@ class App {
     return new Promise((resolve, reject) => this.calls.set(id, {resolve, reject, method, sessionId}));
   }
   async js(expression, session) {
-    const r = await this.cdp('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true}, session);
+    let timer;
+    const late = new Promise((_, e) => (timer = setTimeout(() => e(new Error(`no answer in 15 s: ${expression.slice(0, 200)}`)), 15000)));
+    const r = await Promise.race([this.cdp('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true}, session), late]).finally(() => clearTimeout(timer));
     assert(!r.exceptionDetails, `${expression}: ${r.exceptionDetails?.exception?.description}`);
     return r.result.value;
   }
@@ -128,10 +132,10 @@ class App {
     const [x, y] = await this.spot(find);
     await this.clickAt(x, y);
   }
-  button = text => this.click(`[...document.querySelectorAll('button')].find(b=>b.textContent===${JSON.stringify(text)}&&!b.disabled&&(!document.querySelector('dialog')||b.closest('dialog')))`);
-  tab = name => this.click(`[...document.querySelectorAll('[role=tab]')].find(b=>b.textContent.startsWith(${JSON.stringify(name)}))`);
-  panel = () => this.js(`document.querySelector('.panel:not([hidden])')?.innerText??''`);
-  field = label => `document.querySelector('[aria-label=${JSON.stringify(label)}]')`;
+  button = text => this.click(`${seen('button')}.find(b=>b.textContent===${JSON.stringify(text)}&&!b.disabled&&(!document.querySelector('dialog')||b.closest('dialog')))`);
+  tab = name => this.click(`${seen('[role=tab]')}.find(b=>b.textContent.startsWith(${JSON.stringify(name)}))`);
+  panel = () => this.js(`${seen('.panel')}[0]?.innerText??''`);
+  field = label => `${seen(`[aria-label="${label}"]`)}[0]`;
   type = text => this.cdp('Input.insertText', {text});
   async key(key, code, {ctrl = false, shift = false} = {}) {
     const p = {key, code: key.length === 1 ? `Key${key.toUpperCase()}` : key, windowsVirtualKeyCode: code, modifiers: (ctrl ? 2 : 0) + (shift ? 8 : 0)};
@@ -153,20 +157,20 @@ class App {
     await this.key('End', 35, {ctrl: true});
     await this.type(text);
   }
-  rows = (list = 'aside') => this.js(`[...document.querySelectorAll('${list} .row')].sort((a,b)=>a.dataset.row-b.dataset.row).map(r=>(r.querySelector('.head')?.textContent??''))`);
-  row = (text, list = 'aside') => `[...document.querySelectorAll('${list} .row')].find(r=>(r.querySelector('.head')?.textContent??'')===${JSON.stringify(text)})`;
-  picked = () => this.js(`document.querySelector('aside .row.selected .head')?.textContent`);
+  rows = (list = 'aside') => this.js(`${seen(`${list} .row`)}.sort((a,b)=>a.dataset.row-b.dataset.row).map(r=>(r.querySelector('.head')?.textContent??''))`);
+  row = (text, list = 'aside') => `${seen(`${list} .row`)}.find(r=>(r.querySelector('.head')?.textContent??'')===${JSON.stringify(text)})`;
+  picked = () => this.js(`${seen('aside .row.selected .head')}[0]?.textContent`);
   headword = () => this.js(`${this.field('Headword')}?.value`);
   text = () => this.js(`[...(${this.editor})?.querySelectorAll('.view-line')??[]].sort((a,b)=>parseInt(a.style.top)-parseInt(b.style.top)).map(l=>l.textContent.replaceAll('\\u00a0',' ')).join('\\n')`);
-  unsaved = () => this.js(`!!document.querySelector('.unsaved')`);
-  notice = () => this.js(`[...document.querySelectorAll('.notice')].map(n=>n.innerText).join('\\n')`);
+  unsaved = () => this.js(`${seen('.unsaved')}.length>0`);
+  notice = () => this.js(`${seen('.notice')}.map(n=>n.innerText).join('\\n')`);
   async open(headword) {
     await this.click(this.row(headword));
     await this.until(async () => (await this.headword()) === headword, `the entry ${headword}`);
   }
   /** The debugging session of the page the preview shows. */
   async previewSession() {
-    const src = await this.js(`document.querySelector('.preview iframe:not(.waiting)')?.src`);
+    const src = await this.js(`${seen('.preview iframe:not(.waiting)')}[0]?.src`);
     for (const id of src ? this.frames.keys() : []) {
       if ((await this.js('location.href', id).catch(() => '')) === src) return id;
     }
@@ -221,8 +225,9 @@ async function words(dir) {
   await app.until(async () => (await app.rows()).length === 6, 'the imported entries');
   assert.deepEqual(await app.rows(), ['ant', 'bee', 'bee', 'cat nap', 'loop', 'pet']);
   assert.match(await app.notice(), /Imported 6 entries and 2 redirects/);
-  assert.equal(await app.js(`document.querySelector('.solution').textContent+'/'+document.querySelector('.project.current').textContent`), 'words/words');
-  ok('import, and the Solution with its project');
+  // Opened alone, a project needs no Solution.
+  assert.equal(await app.js(`!!document.querySelector('.explorer')`), false);
+  ok('import');
 
   await app.open('ant');
   await app.previewSays('second line');
@@ -372,7 +377,8 @@ async function importTexts(app, file, count) {
   await app.button('Import…');
   await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the dialog');
   await app.button('Import');
-  await app.until(async () => (await app.rows()).length === count, 'the imported entries');
+  await app.until(async () => (await app.js(`${seen('footer')}[0]?.textContent??''`)).startsWith(`${count} entries`), 'the imported entries');
+  await app.until(async () => (await app.rows()).length > 0, 'the list');
 }
 
 /** What is left after the program or a file breaks. */
@@ -536,7 +542,7 @@ async function tabs(dir) {
   await app.replace(setting('Characters to leave out'), '-');
   await app.picture('settings');
   await app.button('Save settings');
-  await app.until(async () => (await app.js(`document.querySelector('.project.current').textContent`)) === 'Many words' && !(await app.js(`!!document.querySelector('.job')`)), 'the new title');
+  await app.until(async () => (await app.js(`JSON.parse(localStorage.getItem('recent-projects'))[0].title`)) === 'Many words' && !(await app.js(`!!document.querySelector('.job')`)), 'the new title');
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(project, 'words.odixproj'), 'utf8')).dictionary.strip_chars, ['-']);
   await app.click(app.field('Filter headwords'));
   await app.type('waxbee');
@@ -579,9 +585,20 @@ async function large(dir) {
   await app.open('word 000003');
   await app.key('Home', 36);
   await app.key('End', 35);
-  const visible = `(()=>{const l=document.querySelector('.list').getBoundingClientRect();return [...document.querySelectorAll('aside .row')].filter(r=>{const b=r.getBoundingClientRect();return b.top>=l.top-1&&b.bottom<=l.bottom+1}).map(r=>(r.querySelector('.head')?.textContent??'')).sort()})()`;
+  const visible = `(()=>{const l=${seen('.list')}[0]?.getBoundingClientRect();return ${seen('aside .row')}.filter(r=>{const b=r.getBoundingClientRect();return b.top>=l.top-1&&b.bottom<=l.bottom+1}).map(r=>(r.querySelector('.head')?.textContent??'')).sort()})()`;
   await app.until(async () => (await app.js(visible)).at(-1) === `word ${many - 1}`, 'the last row');
-  assert(await app.js(`document.querySelector('.list').scrollHeight<8100000`));
+  assert(await app.js(`${seen('.list')}[0].scrollHeight<8100000`));
+  // Another project comes into view, and then this one again.
+  app.dialogs.push(inDir('All.odixsln'));
+  await app.button('New Solution…');
+  await app.until(() => app.js(`!!document.querySelector('.node')`), 'the Solution');
+  await app.button('New project…');
+  await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the dialog');
+  await app.type('Second');
+  await app.button('Create');
+  await app.until(async () => (await app.js(`document.querySelectorAll('.node').length`)) === 2 && (await app.rows()).length === 0, 'the second project');
+  await app.click(`document.querySelector('.node')`);
+  await app.until(async () => (await app.js(visible)).at(-1) === `word ${many - 1}`, 'the last row again');
   // From the end of the list to a filter without the selected entry: its first rows are shown.
   await app.click(app.field('Filter headwords'));
   await app.type('word 1');
@@ -589,14 +606,14 @@ async function large(dir) {
   await app.replace(app.field('Filter headwords'), '9999');
   // The selected entry has 9999 in it and stays in view.
   await app.until(async () => (await app.js(visible)).at(-1) === `word ${many - 1}`, 'the selected entry in a filter');
-  await app.until(async () => /^\d+ of 330,000/.test(await app.js(`document.querySelector('footer').textContent`)), 'the filter');
-  assert.equal(await app.js(`document.querySelector('footer').textContent`), `${Array.from({length: many}, (_, i) => String(i).padStart(6, '0')).filter(s => s.includes('9999')).length} of 330,000 entries`);
+  await app.until(async () => /^\d+ of 330,000/.test(await app.js(`${seen('footer')}[0].textContent`)), 'the filter');
+  assert.equal(await app.js(`${seen('footer')}[0].textContent`), `${Array.from({length: many}, (_, i) => String(i).padStart(6, '0')).filter(s => s.includes('9999')).length} of 330,000 entries`);
   ok('330,000 entries: the last row and a filter');
 
   await app.button('Build');
   await app.until(() => app.js(`!!document.querySelector('.job progress[value]')`), 'the running build', 20000);
   // The editor works on while it runs.
-  await app.click(`document.querySelector('.list')`);
+  await app.click(`${seen('.list')}[0]`);
   await app.key('Home', 36);
   await app.until(async () => (await app.headword()) === 'word 009999', 'the first entry of the filter');
   await app.write('x');
@@ -613,7 +630,221 @@ async function large(dir) {
   await app.close();
 }
 
-const parts = [words, recovery, tabs, large].filter(f => !process.env.PART || f.name === process.env.PART);
+/** Several projects in a Solution. */
+async function solution(dir) {
+  const inDir = (...p) => path.join(dir, ...p);
+  const file = inDir('All.odixsln');
+  const saved = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  texts(inDir('words.txt'), Array.from({length: 200}, (_, i) => `word ${String(i).padStart(3, '0')}\r\ntext ${i}`));
+  let app = await App.start(dir);
+  /** The tree as it is shown: groups, projects and what is marked. */
+  const tree = () => app.js(`[...document.querySelectorAll('.node')].map(n=>'  '.repeat(n.ariaLevel-1)+[...n.children].filter(c=>c.tagName!=='BUTTON').map(c=>c.textContent).join(' ')+(n.classList.contains('current')?' <':''))`);
+  const shows = (lines, what) => app.until(async () => JSON.stringify(await tree()) === JSON.stringify(lines), what).catch(async e => assert.fail(`${e.message}; the tree: ${JSON.stringify(await tree())}`));
+  const node = name => `[...document.querySelectorAll('.node')].find(n=>n.ariaLabel===${JSON.stringify(name)})`;
+  const menu = async (name, item) => {
+    const [x, y] = await app.spot(node(name));
+    for (const type of ['mousePressed', 'mouseReleased']) await app.cdp('Input.dispatchMouseEvent', {type, x, y, button: 'right', clickCount: 1});
+    await app.until(() => app.js(`!!document.querySelector('.menu')`), 'the menu');
+    await app.click(`[...document.querySelectorAll('.menu button')].find(b=>b.textContent===${JSON.stringify(item)}&&!b.disabled)`);
+  };
+  /** Drags a row to a place `part` of the way down another. */
+  const drag = async (name, to, part, picture) => {
+    const [x, y] = await app.spot(node(name));
+    const [tx, ty, h] = await app.js(`(()=>{const r=${to ? node(to) : `document.querySelector('.tree')`}.getBoundingClientRect();return [r.x+r.width/2,r.y,r.height]})()`);
+    await app.cdp('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y});
+    await app.cdp('Input.dispatchMouseEvent', {type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1});
+    for (const f of [0.3, 0.7, 1]) await app.cdp('Input.dispatchMouseEvent', {type: 'mouseMoved', x: x + (tx - x) * f, y: y + (ty + h * part - y) * f + (f < 1 ? 8 : 0), button: 'left', buttons: 1});
+    if (picture) await app.picture(picture);
+    await app.cdp('Input.dispatchMouseEvent', {type: 'mouseReleased', x: tx, y: ty + h * part, button: 'left', clickCount: 1});
+  };
+  const name = async (text, action) => {
+    await app.until(() => app.js(`!!document.querySelector('dialog input')`), 'the dialog');
+    await app.key('a', 65, {ctrl: true});
+    await app.type(text);
+    await app.button(action);
+    await app.until(() => app.js(`!document.querySelector('dialog')`), 'the closed dialog');
+  };
+
+  // The project that is open alone goes into the new Solution as it is, with what is being typed.
+  await importTexts(app, inDir('words.txt'), 200);
+  await app.open('word 002');
+  await app.write(' typed');
+  app.dialogs.push(file);
+  await app.button('New Solution…');
+  await shows(['words • <'], 'the Solution');
+  assert.equal(saved().projects[0].path, 'words project/words.odixproj');
+  assert(await app.unsaved());
+  await app.button('New project…');
+  await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the dialog');
+  await app.type('Second');
+  assert.equal(await app.js(`document.querySelector('dialog .field input').value`), inDir('Second'));
+  await app.button('Create');
+  await shows(['words •', 'Second <'], 'the second project');
+  await app.key('n', 78, {ctrl: true});
+  await name('zoo', 'Add');
+  await app.until(async () => (await app.headword()) === 'zoo', 'the new entry');
+  await app.write('second text');
+  await shows(['words •', 'Second • <'], 'both marks');
+  ok('a Solution around the open project, and a new project in it');
+
+  // Each project keeps its place, its text and its keys.
+  await app.click(node('words'));
+  await app.until(async () => (await app.headword()) === 'word 002' && /typed$/.test(await app.text()), 'the first project as it was');
+  await app.key('s', 83, {ctrl: true});
+  await shows(['words <', 'Second •'], 'only one saved');
+  await app.js(`${seen('.list')}[0].scrollTop=2600`);
+  await app.until(async () => (await app.rows()).includes('word 100'), 'the scrolled list');
+  await app.click(node('Second'));
+  await app.until(async () => (await app.text()) === 'second text' && (await app.unsaved()), 'the second as it was');
+  await app.previewSays('second text');
+  await app.click(node('words'));
+  await app.until(async () => (await app.rows()).includes('word 100') && !(await app.rows()).includes('word 002'), 'the list where it was');
+  assert.equal(await app.js(`${seen('.list')}[0].scrollTop`), 2600);
+  // Both build, one of them out of view.
+  await app.button('Build');
+  await app.click(node('Second'));
+  await app.button('Build');
+  await app.until(async () => (await app.notice()).includes('Built 1 entries'), 'the second build', 30000);
+  await app.click(node('words'));
+  await app.until(async () => (await app.notice()).includes('Built 200 entries'), 'the first build', 30000);
+  ok('two projects are edited and built side by side');
+
+  // Order and groups: with the mouse, the menu and the keyboard. All of it is saved at once.
+  await app.button('New group…');
+  await name('Old', 'Add');
+  await shows(['▾ Old', 'words <', 'Second'], 'the group');
+  await drag('Second', 'Old', 0.5, 'dragging');
+  await shows(['▾ Old', '  Second', 'words <'], 'the project in the group');
+  await drag('words', 'Second', 0.2);
+  await shows(['▾ Old', '  words <', '  Second'], 'the project before the other');
+  await app.js(`${node('words')}.focus()`);
+  await app.cdp('Input.dispatchKeyEvent', {type: 'rawKeyDown', key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40, modifiers: 1});
+  await shows(['▾ Old', '  Second', '  words <'], 'the project moved down with the keyboard');
+  await menu('Old', 'New group in it…');
+  await name('Inner', 'Add');
+  await shows(['▾ Old', '  ▾ Inner', '  Second', '  words <'], 'the inner group');
+  await drag('words', 'Inner', 0.5);
+  await shows(['▾ Old', '  ▾ Inner', '    words <', '  Second'], 'a group in a group');
+  assert.deepEqual(saved().projects.map(p => p.path.split('/')[0]), ['words project', 'Second']);
+  // A group can't go into itself; dropped below everything, it leaves the one it is in.
+  await drag('Old', 'Inner', 0.5);
+  await drag('Inner', null, 0.9);
+  await shows(['▾ Old', '  Second', '▾ Inner', '  words <'], 'the group on its own');
+  await menu('Second', 'Move to group…');
+  await app.until(() => app.js(`!!document.querySelector('dialog select')`), 'the groups');
+  await app.picture('move');
+  await app.js(`(()=>{const s=document.querySelector('dialog select');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(s,'');s.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+  await app.button('Move');
+  await shows(['▾ Old', '▾ Inner', '  words <', 'Second'], 'the project in no group');
+  await app.click(node('Inner'));
+  await shows(['▾ Old', '▸ Inner', 'Second'], 'the closed group');
+  await app.click(node('Inner'));
+  await menu('Old', 'Remove group, keep its projects');
+  await shows(['▾ Inner', '  words <', 'Second'], 'one group less');
+  await menu('Inner', 'Rename…');
+  await name('Main', 'Rename');
+  await shows(['▾ Main', '  words <', 'Second'], 'the renamed group');
+  await app.picture('solution');
+  ok('groups and order: dragging, menu and keyboard');
+
+  // The page of one project gets nothing from another.
+  fs.mkdirSync(inDir('Second', 'resources'), {recursive: true});
+  fs.writeFileSync(inDir('Second', 'resources', 'own.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20"/>');
+  const second = saved().projects.find(p => p.path.startsWith('Second')).id;
+  const loads = async () => {
+    const page = await app.until(() => app.previewSession(), 'the preview');
+    return app.js(`new Promise(r=>{const i=new Image();i.onload=()=>r(true);i.onerror=()=>r(false);i.src='http://odixpage.localhost/${second}/res/own.svg'})`, page);
+  };
+  assert.equal(await loads(), false);
+  await app.click(node('Second'));
+  await wait(500);
+  assert.equal(await loads(), true);
+  ok('a page reaches the media of its own project only');
+
+  // Closing one frees it; removing one leaves its files.
+  await app.write(' and more');
+  await menu('Second', 'Close');
+  await shows(['▾ Main', '  words <', 'Second'], 'the closed project');
+  // Even at once, while it is still closing.
+  await app.click(node('Second'));
+  await app.until(async () => (await app.rows()).join() === 'zoo', 'the project opened again');
+  await app.open('zoo');
+  await app.until(async () => (await app.text()) === 'second text and more', 'the saved text');
+  await menu('Second', 'Remove from Solution');
+  await shows(['▾ Main', '  words <'], 'the shorter list');
+  assert(fs.existsSync(inDir('Second', 'Second.odixproj')) && fs.existsSync(inDir('Second', 'data', 'project.db')));
+  app.dialogs.push([inDir('Second', 'Second.odixproj')]);
+  await menu('Main', 'Add project…');
+  await shows(['▾ Main', '  words <', '  Second'], 'the project added again');
+  ok('closing, removing and adding a project');
+
+  // Another program renames the Solution and takes a project off it.
+  await app.click(node('Second'));
+  await app.until(async () => (await app.rows()).join() === 'zoo', 'the second project');
+  const theirs = saved();
+  theirs.name = 'Theirs';
+  theirs.projects = theirs.projects.filter(p => p.id !== second);
+  fs.writeFileSync(file, JSON.stringify(theirs));
+  await app.js(`dispatchEvent(new Event('focus'))`);
+  await shows(['▾ Main', '  words <'], 'the list of the other program');
+  assert.equal(await app.js(`document.querySelector('.solution .name').textContent`), 'Theirs');
+  app.dialogs.push([inDir('Second', 'Second.odixproj')]);
+  await app.button('Add project…');
+  await shows(['▾ Main', '  words <', 'Second'], 'both again');
+  ok('changes of another program are taken over');
+
+  // Closing the window saves every project, also those out of view.
+  await app.click(node('Second'));
+  await app.until(async () => (await app.rows()).join() === 'zoo', 'the second project');
+  await app.open('zoo');
+  await app.write(' last');
+  await app.click(node('words'));
+  await app.until(async () => (await app.rows()).includes('word 105'), 'the list where it was');
+  await app.open('word 105');
+  await app.write(' last');
+  await shows(['▾ Main', '  words • <', 'Second •'], 'both marks');
+  assert.deepEqual(app.errors.filter(e => !e.includes(second)), []);
+  await app.close();
+  fs.renameSync(inDir('words project'), inDir('moved'));
+  app = await App.start(dir);
+  assert.match(await app.js(`document.querySelector('.recent').innerText`), /Theirs · Solution/);
+  await app.click(`document.querySelector('.recent')`);
+  await app.until(async () => (await tree()).length === 3, 'the Solution');
+  // Opening it opened no project, and says which one can't be found.
+  assert.equal(await app.js(`document.querySelectorAll('.node.closed').length`), 2);
+  assert.match((await tree())[1], /unavailable$/);
+  await app.picture('unavailable');
+  const lost = await app.js(`document.querySelector('.node.project').ariaLabel`);
+  await app.click(node(lost));
+  await app.until(async () => (await app.notice()).includes('Locate…'), 'the advice');
+  app.dialogs.push(inDir('moved', 'words.odixproj'));
+  await menu(lost, 'Locate…');
+  await shows(['▾ Main', '  words', 'Second'], 'the project that was found');
+  await app.click(node('words'));
+  await app.until(async () => (await app.rows())[0] === 'word 000', 'the moved project');
+  await app.click(node('Second'));
+  await app.until(async () => (await app.rows()).join() === 'zoo', 'the second project');
+  await app.open('zoo');
+  await app.until(async () => (await app.text()) === 'second text and more last', 'the saved text');
+  ok('closing saves all projects, and a moved one is found again');
+
+  await menu('Second', 'Close');
+  await app.until(() => app.js(`${node('Second')}.classList.contains('closed')`), 'the closed project');
+  fs.writeFileSync(inDir('Second', 'data', 'project.db'), 'damaged');
+  await app.click(node('Second'));
+  await app.until(() => app.js(`!!document.querySelector('dialog input[type=radio]')`), 'the offer of snapshots');
+  await app.button('Use this snapshot');
+  await shows(['▾ Main', '  words', 'Second <'], 'the recovered project');
+  assert.match(await app.notice(), /put back from a snapshot/);
+  ok('a damaged project of a Solution is recovered');
+  await app.click(app.field('Menu of the Solution'));
+  await app.button('Close Solution');
+  await app.until(() => app.js(`!!document.querySelector('.welcome')&&!document.querySelector('.explorer')`), 'the first page');
+  assert.deepEqual(app.errors, []);
+  await app.close();
+}
+
+const parts = [words, recovery, tabs, large, solution].filter(f => !process.env.PART || f.name === process.env.PART);
 const giveUp = why => {
   console.error(why);
   for (const a of running) a.process.kill();

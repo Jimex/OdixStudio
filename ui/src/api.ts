@@ -1,7 +1,7 @@
 // The backend's commands. Every one about a project names it: the backend has no current project.
 import {Channel, invoke} from '@tauri-apps/api/core';
 import type {
-  Changed, CheckResult, Draft, EntryDetail, Generation, ImportResult, JobProgress, ListView, MediaFiles, MediaSource, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Row, Settings, SnapshotInfo,
+  Changed, CheckResult, Draft, EntryDetail, Generation, ImportResult, JobProgress, ListView, MediaFiles, MediaSource, NewProject, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Row, Settings, SnapshotInfo,
   SolutionView, Status, TemplateText, Unsaved,
 } from './types';
 
@@ -32,10 +32,30 @@ function start<T>(command: string, args: Record<string, unknown>, progress: (p: 
 
 export const api = {
   solution: () => invoke<SolutionView | null>('solution'),
-  createProject: (folder: string, title: string) => invoke<SolutionView>('create_project', {folder, title}),
+  newSolution: (path: string) => invoke<SolutionView>('new_solution', {path}),
+  openSolution: (path: string) => invoke<SolutionView>('open_solution', {path}),
+  /** Gives the Solution around a project that was opened alone a file. */
+  saveSolution: (path: string) => invoke<SolutionView>('save_solution', {path}),
+  closeSolution: () => invoke<void>('close_solution'),
+  // Changes of the Solution are saved at once.
+  renameSolution: (name: string) => invoke<SolutionView>('rename_solution', {name}),
+  addGroup: (name: string, parent: string | null) => invoke<SolutionView>('add_group', {name, parent}),
+  renameGroup: (id: string, name: string) => invoke<SolutionView>('rename_group', {id, name}),
+  moveGroup: (id: string, parent: string | null, before: string | null) => invoke<SolutionView>('move_group', {id, parent, before}),
+  removeGroup: (id: string) => invoke<SolutionView>('remove_group', {id}),
+  addProject: (path: string, group: string | null) => invoke<SolutionView>('add_project', {path, group}),
+  moveProject: (project: string, group: string | null, before: string | null) => invoke<SolutionView>('move_project', {project, group, before}),
+  locateProject: (project: string, path: string) => invoke<SolutionView>('locate_project', {project, path}),
+  /** Its files stay. */
+  removeProject: (project: string) => invoke<SolutionView>('remove_project', {project}),
+  openMember: (project: string, progress: (p: JobProgress) => void) => start<SolutionView>('open_member', {project}, progress),
+  closeProject: (project: string) => invoke<SolutionView>('close_project', {project}),
+
+  /** `add` puts it into the open Solution; otherwise it is opened alone. */
+  createProject: (folder: string, title: string, add: boolean) => invoke<NewProject>('create_project', {folder, title, add}),
   openProject: (path: string, progress: (p: JobProgress) => void) => start<SolutionView>('open_project', {path}, progress),
-  importProject: (sources: string[], folder: string, expandCompact: boolean, progress: (p: JobProgress) => void) =>
-    start<ImportResult>('import_project', {sources, folder, expandCompact}, progress),
+  importProject: (sources: string[], folder: string, expandCompact: boolean, add: boolean, progress: (p: JobProgress) => void) =>
+    start<ImportResult>('import_project', {sources, folder, expandCompact, add}, progress),
   build: (project: string, profile: string, progress: (p: JobProgress) => void) => start<Generation>('build', {project, profile}, progress),
   cancel: (job: number) => invoke<void>('cancel_job', {job}),
 

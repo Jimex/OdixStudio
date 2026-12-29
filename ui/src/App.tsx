@@ -1,166 +1,390 @@
 import {getCurrentWindow} from '@tauri-apps/api/window';
-import {ask, open} from '@tauri-apps/plugin-dialog';
-import {useEffect, useRef, useState} from 'react';
+import {ask, open, save as chooseFile} from '@tauri-apps/plugin-dialog';
+import {memo, type RefObject, useEffect, useRef, useState} from 'react';
 import {api, failure} from './api';
-import {ImportProject, NewProject} from './dialogs';
+import {ChooseGroup, fileName, ImportProject, NameDialog, NewProject, parent} from './dialogs';
+import {Explorer, type ExplorerActions, type Status} from './Explorer';
 import {JobBar, useJob} from './jobs';
+import {useLive} from './live';
 import {type ProjectHandle, ProjectPane} from './ProjectPane';
 import {Recover} from './Snapshots';
 import type {ListView, ProjectState, SnapshotInfo, SolutionView} from './types';
 
-interface Opened {
-  solution: SolutionView;
+/** An open project that was looked at. It stays as it is while another one is in view. */
+interface Pane {
+  id: string;
   state: ProjectState;
   list: ListView;
   /** Goes up with every opening, so that nothing of the project before is kept. */
   key: number;
 }
 
+/** A Solution, or a project that was opened alone. */
 interface Recent {
   title: string;
   path: string;
 }
 
 const RECENT = 'recent-projects';
-const recentProjects = (): Recent[] => {
+const recentOnes = (): Recent[] => {
   try {
     return JSON.parse(localStorage.getItem(RECENT) ?? '[]') as Recent[];
   } catch {
     return [];
   }
 };
+const isSolution = (path: string) => /\.odixsln$/i.test(path);
 
 /** What a damaged database or manifest gives. */
 const DAMAGED = ['corrupt', 'database', 'not-a-project', 'io'];
 
+type Asked =
+  | {kind: 'new'}
+  | {kind: 'import'; sources: string[]}
+  | {kind: 'new-group'; parent: string | null}
+  | {kind: 'rename-group'; id: string; name: string}
+  | {kind: 'rename-solution'; name: string}
+  | {kind: 'choose-group'; project: string};
+
+interface Hooks {
+  handles: Map<string, ProjectHandle>;
+  renamed: () => void;
+  status: (id: string, s: Status) => void;
+}
+/** Drawn again only when something in it changed, not with everything around it. */
+const Held = memo(({pane, active, hooks}: {pane: Pane; active: boolean; hooks: RefObject<Hooks>}) => (
+  <div className="pane" hidden={!active}>
+    <ProjectPane project={pane.id} first={pane.state} list={pane.list} active={active} onRenamed={() => hooks.current.renamed()} onStatus={s => hooks.current.status(pane.id, s)}
+      ref={h => {
+        if (h) hooks.current.handles.set(pane.id, h);
+        else hooks.current.handles.delete(pane.id);
+      }} />
+  </div>
+));
+
 let openings = 0;
 
 export function App() {
-  const [opened, setOpened] = useState<Opened | null>(null);
-  const [recent, setRecent] = useState(recentProjects);
+  const [solution, solutionRef, setSolution] = useLive<SolutionView | null>(null);
+  const [panes, panesRef, setPanes] = useLive<Pane[]>([]);
+  const [current, currentRef, setCurrent] = useLive<string | null>(null);
+  const [status, statusRef, setStatus] = useLive<Record<string, Status>>({});
+  const [recent, setRecent] = useState(recentOnes);
   const [problem, setProblem] = useState<string | null>(null);
   const [notes, setNotes] = useState<string[]>([]);
-  const [dialog, setDialog] = useState<'new' | {sources: string[]} | null>(null);
-  const [damaged, setDamaged] = useState<{path: string; problem: string; snapshots: SnapshotInfo[]} | null>(null);
+  const [asked, setAsked] = useState<Asked | null>(null);
+  const [damaged, setDamaged] = useState<{path: string; problem: string; snapshots: SnapshotInfo[]; retry: () => Promise<void>} | null>(null);
   const {job, run} = useJob();
-  const pane = useRef<ProjectHandle>(null);
+  const hooks = useRef<Hooks>({handles: new Map(), renamed: () => {}, status: () => {}});
+  hooks.current.renamed = () => void refresh();
+  hooks.current.status = (id, s) => setStatus({...statusRef.current, [id]: s});
 
-  const show = async (solution: SolutionView) => {
-    const {id, title, path} = solution.projects[0];
-    const [state, list] = await Promise.all([api.state(id), api.list(id)]);
-    setOpened({solution, state, list, key: ++openings});
-    const all = [{title, path}, ...recentProjects().filter(r => r.path !== path)].slice(0, 10);
-    localStorage.setItem(RECENT, JSON.stringify(all));
-    setRecent(all);
-    void getCurrentWindow().setTitle(`${title} – ODIX Studio`);
+  const titleOf = (id: string) => solutionRef.current?.projects.find(p => p.id === id)?.title ?? 'A project';
+  const fail = (e: unknown) => {
+    const x = failure(e);
+    if (x.code !== 'cancelled') setProblem(x.message);
   };
-  /** Opens another project after saving this one. */
-  const replace = async (f: () => Promise<SolutionView>, path?: string, note?: string) => {
-    setDialog(null);
+  /** Shows the error, or offers the snapshots of a project whose files are damaged. */
+  const failOpening = async (e: unknown, path: string, retry: () => Promise<void>) => {
+    const x = failure(e);
+    const snapshots = DAMAGED.includes(x.code) ? await api.snapshotsAt(path).catch(() => []) : [];
+    if (snapshots.length > 0) setDamaged({path, problem: x.message, snapshots, retry});
+    else fail(e);
+  };
+  const clear = () => {
+    setAsked(null);
     setDamaged(null);
     setProblem(null);
-    setNotes(note ? [note] : []);
-    if (pane.current && !(await pane.current.save())) return;
+    setNotes([]);
+  };
+
+  /** Saves what these projects hold, before they are closed. False when one has to stay open. */
+  const leave = async (ids: string[]): Promise<boolean> => {
+    const busy = ids.find(id => statusRef.current[id]?.busy);
+    if (busy) {
+      setProblem(`“${titleOf(busy)}” is still working. Wait for it or cancel it first.`);
+      return false;
+    }
+    for (const id of ids) {
+      if ((await hooks.current.handles.get(id)?.save()) === false) {
+        // The reason is shown there.
+        setCurrent(id);
+        return false;
+      }
+    }
+    return true;
+  };
+  const drop = (id: string) => {
+    const rest = panesRef.current.filter(p => p.id !== id);
+    setPanes(rest);
+    if (currentRef.current === id) setCurrent(rest.at(-1)?.id ?? null);
+    const {[id]: _, ...others} = statusRef.current;
+    setStatus(others);
+  };
+
+  // One change of the Solution after the other, each shown before the next.
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  /** Shows a project of the Solution, and opens it first if need be. */
+  const show = async (id: string, retried = false): Promise<void> => {
+    if (panesRef.current.some(p => p.id === id)) return setCurrent(id);
+    // It may just be closing, and then has to be opened again.
+    await queue.current;
+    const item = solutionRef.current?.projects.find(p => p.id === id);
+    if (!item) return;
+    if (!retried) setProblem(null);
+    if (item.missing) return setProblem(`${item.problem} If its folder was moved, choose “Locate…” in the menu of the project.`);
     try {
-      await show(await f());
+      if (!item.open) setSolution(await run(`Opening “${item.title}”`, progress => api.openMember(id, progress)));
+      const [state, list] = await Promise.all([api.state(id), api.list(id)]);
+      if (panesRef.current.every(p => p.id !== id)) setPanes([...panesRef.current, {id, state, list, key: ++openings}]);
+      setCurrent(id);
     } catch (e) {
-      const x = failure(e);
-      const snapshots = path && DAMAGED.includes(x.code) ? await api.snapshotsAt(path).catch(() => []) : [];
-      if (path && snapshots.length > 0) setDamaged({path, problem: x.message, snapshots});
-      else if (x.code !== 'cancelled') setProblem(x.message);
+      await failOpening(e, item.path, () => show(id, true));
     }
   };
-  const openProject = (path: string, note?: string) => replace(() => run('Opening', progress => api.openProject(path, progress)), path, note);
-  const recover = async (path: string, name: string) => {
-    setDamaged(null);
+
+  /** Opens another Solution, or a project alone, after saving everything that is open. */
+  const enter = async (f: () => Promise<{solution: SolutionView; project?: string}>, path?: string, retried = false) => {
+    if (!retried) clear();
+    if (!(await leave(panesRef.current.map(p => p.id)))) return;
     try {
-      const aside = await api.recoverProject(path, name);
-      await openProject(path, `The project was put back from a snapshot. The damaged files are in ${aside}.`);
+      const r = await f();
+      setPanes([]);
+      setStatus({});
+      setCurrent(null);
+      setSolution(r.solution);
+      if (r.project) await show(r.project, true);
     } catch (e) {
-      setProblem(failure(e).message);
+      if (path && !isSolution(path)) await failOpening(e, path, () => enter(f, path, true));
+      else fail(e);
     }
   };
-  /** Shows a new title. */
-  const renamed = async () => {
-    const solution = await api.solution();
+  const openPath = (path: string) =>
+    enter(async () => {
+      if (isSolution(path)) return {solution: await api.openSolution(path)};
+      const solution = await run('Opening', progress => api.openProject(path, progress));
+      return {solution, project: solution.projects[0].id};
+    }, path);
+  const recover = async (d: NonNullable<typeof damaged>, name: string) => {
+    clear();
+    try {
+      const aside = await api.recoverProject(d.path, name);
+      setNotes([`The project was put back from a snapshot. The damaged files are in ${aside}.`]);
+      // The manifest may be another one now.
+      if (solutionRef.current) await refresh();
+      await d.retry();
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  const alter = (f: () => Promise<SolutionView>) => {
+    const r = queue.current.then(async () => {
+      try {
+        setProblem(null);
+        setSolution(await f());
+        return true;
+      } catch (e) {
+        fail(e);
+        await reread();
+        return false;
+      }
+    });
+    queue.current = r;
+    return r;
+  };
+  const reread = async () => {
+    const s = await api.solution().catch(() => null);
+    if (s && solutionRef.current) setSolution(s);
+  };
+  /** Reads the Solution and the titles of its projects again. */
+  const refresh = () => (queue.current = queue.current.then(reread)) as Promise<void>;
+
+  const close = async (id: string, f: (id: string) => Promise<SolutionView>) => {
+    if (!(await leave([id]))) return;
+    drop(id);
+    await alter(() => f(id));
+  };
+  // Another program may have taken a project off the list.
+  useEffect(() => {
     if (!solution) return;
-    setOpened(o => o && {...o, solution});
-    const {title, path} = solution.projects[0];
-    const all = recentProjects().map(r => (r.path === path ? {title, path} : r));
+    for (const p of panesRef.current) if (!solution.projects.some(x => x.id === p.id)) void close(p.id, api.closeProject);
+  }, [solution]);
+
+  useEffect(() => {
+    if (!solution) {
+      void getCurrentWindow().setTitle('ODIX Studio');
+      return;
+    }
+    // Around a project that was opened alone, the Solution is not worth a word.
+    const lone = solution.path ? undefined : solution.projects[0];
+    const [title, path] = lone ? [lone.title, lone.path] : [solution.name, solution.path!];
+    const all = [{title, path}, ...recentOnes().filter(r => r.path !== path)].slice(0, 10);
     localStorage.setItem(RECENT, JSON.stringify(all));
     setRecent(all);
-    void getCurrentWindow().setTitle(`${title} – ODIX Studio`);
-  };
+    void getCurrentWindow().setTitle([!lone && current && titleOf(current), title, 'ODIX Studio'].filter(Boolean).join(' – '));
+  }, [solution, current]);
 
   useEffect(() => {
     // After a reload the backend still has everything open.
-    void api.solution().then(s => s && show(s));
-    const closing = getCurrentWindow().onCloseRequested(async e => {
-      if (pane.current && !(await pane.current.save())) {
-        const close = await ask('What you are editing can’t be saved. Close anyway? Studio will offer you the texts of entries and templates the next time you open the project.', {title: 'ODIX Studio', kind: 'warning', okLabel: 'Close anyway', cancelLabel: 'Keep editing'});
-        if (!close) e.preventDefault();
-      }
+    void api.solution().then(s => {
+      if (!s) return;
+      setSolution(s);
+      const one = s.projects.find(p => p.open);
+      if (one) void show(one.id);
     });
-    return () => void closing.then(stop => stop());
+    // Another program may have changed the Solution or moved a project meanwhile.
+    const back = () => {
+      if (solutionRef.current?.path) void refresh();
+    };
+    addEventListener('focus', back);
+    const closing = getCurrentWindow().onCloseRequested(async e => {
+      const stuck: string[] = [];
+      for (const [id, h] of [...hooks.current.handles]) if (!(await h.save())) stuck.push(id);
+      if (!stuck.length) return;
+      setCurrent(stuck[0]);
+      const what = solutionRef.current?.path ? `What you are editing in ${stuck.map(id => `“${titleOf(id)}”`).join(', ')}` : 'What you are editing';
+      const leave = await ask(`${what} can’t be saved. Close anyway? Studio will offer you the texts of entries and templates the next time you open the project.`, {title: 'ODIX Studio', kind: 'warning', okLabel: 'Close anyway', cancelLabel: 'Keep editing'});
+      if (!leave) e.preventDefault();
+    });
+    return () => {
+      removeEventListener('focus', back);
+      void closing.then(stop => stop());
+    };
   }, []);
 
-  const chooseProject = async () => {
-    const path = await open({title: 'Open a project', filters: [{name: 'ODIX project', extensions: ['odixproj']}]});
-    if (path) await openProject(path);
+  const choose = async () => {
+    const path = await open({title: 'Open a Solution or a project', filters: [{name: 'ODIX Solution or project', extensions: ['odixsln', 'odixproj']}]});
+    if (path) await openPath(path);
   };
   const chooseSources = async () => {
     const sources = await open({title: 'Import a dictionary', multiple: true, filters: [{name: 'MDict dictionary or source text', extensions: ['mdx', 'txt']}]});
-    if (sources?.length) setDialog({sources});
+    if (sources?.length) setAsked({kind: 'import', sources});
+  };
+  /** Makes a Solution, with the project that is open alone in it. */
+  const newSolution = async () => {
+    const s = solutionRef.current;
+    const lone = s && !s.path ? s.projects[0] : undefined;
+    const path = await chooseFile({title: 'Where should the Solution’s file go?', defaultPath: lone ? `${parent(parent(lone.path))}\\${fileName(lone.title) || 'Solution'}.odixsln` : 'Solution.odixsln', filters: [{name: 'ODIX Solution', extensions: ['odixsln']}]});
+    if (!path) return;
+    clear();
+    if (lone) await alter(() => api.saveSolution(path));
+    else await enter(async () => ({solution: await api.newSolution(path)}));
+  };
+  /** Puts a new project into the open Solution, or opens it alone. */
+  const make = async (add: boolean, f: () => Promise<{solution: SolutionView; project: string}>) => {
+    if (!add) return enter(f);
+    clear();
+    try {
+      const r = await f();
+      setSolution(r.solution);
+      await show(r.project, true);
+    } catch (e) {
+      fail(e);
+      await refresh();
+    }
   };
 
-  const explorer = opened && (
-    <nav aria-label="Solution">
-      <div className="solution" title={opened.solution.path ?? 'This Solution is not saved to a file.'}>{opened.solution.name}</div>
-      {opened.solution.projects.map(p => (
-        <div key={p.id} className={p.id === opened.state.id ? 'project current' : 'project'} title={p.problem ?? p.path}>{p.title}</div>
-      ))}
-    </nav>
-  );
+  const does: ExplorerActions = {
+    open: id => {
+      if (!job || panesRef.current.some(p => p.id === id)) void show(id);
+    },
+    close: id => void close(id, api.closeProject),
+    remove: id => void close(id, api.removeProject),
+    locate: async id => {
+      const path = await open({title: `Where is “${titleOf(id)}” now?`, filters: [{name: 'ODIX project', extensions: ['odixproj']}]});
+      if (path) await alter(() => api.locateProject(id, path));
+    },
+    moveProject: (id, group, before) => void alter(() => api.moveProject(id, group, before)),
+    moveGroup: (id, parent, before) => void alter(() => api.moveGroup(id, parent, before)),
+    removeGroup: id => void alter(() => api.removeGroup(id)),
+    addProjects: async group => {
+      const paths = await open({title: 'Add projects to the Solution', multiple: true, filters: [{name: 'ODIX project', extensions: ['odixproj']}]});
+      for (const path of paths ?? []) if (!(await alter(() => api.addProject(path, group)))) break;
+    },
+    newGroup: parent => setAsked({kind: 'new-group', parent}),
+    renameGroup: id => setAsked({kind: 'rename-group', id, name: solutionRef.current!.groups.find(g => g.id === id)!.name}),
+    chooseGroup: project => setAsked({kind: 'choose-group', project}),
+    renameSolution: () => setAsked({kind: 'rename-solution', name: solutionRef.current!.name}),
+    closeSolution: async () => {
+      clear();
+      if (!(await leave(panesRef.current.map(p => p.id)))) return;
+      setPanes([]);
+      setStatus({});
+      setCurrent(null);
+      setSolution(null);
+      await api.closeSolution();
+    },
+  };
+  /** Closes the dialog and does what was asked for. */
+  const answer = (f: () => Promise<SolutionView>) => {
+    setAsked(null);
+    void alter(f);
+  };
+  const into = solution?.path ? {name: solution.name, folder: parent(solution.path)} : null;
+  const dialog = () => {
+    if (!asked) return null;
+    const onClose = () => setAsked(null);
+    switch (asked.kind) {
+      case 'new':
+        return <NewProject into={into} onClose={onClose} onCreate={(folder, title, add) => void make(add, () => api.createProject(folder, title, add))} />;
+      case 'import':
+        return (
+          <ImportProject sources={asked.sources} into={into} onClose={onClose}
+            onImport={(folder, expand, add) =>
+              void make(add, async () => {
+                const r = await run('Importing', progress => api.importProject(asked.sources, folder, expand, add, progress));
+                setNotes([`Imported ${r.entries.toLocaleString()} entries and ${r.redirects.toLocaleString()} redirects.`, ...r.warnings]);
+                return r;
+              })
+            } />
+        );
+      case 'new-group':
+        return <NameDialog title="New group" action="Add" name="" onClose={onClose} onName={name => answer(() => api.addGroup(name, asked.parent))} />;
+      case 'rename-group':
+        return <NameDialog title="Rename the group" action="Rename" name={asked.name} onClose={onClose} onName={name => answer(() => api.renameGroup(asked.id, name))} />;
+      case 'rename-solution':
+        return <NameDialog title="Rename the Solution" hint="Its file keeps its name." action="Rename" name={asked.name} onClose={onClose} onName={name => answer(() => api.renameSolution(name))} />;
+      case 'choose-group':
+        return <ChooseGroup solution={solution!} project={asked.project} onClose={onClose} onChoose={group => answer(() => api.moveProject(asked.project, group, null))} />;
+    }
+  };
   return (
     <>
       <header className="toolbar">
-        <button onClick={() => setDialog('new')} disabled={!!job}>New project…</button>
-        <button onClick={() => void chooseProject()} disabled={!!job}>Open…</button>
+        <button onClick={() => setAsked({kind: 'new'})} disabled={!!job}>New project…</button>
+        <button onClick={() => void choose()} disabled={!!job}>Open…</button>
         <button onClick={() => void chooseSources()} disabled={!!job}>Import…</button>
+        <span className="gap" />
+        <button onClick={() => void newSolution()} disabled={!!job} title={solution && !solution.path ? 'A Solution holds several projects. The open project is the first one in it.' : 'A Solution holds several projects.'}>New Solution…</button>
       </header>
       {problem && <div className="notice error" role="alert">{problem}<button onClick={() => setProblem(null)} aria-label="Close">✕</button></div>}
       {notes.length > 0 && <div className="notice" role="status"><span>{notes.map(n => <div key={n}>{n}</div>)}</span><button onClick={() => setNotes([])} aria-label="Close">✕</button></div>}
       {job && <JobBar job={job} />}
-      {opened ? (
-        <ProjectPane key={opened.key} ref={pane} project={opened.state.id} first={opened.state} list={opened.list} explorer={explorer} onRenamed={() => void renamed()} />
+      {solution ? (
+        <div className="workspace">
+          {solution.path && <Explorer key={solution.path} solution={solution} current={current} status={status} busy={!!job} does={does} />}
+          {panes.map(p => <Held key={p.key} pane={p} active={p.id === current} hooks={hooks} />)}
+          {!current && !job && <p className="empty">{solution.projects.length ? 'Choose a project from the Solution.' : 'This Solution has no projects yet.'}</p>}
+        </div>
       ) : (
         <div className="welcome">
           <h1>ODIX Studio</h1>
-          <p>Start a dictionary, open a project, or import an MDX file or its source text.</p>
-          {recent.length > 0 && <h2>Recent projects</h2>}
+          <p>Start a dictionary, open a project or a Solution, or import an MDX file or its source text.</p>
+          {recent.length > 0 && <h2>Recent</h2>}
           {recent.map(r => (
-            <button key={r.path} className="recent" onClick={() => void openProject(r.path)} disabled={!!job}>
-              <b>{r.title}</b>
+            <button key={r.path} className="recent" onClick={() => void openPath(r.path)} disabled={!!job}>
+              <b>{r.title}</b>{isSolution(r.path) && ' · Solution'}
               <span>{r.path}</span>
             </button>
           ))}
         </div>
       )}
-      {dialog === 'new' && <NewProject onClose={() => setDialog(null)} onCreate={(folder, title) => void replace(() => api.createProject(folder, title))} />}
-      {damaged && <Recover problem={damaged.problem} snapshots={damaged.snapshots} onRecover={name => void recover(damaged.path, name)} onClose={() => {
+      {dialog()}
+      {damaged && <Recover problem={damaged.problem} snapshots={damaged.snapshots} onRecover={name => void recover(damaged, name)} onClose={() => {
         setDamaged(null);
         setProblem(damaged.problem);
       }} />}
-      {dialog && dialog !== 'new' && (
-        <ImportProject sources={dialog.sources} onClose={() => setDialog(null)}
-          onImport={(folder, expand) =>
-            void replace(async () => {
-              const r = await run('Importing', progress => api.importProject(dialog.sources, folder, expand, progress));
-              setNotes([`Imported ${r.entries.toLocaleString()} entries and ${r.redirects.toLocaleString()} redirects.`, ...r.warnings]);
-              return r.solution;
-            })
-          } />
-      )}
     </>
   );
 }

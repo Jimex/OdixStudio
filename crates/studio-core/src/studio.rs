@@ -1,12 +1,13 @@
 //! The open Solution and its open projects.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use odix_project::import::{import, ImportOptions};
 use odix_project::{snapshot, Error, Manifest, Project, Uuid};
 use odix_tools::job::Job;
+use odix_workspace::solution::EXTENSION;
 use odix_workspace::{State, Workspace};
 use serde::Serialize;
 use ts_rs::TS;
@@ -19,26 +20,49 @@ use crate::{locked, Result};
 pub struct ProjectItem {
     #[ts(type = "string")]
     pub id: Uuid,
-    /// Its dictionary's title, or its path when it can't be read.
+    /// Its dictionary's title, or its file's name when that can't be read.
     pub title: String,
     pub path: String,
+    /// The group it is in.
+    pub group: Option<String>,
     /// Why it can't be used, if so.
     pub problem: Option<String>,
+    /// Whether it isn't where the Solution says.
+    pub missing: bool,
+    pub open: bool,
+}
+
+#[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
+pub struct GroupItem {
+    pub id: String,
+    pub name: String,
+    /// The group this one is in.
+    pub parent: Option<String>,
 }
 
 /// The Solution as the explorer shows it.
 #[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
 pub struct SolutionView {
     pub name: String,
-    /// Its file; missing for one that was never saved, such as the one around a project that was
-    /// opened alone.
+    /// Its file; missing for the one around a project that was opened alone.
     pub path: Option<String>,
+    pub groups: Vec<GroupItem>,
     pub projects: Vec<ProjectItem>,
+}
+
+/// A new project, which is open now.
+#[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
+pub struct NewProject {
+    pub solution: SolutionView,
+    #[ts(type = "string")]
+    pub project: Uuid,
 }
 
 #[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
 pub struct ImportResult {
     pub solution: SolutionView,
+    #[ts(type = "string")]
+    pub project: Uuid,
     pub entries: usize,
     pub redirects: usize,
     pub warnings: Vec<String>,
@@ -51,12 +75,116 @@ struct Opened {
 }
 
 #[derive(Default)]
-pub struct Studio(Mutex<Opened>);
+pub struct Studio {
+    opened: Mutex<Opened>,
+    /// Held while a project is being opened or closed: opened a second time meanwhile, it would be
+    /// found locked by ourselves.
+    opening: Mutex<()>,
+}
 
 impl Studio {
-    /// The open Solution, if there is one.
+    /// The open Solution, if there is one. It is read again if another program changed it.
     pub fn solution(&self) -> Option<SolutionView> {
-        locked(&self.0).workspace.as_ref().map(view)
+        let mut o = locked(&self.opened);
+        let w = o.workspace.as_mut()?;
+        // A file that can't be read now leaves what is known.
+        if let (Ok(false), Some(path)) = (w.is_current(), w.path()) {
+            if let Ok(new) = Workspace::open(path) {
+                *w = new;
+            }
+        }
+        drop(o);
+        self.view().ok()
+    }
+
+    /// Makes an empty Solution in a new file and opens it. What was open before is closed.
+    pub fn new_solution(&self, path: &Path) -> Result<SolutionView> {
+        let path = with_extension(path);
+        let mut w = Workspace::new(&stem(&path));
+        w.save_as(&path)?;
+        self.replace(w, None)
+    }
+
+    pub fn open_solution(&self, path: &Path) -> Result<SolutionView> {
+        // Its projects are opened when they are needed.
+        self.replace(Workspace::open(path)?, None)
+    }
+
+    /// Gives the Solution around a project that was opened alone a file. The project stays open.
+    pub fn save_solution(&self, path: &Path) -> Result<SolutionView> {
+        let path = with_extension(path);
+        let mut o = locked(&self.opened);
+        let mut w = o.workspace.clone().ok_or_else(none_open)?;
+        w.edit(|s| s.name = stem(&path))?;
+        w.save_as(&path)?;
+        o.workspace = Some(w);
+        drop(o);
+        self.view()
+    }
+
+    /// Changes the Solution and saves it. Nothing is changed when that fails.
+    fn change(&self, f: impl Fn(&mut Workspace) -> Result<()>) -> Result<SolutionView> {
+        let mut o = locked(&self.opened);
+        let old = saved(&o)?;
+        let make = |mut w: Workspace| {
+            f(&mut w)?;
+            w.save()?;
+            Ok(w)
+        };
+        let new = match make(old.clone()) {
+            // Another program changed the file: this change goes on top of that one.
+            Err(Error::ChangedOnDisk(path)) => make(Workspace::open(&path)?)?,
+            r => r?,
+        };
+        o.workspace = Some(new);
+        drop(o);
+        self.view()
+    }
+
+    pub fn rename_solution(&self, name: &str) -> Result<SolutionView> {
+        let name = named(name)?;
+        self.change(|w| w.edit(|s| s.name = name.into()))
+    }
+
+    pub fn add_group(&self, name: &str, parent: Option<&str>) -> Result<SolutionView> {
+        let name = named(name)?;
+        self.change(|w| w.add_group(name, parent).map(drop))
+    }
+
+    pub fn rename_group(&self, id: &str, name: &str) -> Result<SolutionView> {
+        let name = named(name)?;
+        self.change(|w| w.edit(|s| s.groups.iter_mut().filter(|g| g.id == id).for_each(|g| g.name = name.into())))
+    }
+
+    /// Puts a group into another one (or none), before a group in it or after them all.
+    pub fn move_group(&self, id: &str, parent: Option<&str>, before: Option<&str>) -> Result<SolutionView> {
+        self.change(|w| w.move_group(id, parent, before))
+    }
+
+    /// Removes a group. What was in it moves to the group around it.
+    pub fn remove_group(&self, id: &str) -> Result<SolutionView> {
+        self.change(|w| w.remove_group(id))
+    }
+
+    /// Adds a project that exists already. It isn't opened.
+    pub fn add_project(&self, manifest: &Path, group: Option<&str>) -> Result<SolutionView> {
+        self.change(|w| w.add(manifest, group).map(drop))
+    }
+
+    /// Puts a project into a group (or none), before another project in it or at its end.
+    pub fn move_project(&self, id: Uuid, group: Option<&str>, before: Option<Uuid>) -> Result<SolutionView> {
+        self.change(|w| w.move_project(id, group, before))
+    }
+
+    /// Says where a project is now, after its folder was moved.
+    pub fn locate_project(&self, id: Uuid, manifest: &Path) -> Result<SolutionView> {
+        self.change(|w| w.locate(id, manifest))
+    }
+
+    /// Takes a project off the list and closes it. Its files stay as they are.
+    pub fn remove_project(&self, id: Uuid) -> Result<SolutionView> {
+        self.change(|w| w.remove(id))?;
+        self.close_project(id)
     }
 
     /// Opens a project alone, in an unsaved Solution of its own. What was open before is closed,
@@ -64,45 +192,109 @@ impl Studio {
     pub fn open_project(&self, manifest: &Path, job: &dyn Job) -> Result<SolutionView> {
         let workspace = Workspace::around(manifest)?;
         let id = workspace.solution().projects[0].id;
-        // Opening it a second time would find it locked by ourselves.
-        if let Some(p) = self.opened(id) {
-            if same_file(&p, manifest)? {
-                return Ok(view(locked(&self.0).workspace.insert(workspace)));
-            }
-            return Err(Error::Invalid("a copy of this project, with the same project_id, is open already".into()));
-        }
-        let project = OpenProject::open(manifest, job)?;
-        Ok(self.replace(workspace, project))
+        let opening = locked(&self.opening);
+        let project = match self.opened(id) {
+            Some(p) if same_file(&p, manifest) => None,
+            Some(_) => return Err(Error::Invalid("a copy of this project, with the same project_id, is open already".into())),
+            None => Some(OpenProject::open(manifest, job)?),
+        };
+        drop(opening);
+        self.replace(workspace, project)
     }
 
-    /// Makes an empty project in a new or empty folder and opens it.
-    pub fn create_project(&self, folder: &Path, title: &str) -> Result<SolutionView> {
+    /// Opens a project of the Solution, unless it is open already.
+    pub fn open_member(&self, id: Uuid, job: &dyn Job) -> Result<SolutionView> {
+        let opening = locked(&self.opening);
+        if self.opened(id).is_none() {
+            let w = locked(&self.opened).workspace.clone().ok_or_else(none_open)?;
+            let item = w.solution().project(id).ok_or_else(not_listed)?;
+            if let s @ (State::Other(_) | State::UnknownKind) = w.state(item) {
+                return Err(Error::Invalid(problem(&s, &item.kind).unwrap_or_default()));
+            }
+            let project = OpenProject::open(&w.manifest_path(item), job)?;
+            let mut o = locked(&self.opened);
+            // Opening takes a while, and another Solution may be open by now.
+            if o.workspace.as_ref().is_none_or(|w| w.solution().project(id).is_none()) {
+                return Err(not_listed());
+            }
+            o.projects.insert(id, Arc::new(project));
+        }
+        drop(opening);
+        self.view()
+    }
+
+    /// Closes a project. It stays in the Solution.
+    pub fn close_project(&self, id: Uuid) -> Result<SolutionView> {
+        let opening = locked(&self.opening);
+        let old = locked(&self.opened).projects.remove(&id);
+        drop(old);
+        drop(opening);
+        self.view()
+    }
+
+    /// Makes an empty project in a new or empty folder and opens it: in the open Solution, or alone.
+    pub fn create_project(&self, folder: &Path, title: &str, add: bool) -> Result<NewProject> {
         let title = title.trim();
         if title.is_empty() {
             return Err(Error::Invalid("the title is empty".into()));
         }
+        if add {
+            saved(&locked(&self.opened))?;
+        }
         let name = folder.file_name().map_or_else(|| "dictionary".into(), |n| n.to_string_lossy());
-        let project = Project::create(folder, Manifest::new(&name, title))?;
-        self.show_new(project)
+        self.show_new(Project::create(folder, Manifest::new(&name, title))?, add)
     }
 
-    /// Imports an MDX file or source texts into a new or empty folder and opens the project.
-    pub fn import(&self, sources: &[PathBuf], folder: &Path, expand_compact: bool, job: &dyn Job) -> Result<ImportResult> {
+    /// Imports an MDX file or source texts into a new or empty folder and opens the project: in the
+    /// open Solution, or alone.
+    pub fn import(&self, sources: &[PathBuf], folder: &Path, expand_compact: bool, add: bool, job: &dyn Job) -> Result<ImportResult> {
+        if add {
+            saved(&locked(&self.opened))?;
+        }
         let (project, r) = import(sources, folder, &ImportOptions { expand_compact }, job)?;
-        Ok(ImportResult { solution: self.show_new(project)?, entries: r.entries, redirects: r.redirects, warnings: r.warnings })
+        let new = self.show_new(project, add)?;
+        Ok(ImportResult { solution: new.solution, project: new.project, entries: r.entries, redirects: r.redirects, warnings: r.warnings })
     }
 
-    fn show_new(&self, project: Project) -> Result<SolutionView> {
-        let workspace = Workspace::around(project.manifest_path())?;
-        Ok(self.replace(workspace, OpenProject::new(project)?))
+    fn show_new(&self, project: Project, add: bool) -> Result<NewProject> {
+        let manifest = project.manifest_path().to_owned();
+        let project = OpenProject::new(project)?;
+        let id = project.id();
+        let solution = if add {
+            // The project is there whatever happens now, so an error has to say where.
+            self.add_project(&manifest, None).map_err(|e| Error::Invalid(format!("the new project is in {}, but it could not be added to the Solution: {e}", manifest.display())))?;
+            locked(&self.opened).projects.insert(id, Arc::new(project));
+            self.view()?
+        } else {
+            self.replace(Workspace::around(&manifest)?, Some(project))?
+        };
+        Ok(NewProject { solution, project: id })
     }
 
-    fn replace(&self, workspace: Workspace, project: OpenProject) -> SolutionView {
-        let v = view(&workspace);
-        let old = std::mem::replace(&mut *locked(&self.0), Opened { workspace: Some(workspace), projects: [(project.id(), Arc::new(project))].into() });
-        // Closing a database can take a moment; nobody has to wait for it.
+    /// Opens another Solution, with a project of it that is open already. Projects of the one before
+    /// stay open if they are in this one too.
+    fn replace(&self, workspace: Workspace, project: Option<OpenProject>) -> Result<SolutionView> {
+        let opening = locked(&self.opening);
+        let mut o = locked(&self.opened);
+        let mut old = std::mem::take(&mut o.projects);
+        for item in &workspace.solution().projects {
+            if let Some(p) = old.remove(&item.id) {
+                if same_file(&p, &workspace.manifest_path(item)) {
+                    o.projects.insert(item.id, p);
+                } else {
+                    old.insert(item.id, p);
+                }
+            }
+        }
+        if let Some(p) = project {
+            o.projects.insert(p.id(), Arc::new(p));
+        }
+        o.workspace = Some(workspace);
+        drop(o);
+        // Closing a database can take a moment.
         drop(old);
-        v
+        drop(opening);
+        self.view()
     }
 
     /// The snapshots of a project that can't be opened, by its manifest's path.
@@ -116,14 +308,15 @@ impl Studio {
         Ok(snapshot::recover(manifest, name)?.display().to_string())
     }
 
-    /// Closes everything, before the program ends.
+    /// Closes everything: the Solution, or before the program ends.
     pub fn close(&self) {
-        let old = std::mem::take(&mut *locked(&self.0));
+        let _opening = locked(&self.opening);
+        let old = std::mem::take(&mut *locked(&self.opened));
         drop(old);
     }
 
     fn opened(&self, id: Uuid) -> Option<Arc<OpenProject>> {
-        locked(&self.0).projects.get(&id).cloned()
+        locked(&self.opened).projects.get(&id).cloned()
     }
 
     /// An open project. The lock isn't held while it is used, so projects don't wait for each other.
@@ -136,30 +329,65 @@ impl Studio {
         let found = path.strip_prefix('/').and_then(|p| p.split_once('/')).and_then(|(id, rest)| Some((self.opened(id.parse().ok()?)?, rest)));
         found.map_or_else(Preview::missing, |(p, rest)| p.serve(rest))
     }
+
+    /// Reads every project's manifest, without holding up anyone who needs an open project.
+    fn view(&self) -> Result<SolutionView> {
+        let o = locked(&self.opened);
+        let (w, open): (Workspace, HashSet<Uuid>) = (o.workspace.clone().ok_or_else(none_open)?, o.projects.keys().copied().collect());
+        drop(o);
+        let projects = w.solution().projects.iter().map(|p| {
+            let (path, state) = (w.manifest_path(p), w.state(p));
+            let title = if let State::Available(m) = &state { m.dictionary.title.clone() } else { stem(&path) };
+            let path = path.display().to_string();
+            ProjectItem { id: p.id, title, path, group: p.group.clone(), problem: problem(&state, &p.kind), missing: matches!(state, State::Missing | State::Other(_)), open: open.contains(&p.id) }
+        });
+        let groups = w.solution().groups.iter().map(|g| GroupItem { id: g.id.clone(), name: g.name.clone(), parent: g.parent.clone() });
+        Ok(SolutionView { name: w.solution().name.clone(), path: w.path().map(|p| p.display().to_string()), groups: groups.collect(), projects: projects.collect() })
+    }
 }
 
-fn same_file(p: &OpenProject, manifest: &Path) -> Result<bool> {
-    let open = p.state()?.folder;
-    let folder = std::path::absolute(manifest).ok().and_then(|m| m.parent()?.canonicalize().ok());
-    Ok(folder.is_some() && folder == Path::new(&open).canonicalize().ok())
+fn none_open() -> Error {
+    Error::Invalid("no Solution is open".into())
 }
 
-fn view(w: &Workspace) -> SolutionView {
-    let projects = w
-        .solution()
-        .projects
-        .iter()
-        .map(|p| {
-            let path = w.manifest_path(p).display().to_string();
-            let (title, problem) = match w.state(p) {
-                State::Available(m) => (Some(m.dictionary.title), None),
-                State::Missing => (None, Some("The project file is missing.".to_owned())),
-                State::Other(_) => (None, Some("Another project is at this place.".into())),
-                State::UnknownKind => (None, Some(format!("This version can't open a project of the kind \u{201c}{}\u{201d}.", p.kind))),
-                State::Unusable(e) => (None, Some(e.to_string())),
-            };
-            ProjectItem { id: p.id, title: title.unwrap_or_else(|| path.clone()), path, problem }
-        })
-        .collect();
-    SolutionView { name: w.solution().name.clone(), path: w.path().map(|p| p.display().to_string()), projects }
+fn not_listed() -> Error {
+    Error::Invalid("the project is not in the open Solution".into())
+}
+
+/// The open Solution if it has a file. Without one, what is put into it would be lost.
+fn saved(o: &Opened) -> Result<&Workspace> {
+    o.workspace.as_ref().filter(|w| w.path().is_some()).ok_or_else(|| Error::Invalid("save the Solution to a file first".into()))
+}
+
+fn named(name: &str) -> Result<&str> {
+    Some(name.trim()).filter(|n| !n.is_empty()).ok_or_else(|| Error::Invalid("the name is empty".into()))
+}
+
+fn with_extension(path: &Path) -> PathBuf {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION)) {
+        return path.into();
+    }
+    let mut p = path.as_os_str().to_owned();
+    p.push(".");
+    p.push(EXTENSION);
+    p.into()
+}
+
+fn stem(path: &Path) -> String {
+    path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+fn same_file(p: &OpenProject, manifest: &Path) -> bool {
+    let real = |p: &Path| p.canonicalize().ok();
+    real(manifest).is_some_and(|m| Some(m) == real(p.manifest()))
+}
+
+fn problem(s: &State, kind: &str) -> Option<String> {
+    Some(match s {
+        State::Available(_) => return None,
+        State::Missing => "The project file is missing.".into(),
+        State::Other(_) => "Another project is at this place.".into(),
+        State::UnknownKind => format!("This version can't open a project of the kind \u{201c}{kind}\u{201d}."),
+        State::Unusable(e) => e.to_string(),
+    })
 }

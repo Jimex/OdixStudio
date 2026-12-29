@@ -7,6 +7,7 @@ use odix_core::Odix;
 use odix_project::manifest::{Resource, ResourceKind};
 use odix_project::{Edit, EntryStatus, Manifest, Project, Target, Uuid};
 use odix_tools::job::NoJob;
+use odix_workspace::Workspace;
 
 use crate::{Cancel, Changed, Draft, Error, OpenProject, RedirectTarget, Reporter, Status, Studio, Unsaved};
 
@@ -250,7 +251,7 @@ fn a_project_opened_alone_gets_a_solution() {
     let dir = Dir::new();
     let studio = Studio::default();
     assert_eq!(studio.solution(), None);
-    let v = studio.create_project(&dir.join("first"), " First ").unwrap();
+    let v = studio.create_project(&dir.join("first"), " First ", false).unwrap().solution;
     assert_eq!((v.name.as_str(), v.path.as_ref(), v.projects.len(), v.projects[0].title.as_str()), ("First", None, 1, "First"));
     let first = v.projects[0].id;
     let manifest = PathBuf::from(&v.projects[0].path);
@@ -261,8 +262,8 @@ fn a_project_opened_alone_gets_a_solution() {
     assert_eq!(studio.open_project(&manifest, &NoJob).unwrap(), v);
     assert!(Arc::ptr_eq(&held, &studio.project(first).unwrap()));
     assert!(studio.open_project(&dir.join("nothing.odixproj"), &NoJob).is_err());
-    assert_eq!(studio.create_project(&dir.join("first"), "Again").unwrap_err().code(), "exists");
-    assert_eq!(studio.create_project(&dir.join("none"), " ").unwrap_err().code(), "invalid");
+    assert_eq!(studio.create_project(&dir.join("first"), "Again", false).unwrap_err().code(), "exists");
+    assert_eq!(studio.create_project(&dir.join("none"), " ", false).unwrap_err().code(), "invalid");
     assert_eq!(studio.solution(), Some(v));
 
     // Someone else has it open: this window may only read.
@@ -275,12 +276,115 @@ fn a_project_opened_alone_gets_a_solution() {
 
     // Importing opens the new project and closes the old one, which is then free again.
     let src = dir.write("words.txt", "ant\n1\n</>\nbee\n@@@LINK=ant\n</>\n");
-    let r = studio.import(&[src], &dir.join("second"), false, &NoJob).unwrap();
+    let r = studio.import(&[src], &dir.join("second"), false, false, &NoJob).unwrap();
     assert_eq!((r.entries, r.redirects, r.solution.projects.len()), (1, 1, 1));
     assert!(studio.project(first).is_err());
     let again = Studio::default();
     again.open_project(&manifest, &NoJob).unwrap();
     assert!(again.project(first).unwrap().state().unwrap().writable);
+}
+
+/// The projects' titles in order, each with its group's name and a star when it is open.
+fn listed(v: &crate::SolutionView) -> Vec<String> {
+    let group = |id: &Option<String>| v.groups.iter().find(|g| Some(&g.id) == id.as_ref()).map_or("", |g| &g.name).to_owned();
+    v.projects.iter().map(|p| format!("{}/{}{}", group(&p.group), p.title, if p.open { "*" } else { "" })).collect()
+}
+
+#[test]
+fn a_solution_holds_several_open_projects() {
+    let dir = Dir::new();
+    let studio = Studio::default();
+    let a = studio.create_project(&dir.join("a"), "A", false).unwrap().project;
+    // Without a file nothing can be put into it, and nothing is made in vain.
+    assert_eq!(studio.create_project(&dir.join("b"), "B", true).unwrap_err().code(), "invalid");
+    assert_eq!(studio.add_group("g", None).unwrap_err().code(), "invalid");
+    assert!(!dir.join("b").exists());
+
+    let held = studio.project(a).unwrap();
+    let v = studio.save_solution(&dir.join("all")).unwrap();
+    assert_eq!((v.name.as_str(), v.path.clone(), listed(&v)), ("all", Some(dir.join("all.odixsln").display().to_string()), vec!["/A*".to_owned()]));
+    assert!(Arc::ptr_eq(&held, &studio.project(a).unwrap()));
+    assert_eq!(studio.new_solution(&dir.join("all.odixsln")).unwrap_err().code(), "exists");
+    let b = studio.create_project(&dir.join("b"), "B", true).unwrap().project;
+    let src = dir.write("c.txt", "ant\n1\n</>\n");
+    let c = studio.import(&[src], &dir.join("c"), false, true, &NoJob).unwrap().project;
+    // Each is edited on its own.
+    studio.project(b).unwrap().add("bee").unwrap();
+    assert_eq!([a, b, c].map(|id| studio.project(id).unwrap().list().total), [0, 1, 1]);
+
+    let v = studio.add_group("G", None).unwrap();
+    let g = v.groups[0].id.clone();
+    assert_eq!(listed(&studio.move_project(c, Some(&g), None).unwrap()), ["G/c*", "/A*", "/B*"]);
+    assert_eq!(listed(&studio.move_project(b, None, Some(a)).unwrap()), ["G/c*", "/B*", "/A*"]);
+    assert_eq!(studio.rename_group(&g, " ").unwrap_err().code(), "invalid");
+    assert_eq!(studio.rename_group(&g, "H").unwrap().groups[0].name, "H");
+    assert_eq!(studio.rename_solution("All").unwrap().name, "All");
+    assert_eq!(listed(&studio.close_project(c).unwrap()), ["H/c", "/B*", "/A*"]);
+    assert!(studio.project(c).is_err());
+    drop(held);
+
+    // Another window: opening the Solution opens no project.
+    let other = Studio::default();
+    assert_eq!(listed(&other.open_solution(&dir.join("all.odixsln")).unwrap()), ["H/c", "/B", "/A"]);
+    assert_eq!(listed(&other.open_member(c, &NoJob).unwrap()), ["H/c*", "/B", "/A"]);
+    assert!(other.project(c).unwrap().state().unwrap().writable, "it was closed above");
+    other.open_member(b, &NoJob).unwrap();
+    assert!(!other.project(b).unwrap().state().unwrap().writable, "it is open above");
+    // What it changes is seen here, and changes of both are kept.
+    other.add_group("Theirs", None).unwrap();
+    let v = studio.add_group("Mine", None).unwrap();
+    assert_eq!(v.groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["H", "Theirs", "Mine"]);
+    assert_eq!(other.solution().unwrap().groups, v.groups);
+    // A list that was changed to something that makes no sense is left alone.
+    let good = std::fs::read(dir.join("all.odixsln")).unwrap();
+    std::fs::write(dir.join("all.odixsln"), "<<<").unwrap();
+    assert_eq!(studio.remove_group(&g).unwrap_err().code(), "not-a-project");
+    assert_eq!((studio.solution().unwrap().groups, std::fs::read(dir.join("all.odixsln")).unwrap()), (v.groups, b"<<<".to_vec()));
+    std::fs::write(dir.join("all.odixsln"), good).unwrap();
+
+    // Removing one closes it and leaves its files.
+    assert_eq!(listed(&studio.remove_project(b).unwrap()), ["H/c", "/A*"]);
+    assert!(studio.project(b).is_err() && dir.join("b/b.odixproj").is_file());
+    assert_eq!(listed(&studio.add_project(&dir.join("b/b.odixproj"), Some(&g)).unwrap()), ["H/c", "H/B", "/A*"]);
+    assert_eq!(studio.add_project(&dir.join("b/b.odixproj"), None).unwrap_err().code(), "invalid");
+
+    // Another Solution with one of the projects: that one stays open.
+    let held = studio.project(a).unwrap();
+    let mut two = Workspace::new("two");
+    two.save_as(&dir.join("two.odixsln")).unwrap();
+    two.add(&dir.join("a/a.odixproj"), None).unwrap();
+    two.save().unwrap();
+    studio.open_member(b, &NoJob).unwrap();
+    assert_eq!(listed(&studio.open_solution(&dir.join("two.odixsln")).unwrap()), ["/A*"]);
+    assert!(Arc::ptr_eq(&held, &studio.project(a).unwrap()) && studio.project(b).is_err());
+    assert_eq!(studio.open_member(b, &NoJob).unwrap_err().code(), "invalid");
+    studio.close();
+    assert_eq!(studio.solution(), None);
+}
+
+#[test]
+fn projects_that_cant_be_used_stay_in_the_list() {
+    let dir = Dir::new();
+    let studio = Studio::default();
+    studio.new_solution(&dir.join("s.odixsln")).unwrap();
+    let [a, b] = ["a", "b"].map(|n| studio.create_project(&dir.join(n), n, true).unwrap().project);
+    studio.close();
+    std::fs::rename(dir.join("a"), dir.join("moved")).unwrap();
+    let v = studio.open_solution(&dir.join("s.odixsln")).unwrap();
+    assert_eq!(v.projects.iter().map(|p| (p.missing, p.problem.is_some())).collect::<Vec<_>>(), [(true, true), (false, false)]);
+    assert_eq!(listed(&v), ["/a", "/b"]);
+    assert_eq!(studio.open_member(a, &NoJob).unwrap_err().code(), "io");
+    assert_eq!(studio.locate_project(a, &dir.join("b/b.odixproj")).unwrap_err().code(), "invalid");
+    let v = studio.locate_project(a, &dir.join("moved/a.odixproj")).unwrap();
+    assert!(!v.projects[0].missing);
+    studio.open_member(a, &NoJob).unwrap();
+    // Asked for twice at once, it is opened once.
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| studio.open_member(b, &NoJob).unwrap());
+        }
+    });
+    assert!(studio.project(b).unwrap().state().unwrap().writable);
 }
 
 #[test]

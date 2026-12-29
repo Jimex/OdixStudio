@@ -4,8 +4,10 @@ import {api, failure} from './api';
 import {Check} from './Check';
 import {NewEntry} from './dialogs';
 import {EntryList, STATUS} from './EntryList';
+import type {Status as PaneStatus} from './Explorer';
 import {JobBar, useJob} from './jobs';
 import {useKeep} from './keep';
+import {useLive} from './live';
 import {Media} from './Media';
 import {Preview} from './Preview';
 import {Redirects} from './Redirects';
@@ -40,20 +42,15 @@ const bare = (text: string) => text.replace(/[\r\n]+$/, '');
 type Texts = Record<string, string>;
 const changedParts = (saved: Texts, texts: Texts) => Object.keys(PARTS).filter(p => p in texts && bare(texts[p]) !== saved[p]);
 
-/** A value for drawing that code running later can also read as it is by then. */
-function useLive<T>(initial: T) {
-  const [value, set] = useState(initial);
-  const ref = useRef(value);
-  return [value, ref, useCallback((v: T) => set((ref.current = v)), [])] as const;
-}
-
-export function ProjectPane({project, first, list, explorer, onRenamed, ref}: {
+export function ProjectPane({project, first, list, active, onRenamed, onStatus, ref}: {
   project: string;
   first: ProjectState;
   list: ListView;
-  explorer: ReactNode;
+  /** Whether it is in view. */
+  active: boolean;
   /** The title may be another one now. */
   onRenamed: () => void;
+  onStatus: (s: PaneStatus) => void;
   ref?: Ref<ProjectHandle>;
 }) {
   const [state, setState] = useState(first);
@@ -98,6 +95,7 @@ export function ProjectPane({project, first, list, explorer, onRenamed, ref}: {
   const writable = state.writable;
   const unsaved: Unsaved[] = partsDirty.map(p => ({kind: 'template', part: p, text: texts[p]}));
   if (draft && entryDirty) unsaved.push({kind: 'entry', draft});
+  useEffect(() => onStatus({dirty, busy: !!job}), [dirty, !job]);
   const keep = useKeep(project, writable ? unsaved : [], setProblem);
 
   // One change after the other, so that each starts from what the one before it left.
@@ -389,7 +387,7 @@ export function ProjectPane({project, first, list, explorer, onRenamed, ref}: {
 
   const keys = useRef<(e: KeyboardEvent) => void>(null!);
   keys.current = e => {
-    if (!e.ctrlKey || e.altKey || document.querySelector('dialog')) return;
+    if (!active || !e.ctrlKey || e.altKey || document.querySelector('dialog')) return;
     const does: Record<string, (() => void) | undefined> = {
       s: () => void save(),
       n: writable ? () => setAdding(true) : undefined,
@@ -459,7 +457,6 @@ export function ProjectPane({project, first, list, explorer, onRenamed, ref}: {
       {job && <JobBar job={job} />}
       <main>
         <aside>
-          {explorer}
           <div className="filter">
             <input ref={filterRef} type="search" value={query} onChange={e => filter(e.target.value, status)} placeholder="Filter headwords" aria-label="Filter headwords" title="Ctrl+P" spellCheck={false}
               onKeyDown={e => {

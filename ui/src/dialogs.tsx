@@ -1,5 +1,6 @@
 // Dialogs.
 import {open} from '@tauri-apps/plugin-dialog';
+import type {SolutionView} from './types';
 import {type FormEvent, type ReactNode, useEffect, useRef, useState} from 'react';
 
 export function Dialog({title, action, ready, onSubmit, onClose, children}: {
@@ -32,9 +33,9 @@ export function Dialog({title, action, ready, onSubmit, onClose, children}: {
 }
 
 const stem = (path: string) => path.replace(/^.*[\\/]/, '').replace(/\.[^.]*$/, '');
-const parent = (path: string) => path.replace(/[\\/][^\\/]*$/, '');
+export const parent = (path: string) => path.replace(/[\\/][^\\/]*$/, '');
 /** `name` as Windows can store it. */
-const fileName = (name: string) => name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').replace(/^ | ?[. ]*$/g, '');
+export const fileName = (name: string) => name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').replace(/^ | ?[. ]*$/g, '');
 
 function FolderField({value, name, onChange}: {value: string; name: string; onChange: (path: string) => void}) {
   const browse = async () => {
@@ -52,31 +53,81 @@ function FolderField({value, name, onChange}: {value: string; name: string; onCh
   );
 }
 
-export function NewProject({onCreate, onClose}: {onCreate: (folder: string, title: string) => void; onClose: () => void}) {
+/** The open Solution, which a new project can go into. */
+type Into = {name: string; folder: string} | null;
+const IntoField = ({into, add, onChange}: {into: Into; add: boolean; onChange: (add: boolean) => void}) =>
+  into && (
+    <label className="check">
+      <input type="checkbox" checked={add} onChange={e => onChange(e.target.checked)} />
+      Add it to the Solution “{into.name}”
+    </label>
+  );
+
+export function NewProject({into, onCreate, onClose}: {into: Into; onCreate: (folder: string, title: string, add: boolean) => void; onClose: () => void}) {
   const [title, setTitle] = useState('');
-  const [folder, setFolder] = useState('');
+  const [chosen, setFolder] = useState<string | null>(null);
+  const [add, setAdd] = useState(!!into);
+  // Beside the Solution, unless another folder is named.
+  const folder = chosen ?? (into && fileName(title) ? `${into.folder}\\${fileName(title)}` : '');
   return (
-    <Dialog title="New project" action="Create" ready={!!title.trim() && !!folder.trim()} onSubmit={() => onCreate(folder.trim(), title)} onClose={onClose}>
+    <Dialog title="New project" action="Create" ready={!!title.trim() && !!folder.trim()} onSubmit={() => onCreate(folder.trim(), title, add)} onClose={onClose}>
       <label>
         Dictionary title
         <input value={title} onChange={e => setTitle(e.target.value)} autoFocus />
       </label>
       <FolderField value={folder} name={fileName(title)} onChange={setFolder} />
+      <IntoField into={into} add={add} onChange={setAdd} />
     </Dialog>
   );
 }
 
-export function ImportProject({sources, onImport, onClose}: {sources: string[]; onImport: (folder: string, expandCompact: boolean) => void; onClose: () => void}) {
+export function ImportProject({sources, into, onImport, onClose}: {sources: string[]; into: Into; onImport: (folder: string, expandCompact: boolean, add: boolean) => void; onClose: () => void}) {
   const name = stem(sources[0]);
-  const [folder, setFolder] = useState(`${parent(sources[0])}\\${name} project`);
+  const [folder, setFolder] = useState(`${into?.folder ?? parent(sources[0])}\\${name} project`);
+  const [add, setAdd] = useState(!!into);
   const [expand, setExpand] = useState(false);
   return (
-    <Dialog title="Import into a new project" action="Import" ready={!!folder.trim()} onSubmit={() => onImport(folder.trim(), expand)} onClose={onClose}>
+    <Dialog title="Import into a new project" action="Import" ready={!!folder.trim()} onSubmit={() => onImport(folder.trim(), expand, add)} onClose={onClose}>
       <p className="files">{sources.map(s => <span key={s}>{s}</span>)}</p>
       <FolderField value={folder} name={name} onChange={setFolder} />
       <label className="check">
         <input type="checkbox" checked={expand} onChange={e => setExpand(e.target.checked)} />
         Write out MDict’s numbered styles in every entry
+      </label>
+      <IntoField into={into} add={add} onChange={setAdd} />
+    </Dialog>
+  );
+}
+
+export function NameDialog({title, hint, action, name, onName, onClose}: {title: string; hint?: string; action: string; name: string; onName: (name: string) => void; onClose: () => void}) {
+  const [value, setValue] = useState(name);
+  return (
+    <Dialog title={title} action={action} ready={!!value.trim() && value.trim() !== name} onSubmit={() => onName(value.trim())} onClose={onClose}>
+      <label>
+        Name
+        <input value={value} onChange={e => setValue(e.target.value)} onFocus={e => e.target.select()} autoFocus spellCheck={false} />
+      </label>
+      {hint && <p className="hint">{hint}</p>}
+    </Dialog>
+  );
+}
+
+export function ChooseGroup({solution, project, onChoose, onClose}: {solution: SolutionView; project: string; onChoose: (group: string | null) => void; onClose: () => void}) {
+  const p = solution.projects.find(x => x.id === project)!;
+  const [group, setGroup] = useState(p.group ?? '');
+  // Groups in groups, by their whole path.
+  const path = (id: string): string => {
+    const g = solution.groups.find(x => x.id === id)!;
+    return g.parent ? `${path(g.parent)} / ${g.name}` : g.name;
+  };
+  return (
+    <Dialog title={`Move “${p.title}”`} action="Move" ready={group !== (p.group ?? '')} onSubmit={() => onChoose(group || null)} onClose={onClose}>
+      <label>
+        Group
+        <select value={group} onChange={e => setGroup(e.target.value)} autoFocus>
+          <option value="">No group</option>
+          {solution.groups.map(g => <option key={g.id} value={g.id}>{path(g.id)}</option>)}
+        </select>
       </label>
     </Dialog>
   );

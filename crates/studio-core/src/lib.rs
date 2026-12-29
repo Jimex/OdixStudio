@@ -24,7 +24,7 @@ pub use preview::{Preview, PREVIEW_CSP};
 pub use project::{Changed, CheckResult, Draft, EntryDetail, Generation, OpenProject, MissingFile, ProjectState, SnapshotInfo, Status, TemplateText};
 pub use redirects::{RedirectRow, RedirectTarget, RedirectView};
 pub use settings::{BuildProfile, Settings};
-pub use studio::{ImportResult, ProjectItem, SolutionView, Studio};
+pub use studio::{GroupItem, ImportResult, NewProject, ProjectItem, SolutionView, Studio};
 
 pub use odix_project::{EntryStatus, Error, Uuid};
 
@@ -71,7 +71,9 @@ mod bindings {
         add(crate::MissingFile::decl());
         add(crate::CheckResult::decl());
         add(crate::ProjectItem::decl());
+        add(crate::GroupItem::decl());
         add(crate::SolutionView::decl());
+        add(crate::NewProject::decl());
         add(crate::ImportResult::decl());
         add(crate::JobProgress::decl());
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ui/src/types.ts");

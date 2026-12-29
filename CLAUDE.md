@@ -4,12 +4,20 @@ ODIX Studio is the desktop editor for dictionary projects. [README.md](README.md
 
 ## Rules
 
-- **Every command, event and cache is about a named project.** The backend has no current project, because a Solution will have several open.
+- **Every command, event and cache is about a named project.** The backend has no current project, because a Solution has several open.
 - **Logic goes into `studio-core`**, which must not depend on Tauri. A command in `src-tauri` is one call to it.
 - **Commands are `#[tauri::command(async)]`**: the others run on the thread that keeps the window alive. A new one also goes into `src-tauri/commands.txt` and `src-tauri/capabilities/main.json`; a test compares them. Without that list every page in the app could call every command.
 - **Types come from Rust.** `cargo test -p studio-core` writes `ui/src/types.ts`.
 - **Errors reach the interface as a code and a text.** Compare codes, never texts.
 - **An entry that was only looked at stays as it is, byte for byte.** Monaco changes line endings by itself; see `TextEditor.tsx`.
+
+## Solutions
+
+- **Opening a Solution reads only the manifests.** A project is opened when it is first chosen. Then its pane (`ProjectPane.tsx`) stays mounted while others are in view, with its unsaved texts; anything in a pane that listens to the window must look at `active`.
+- **Every change of a Solution is saved at once** (`change` in `studio.rs`). If another program changed the file, the change is made again on top of that one. So a change has to be one call to `odix-workspace` that can be repeated, never a whole list from the interface.
+- **A Solution without a file holds one project**, the one that was opened alone. What would need a list asks for a file first; there is never an unsaved Solution to lose.
+- **Removing a project closes it and leaves its files.**
+- **Dragging in the explorer uses pointer events.** The system's drag and drop would let the preview and other programs take part.
 
 ## Recovery
 
