@@ -88,10 +88,10 @@ fn every_change_keeps_the_list_right() {
     let r = p.save(&edited).unwrap();
     check(&r, &["ant", "bee", "cat", "zebu"], Some((a, Some(3))));
     assert_eq!((draft(&p, a), r.state.undo.as_deref()), (edited.clone(), Some("Edit \u{201c}zebu\u{201d}")));
-    let r = p.undo(&NoJob).unwrap();
+    let r = p.undo(false, &NoJob).unwrap();
     check(&r, &["ant", "bee", "Cat", "cat"], Some((a, Some(2))));
     assert_eq!((draft(&p, a).text.as_str(), r.state.redo.is_some()), ("1", true));
-    check(&p.redo(&NoJob).unwrap(), &["ant", "bee", "cat", "zebu"], Some((a, Some(3))));
+    check(&p.redo(false, &NoJob).unwrap(), &["ant", "bee", "cat", "zebu"], Some((a, Some(3))));
     assert_eq!(draft(&p, a), edited);
 
     // Saving what didn't change makes no step.
@@ -107,16 +107,16 @@ fn every_change_keeps_the_list_right() {
     // After a deletion the next entry is shown, after the last one the one before it.
     check(&p.delete(new.uid).unwrap(), &["ant", "bee", "cat", "zebu"], Some((c, Some(1))));
     check(&p.delete(a).unwrap(), &["ant", "bee", "cat"], Some((d, Some(2))));
-    check(&p.undo(&NoJob).unwrap(), &["ant", "bee", "cat", "zebu"], Some((a, Some(3))));
+    check(&p.undo(false, &NoJob).unwrap(), &["ant", "bee", "cat", "zebu"], Some((a, Some(3))));
     while p.state().unwrap().undo.is_some() {
-        p.undo(&NoJob).unwrap();
+        p.undo(false, &NoJob).unwrap();
         assert!(p.index_is_right());
     }
     assert_eq!(p.list().total, 0);
 
     // A refused change leaves everything as it was.
     while p.state().unwrap().redo.is_some() {
-        p.redo(&NoJob).unwrap();
+        p.redo(false, &NoJob).unwrap();
         assert!(p.index_is_right());
     }
     let before = (p.state().unwrap(), p.list());
@@ -606,12 +606,12 @@ fn redirects_are_listed_changed_and_undone() {
     assert_eq!(list("drone"), [row("drone", "wasp", true)]);
     p.delete(b).unwrap();
     assert_eq!(list("drone"), [row("drone", "", false)]);
-    p.undo(&NoJob).unwrap();
+    p.undo(false, &NoJob).unwrap();
 
     let r = p.set_redirect(one, "pismire2", to("wasp")).unwrap();
     assert_eq!((list("pismire2"), list("ant")), (vec![row("pismire2", "wasp", true)], vec![]));
     assert_eq!(p.set_redirect(one, "pismire2", to("wasp")).unwrap().state, r.state);
-    let r = p.undo(&NoJob).unwrap();
+    let r = p.undo(false, &NoJob).unwrap();
     assert!(!r.entries_changed && r.entry.is_none() && list("ant") == [row("emmet", "ANT", true)]);
     p.delete_redirect(two).unwrap();
     assert_eq!((list("drone"), p.state().unwrap().redirects), (vec![], 4));
@@ -999,11 +999,11 @@ fn a_newer_version_is_compared_chosen_and_imported() {
     assert_eq!(packages(), ["resources", "packages/v1.zip", "packages/v1.res.zip"]);
 
     // Undoing says that the media stay.
-    let u = p.undo(&NoJob).unwrap();
+    let u = p.undo(false, &NoJob).unwrap();
     assert_eq!((u.media_left.as_deref(), heads(&u.list.first)), (Some("packages/v1.zip"), vec!["ant", "bee", "cat", "dog"]));
-    assert_eq!(p.redo(&NoJob).unwrap().media_left, None);
+    assert_eq!(p.redo(false, &NoJob).unwrap().media_left, None);
     p.set_media(&["resources".into(), "packages/v1.res.zip".into()]).unwrap();
-    assert_eq!(p.undo(&NoJob).unwrap().media_left, None);
+    assert_eq!(p.undo(false, &NoJob).unwrap().media_left, None);
     assert!(p.index_is_right());
 }
 
@@ -1032,12 +1032,12 @@ fn a_part_of_another_dictionary_and_large_steps() {
     assert_eq!(p.import_compared(true, false, &NoJob).unwrap().done.unwrap().added, 1500);
     let cancel = Cancel::default();
     cancel.cancel();
-    assert_eq!(p.undo(&Reporter::new(cancel, |_| {})).unwrap_err().code(), "cancelled");
+    assert_eq!(p.undo(false, &Reporter::new(cancel, |_| {})).unwrap_err().code(), "cancelled");
     assert_eq!(p.list().total, 1742);
     p.filter("w00", Match::Starts, None).unwrap();
-    let u = p.undo(&NoJob).unwrap();
+    let u = p.undo(false, &NoJob).unwrap();
     assert!(u.entries_changed && u.entry.is_none() && u.list.total == 100 && u.state.entries == 242 && p.index_is_right());
-    let r = p.redo(&NoJob).unwrap();
+    let r = p.redo(false, &NoJob).unwrap();
     assert!(r.entry.is_some() && r.list.total == 200 && r.state.entries == 1742 && p.index_is_right());
 }
 
@@ -1099,9 +1099,9 @@ fn several_rows_get_a_status_or_are_deleted() {
     assert_eq!(c.entry.unwrap().headword, "cat");
     let c = p.delete_of(&rows(c.list.gen, &[(0, 0)]), Some(emu), &NoJob).unwrap().unwrap();
     assert_eq!(c.entry.unwrap().uid, emu);
-    p.undo(&NoJob).unwrap();
-    assert_eq!(p.undo(&NoJob).unwrap().state.entries, 3);
-    assert_eq!(p.undo(&NoJob).unwrap().state.entries, 5);
+    p.undo(false, &NoJob).unwrap();
+    assert_eq!(p.undo(false, &NoJob).unwrap().state.entries, 3);
+    assert_eq!(p.undo(false, &NoJob).unwrap().state.entries, 5);
     assert!(p.index_is_right());
 }
 
@@ -1132,7 +1132,7 @@ fn what_is_found_is_chosen_from_and_replaced() {
     let done = p.replace_found(false, Some(dog), &NoJob).unwrap().done.unwrap();
     assert_eq!((done.entries, done.times, done.changed.entry.unwrap().text.as_str(), done.changed.state.undo.as_deref()), (3, 6, "green green green", Some("Replace in 3 entries")));
     assert_eq!((draft(&p, bee).text.as_str(), p.replace_found(false, None, &NoJob).unwrap_err().code()), ("Red", "invalid"), "it is over");
-    p.undo(&NoJob).unwrap();
+    p.undo(false, &NoJob).unwrap();
     assert_eq!(draft(&p, ant).text, "red red");
 
     // Only what the list shows, or what is selected in it.
@@ -1173,7 +1173,7 @@ fn headwords_are_renamed_with_their_links() {
     assert_eq!((done.entries, done.links, done.changed.state.undo.as_deref()), (2, 1, Some("Rename \u{201c}wasp\u{201d}")));
     assert_eq!((heads(&p.list().first), draft(&p, ant).text.as_str(), p.index_is_right()), (vec!["(x)", "bee", "fly", "fly"], "<a href=\"entry://fly\">b</a>", true));
     for _ in 0..5 {
-        p.undo(&NoJob).unwrap();
+        p.undo(false, &NoJob).unwrap();
     }
     assert_eq!((heads(&p.list().first), p.index_is_right()), (vec!["(x)", "ant (x)", "bee", "bee (x)"], true));
 }
@@ -1192,9 +1192,93 @@ fn large_changes_read_the_list_again() {
     let l = p.list();
     let c = p.set_status_of(&rows(l.gen, &[(0, l.total - 1)]), Status::Draft, None, &NoJob).unwrap().unwrap();
     assert!(c.list.first.iter().all(|r| r.2 == Status::Draft) && p.index_is_right());
-    p.undo(&NoJob).unwrap();
-    p.undo(&NoJob).unwrap();
+    p.undo(false, &NoJob).unwrap();
+    p.undo(false, &NoJob).unwrap();
     assert!(p.list().first[0].1 == "w0000" && p.index_is_right());
+}
+
+#[test]
+fn shared_markup_is_chosen_from_moved_and_brought_back() {
+    use crate::Place::{BodyFooter, Entry, PageHead};
+    let dir = Dir::new();
+    let text = |w: &str| format!("<link rel=\"stylesheet\" href=\"a.css\"><div class=\"e\"><p class=\"d\">{w}</p></div><script src=\"b.js\"></script>");
+    let odd = "<link rel=\"stylesheet\" href=\"a.css\"><p class=\"d\">cat</p><script src=\"b.js\"></script>";
+    let (p, [ant, bee, cat, dog]) = project(&dir, [("ant", &text("ant")), ("bee", &text("bee")), ("cat", odd), ("dog", &text("dog"))]);
+    let states = |v: &crate::SharedView| v.parts.iter().map(|p| (p.start.clone() + &p.end, p.lacking, p.place, p.on, p.free)).collect::<Vec<_>>();
+    let at = |v: &crate::SharedView, what: &str| v.parts.iter().position(|p| (p.start.clone() + &p.end).contains(what)).unwrap();
+    let served = |path: String| String::from_utf8(p.serve(path.strip_prefix(&format!("/{}/", p.id())).unwrap()).body).unwrap();
+
+    // What all have is chosen. The wrapper isn't, and so nothing inside of it is.
+    let v = p.find_shared(&NoJob).unwrap();
+    let (css, div, inner, js) = (at(&v, "a.css"), at(&v, "\"e\""), at(&v, "\"d\""), at(&v, "b.js"));
+    assert_eq!((v.total, v.more, v.parts.len()), (4, 0, 4), "{:?}", v.parts);
+    let s = states(&v);
+    assert_eq!((&s[css], &s[js]), (&(v.parts[css].start.clone(), 0, PageHead, true, true), &(v.parts[js].end.clone(), 0, Entry, true, true)));
+    assert_eq!([div, inner].map(|i| (s[i].1, s[i].3, s[i].4)), [(1, false, false), (0, false, false)]);
+    assert_eq!(v.templates.iter().map(|t| (t.part.as_str(), t.before.as_str(), t.after.as_str())).collect::<Vec<_>>(), [("page_head", "", "<link rel=\"stylesheet\" href=\"a.css\">"), ("entry_footer", "", "<script src=\"b.js\"></script>")]);
+    let t = p.shared_texts(ant).unwrap().unwrap();
+    assert_eq!((t.before, t.after), (text("ant"), "<div class=\"e\"><p class=\"d\">ant</p></div>".into()));
+    let l = p.lacking_shared(v.search, div, &NoJob).unwrap().unwrap();
+    assert_eq!((l.total, l.first), (1, vec![(cat, "cat".to_owned())]));
+
+    // Choosing what is inside takes what is around it along, once every entry gets both.
+    let choose = |i: usize, on, place, to_all| p.choose_shared(v.search, i, on, place, to_all).unwrap().unwrap();
+    assert!(!choose(div, true, Entry, false).parts[div].on, "an entry lacks it");
+    assert!(choose(div, false, Entry, true).parts[div].free);
+    let c = choose(inner, true, Entry, true);
+    assert!(c.parts[inner].on && c.parts[div].on && c.gen > v.gen);
+    let c = choose(div, false, Entry, true);
+    assert!(!c.parts[inner].on && !c.parts[div].on);
+    choose(div, true, Entry, true);
+    let c = choose(js, true, BodyFooter, false);
+    assert_eq!(c.templates.iter().map(|t| t.part.as_str()).collect::<Vec<_>>(), ["page_head", "body_footer", "entry_header", "entry_footer"]);
+    assert_eq!(p.choose_shared(v.search, css, true, Entry, false).unwrap_err().code(), "invalid");
+    assert_eq!((p.choose_shared(v.search - 1, css, true, PageHead, false).unwrap(), p.lacking_shared(v.search - 1, div, &NoJob).unwrap()), (None, None), "an older search");
+    let before = page(&p, &draft(&p, ant));
+    let then = served(p.shared_preview(ant).unwrap().unwrap());
+    assert!(then.contains("<div class=\"e\"><p class=\"d\">ant</p></div>") && then != before && page(&p, &draft(&p, ant)) == before);
+
+    // An entry was edited meanwhile: nothing is moved, and what is chosen stays.
+    let revision = p.save(&Draft { text: text("bees"), ..draft(&p, bee) }).unwrap().state.revision;
+    let r = p.move_shared(None, &NoJob).unwrap();
+    let again = r.again.unwrap();
+    assert!(r.done.is_none() && p.state().unwrap().revision == revision && again.revision == revision && again.search != v.search);
+    assert_eq!(states(&again), states(&c));
+    // Searching again keeps them too.
+    assert_eq!(states(&p.find_shared(&NoJob).unwrap()), states(&c));
+    let done = p.move_shared(Some(dog), &NoJob).unwrap().done.unwrap();
+    assert_eq!((done.entries, done.templates.len(), done.changed.entry.unwrap().text.as_str()), (4, 4, "<p class=\"d\">dog</p>"));
+    assert!(done.changed.templates_changed && page(&p, &draft(&p, ant)) == then);
+    assert_eq!(p.move_shared(None, &NoJob).unwrap_err().code(), "invalid", "it is over");
+
+    // Undo brings the templates back, but not over a change of the author's without asking.
+    let u = p.undo(false, &NoJob).unwrap();
+    assert!(u.templates_changed && p.templates().unwrap().iter().all(|t| t.text.is_empty()) && page(&p, &draft(&p, ant)) == before);
+    assert!(p.redo(false, &NoJob).unwrap().templates_changed && page(&p, &draft(&p, ant)) == then);
+    p.save_template(&crate::TemplateText { part: "entry_header".into(), text: "<hr>".into() }, "<div class=\"e\">").unwrap();
+    assert_eq!(p.undo(false, &NoJob).unwrap_err().code(), "changed-on-disk");
+    assert_eq!((p.templates().unwrap()[3].text.as_str(), draft(&p, cat).text.as_str()), ("<hr>", "<p class=\"d\">cat</p>"));
+    let snapshots = p.snapshots().unwrap().len();
+    assert!(p.undo(true, &NoJob).unwrap().templates_changed && draft(&p, cat).text == odd && p.snapshots().unwrap().len() == snapshots + 1);
+    assert!(!p.undo(false, &NoJob).unwrap().templates_changed);
+
+    // With nothing chosen, all is as it is.
+    let v = p.find_shared(&NoJob).unwrap();
+    for i in 0..v.parts.len() {
+        p.choose_shared(v.search, i, false, v.parts[i].place, false).unwrap().unwrap();
+    }
+    let t = p.shared_texts(ant).unwrap().unwrap();
+    assert!(t.before == t.after && served(p.shared_preview(ant).unwrap().unwrap()) == page(&p, &draft(&p, ant)));
+    p.end_shared();
+    // What couldn't be moved is chosen once it can be; what was left out stays out.
+    p.find_shared(&NoJob).unwrap();
+    p.save(&Draft { text: text("cat"), ..draft(&p, cat) }).unwrap();
+    let v = p.find_shared(&NoJob).unwrap();
+    assert!(v.parts.iter().all(|x| x.on && x.free));
+    p.choose_shared(v.search, inner, false, Entry, false).unwrap().unwrap();
+    assert_eq!(p.find_shared(&NoJob).unwrap().parts.iter().map(|x| x.on).collect::<Vec<_>>(), (0..4).map(|i| i != inner).collect::<Vec<_>>());
+    p.end_shared();
+    assert_eq!(p.shared_texts(ant).unwrap_err().code(), "invalid");
 }
 
 /// What the phone preview's server answers to a request sent just as it is: the head and the body.

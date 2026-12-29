@@ -203,6 +203,18 @@ button[aria-pressed='true'] { background: var(--picked); border-color: var(--acc
 .found .side { grid-column: auto; padding: 0; border: 0; border-right: 1px solid var(--line); border-radius: 0; background: none; }
 .found footer, .marked { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .found footer span, .marked span { flex: 1 0 auto; }
+.found.shared { grid-template-columns: minmax(300px, 0.8fr) minmax(0, 1fr); }
+.found .parts { margin: 0; padding: 6px; overflow: auto; list-style: none; }
+.parts li { display: flex; flex-direction: column; gap: 6px; padding: 9px 10px; border-radius: 6px; }
+.parts li + li { margin-top: 2px; }
+.parts li.on { background: var(--picked); }
+.parts label.check { margin: 0; align-items: flex-start; }
+.parts code { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow-wrap: anywhere; user-select: text; }
+.parts .where { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding-left: 25px; }
+.parts .where button, .parts .where select { min-height: 26px; }
+.parts small { padding-left: 25px; font-size: 12px; color: var(--quiet); text-wrap: pretty; }
+.panel > .empty { max-width: 460px; text-align: center; }
+.sides select { margin-left: 8px; min-height: 26px; }
 .bar .options { flex-basis: 100%; gap: 6px 16px; }
 .bar .options label:not(.check) { flex: none; min-width: 0; margin: 0; }
 .panel .found .row .head:first-child { flex: 1; }

@@ -11,9 +11,10 @@ What works so far:
 - browse and filter the entries; edit headword, text, status and order with a live preview, which also plays Speex sounds
 - import into a project: a newer version of its source, all or a part of another dictionary, or edits exported by DictTango. The differences are shown side by side, and you choose what is taken
 - change many entries at once: find and replace in texts or headwords, set the status or delete; what would change is listed first
+- find styles, scripts and tags that entries share at their start and end, and move them into the templates
 - rename a headword together with the links and redirects that lead to it
 - redirects, the shared templates, media sources and the dictionary's settings
-- undo and redo of entries and redirects, also after a restart
+- undo and redo of entries, redirects and moved markup, also after a restart
 - snapshots to go back to, and unsaved texts brought back after a crash
 - the project check, and builds with progress and cancelling
 - the preview on a phone: in its browser, over Wi-Fi or a USB cable, while you edit
@@ -57,4 +58,4 @@ cargo test -p odix-studio
 node tests/window/run.mjs target/release/odix-studio.exe
 ```
 
-`tests/window/run.mjs` opens ten windows, and Edge in the background, for about 30 seconds; `PART=words`, `recovery`, `tabs`, `large`, `solution`, `library`, `compare`, `bulk`, `publish` or `phone` runs one part. It uses temporary folders and browser profiles of its own.
+`tests/window/run.mjs` opens eleven windows, and Edge in the background, for about 45 seconds; `PART=words`, `recovery`, `tabs`, `large`, `solution`, `library`, `compare`, `bulk`, `shared`, `publish` or `phone` runs one part. It uses temporary folders and browser profiles of its own.

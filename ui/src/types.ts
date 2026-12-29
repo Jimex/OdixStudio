@@ -84,6 +84,10 @@ entry: EntryDetail | null,
  */
 position: number | null, 
 /**
+ * Templates were changed with the entries, by moving markup or undoing that.
+ */
+templates_changed: boolean, 
+/**
  * An import was undone, but the package with its media stays in the project: its path.
  */
 media_left: string | null, };
@@ -577,4 +581,69 @@ entries: number,
  * Whether it is the key of a redirect too.
  */
 is_redirect: boolean, };
+
+export type SharedKind = "css" | "script" | "inline-script" | "comment" | "element" | "wrapper";
+
+export type SharedPlace = "page_head" | "body_footer" | "entry";
+
+export type SharedPart = { kind: SharedKind, 
+/**
+ * What is at the start of entries and what at their end. One may be empty.
+ */
+start: string, end: string, 
+/**
+ * How many entries have it, and how many don't.
+ */
+entries: number, lacking: number, places: SharedPlace[], 
+/**
+ * A page part has it already, so it is only taken out of the entries.
+ */
+known: boolean, place: SharedPlace, 
+/**
+ * Entries that lack it get it too.
+ */
+to_all: boolean, 
+/**
+ * Whether it can be moved: every entry has it or gets it, and what is around it can be moved.
+ */
+free: boolean, 
+/**
+ * Whether it is to be moved.
+ */
+on: boolean, };
+
+export type SharedTemplate = { part: string, before: string, after: string, };
+
+export type SharedView = { 
+/**
+ * The parts keep their numbers as long as this is the same.
+ */
+search: number, 
+/**
+ * Goes up with every choice too.
+ */
+gen: number, 
+/**
+ * The project's revision that was searched.
+ */
+revision: number, 
+/**
+ * How many entries there are.
+ */
+total: number, 
+/**
+ * How many more styles and scripts there are than are listed.
+ */
+more: number, parts: Array<SharedPart>, templates: Array<SharedTemplate>, };
+
+export type SharedLacking = { total: number, first: [string, string][], };
+
+export type SharedDone = { changed: Changed, entries: number, templates: Array<string>, };
+
+export type SharedMoved = { done: SharedDone | null, 
+/**
+ * Entries or templates were changed since the search, so nothing was moved. This is what is
+ * found now; the choices are kept where they still fit.
+ */
+again: SharedView | null, };
 

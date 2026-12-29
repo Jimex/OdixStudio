@@ -14,6 +14,7 @@ mod project;
 mod redirects;
 mod replace;
 mod settings;
+mod shared;
 mod speex;
 mod studio;
 #[cfg(test)]
@@ -30,8 +31,10 @@ pub use project::{Changed, CheckResult, DeadLink, Draft, EntryDetail, Generation
 pub use redirects::{RedirectRow, RedirectTarget, RedirectView};
 pub use replace::{BulkDone, FoundRow, FoundTexts, FoundView, LinksView, Replaced, Rows, Search};
 pub use settings::{BuildProfile, Settings};
+pub use shared::{SharedDone, SharedLacking, SharedMoved, SharedPart, SharedTemplate, SharedView};
 pub use studio::{BuildAllSettings, BuildStep, GroupItem, ImportResult, LibraryView, NewProject, ProjectItem, SolutionView, StepState, Studio};
 
+pub use odix_project::shared::Place;
 pub use odix_project::update::{Choice, Group};
 pub use odix_project::{EntryStatus, Error, Uuid};
 
@@ -123,6 +126,16 @@ mod bindings {
         add(crate::BulkDone::decl());
         add(crate::Replaced::decl());
         add(crate::LinksView::decl());
+        use odix_project::shared::Kind::{Comment, Css, Element, InlineScript, Script, Wrapper};
+        add(format!("type SharedKind = {};", names([Css, Script, InlineScript, Comment, Element, Wrapper].map(|k| serde_json::to_value(k).unwrap()).to_vec())));
+        use crate::Place::{BodyFooter, Entry, PageHead};
+        add(format!("type SharedPlace = {};", names([PageHead, BodyFooter, Entry].map(|p| serde_json::to_value(p).unwrap()).to_vec())));
+        add(crate::SharedPart::decl());
+        add(crate::SharedTemplate::decl());
+        add(crate::SharedView::decl());
+        add(crate::SharedLacking::decl());
+        add(crate::SharedDone::decl());
+        add(crate::SharedMoved::decl());
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ui/src/types.ts");
         if std::fs::read_to_string(path).ok().as_deref() != Some(&out) {
             std::fs::write(path, out).unwrap();

@@ -1,7 +1,7 @@
 // The backend's commands. Every one about a project names it: the backend has no current project.
 import {Channel, invoke} from '@tauri-apps/api/core';
 import type {
-  BuildStep, BulkDone, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, FoundRow, FoundTexts, FoundView, Generation, Group, Imported, ImportResult, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, PhoneAddress, PhoneView, ProjectState, PublishCheck, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Row, Rows, Search, Settings, SnapshotInfo,
+  BuildStep, BulkDone, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, FoundRow, FoundTexts, FoundView, Generation, Group, Imported, ImportResult, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, PhoneAddress, PhoneView, ProjectState, PublishCheck, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Row, Rows, Search, Settings, SharedLacking, SharedMoved, SharedPlace, SharedView, SnapshotInfo,
   SolutionView, SourceLook, SourceRelation, Status, TemplateText, Unsaved,
 } from './types';
 
@@ -75,8 +75,9 @@ export const api = {
   add: (project: string, headword: string) => invoke<Changed>('add_entry', {project, headword}),
   remove: (project: string, uid: string) => invoke<Changed>('delete_entry', {project, uid}),
   reorder: (project: string, headword: string, order: string[], show: string) => invoke<Changed>('reorder', {project, headword, order, show}),
-  undo: (project: string, progress: (p: JobProgress) => void) => start<Changed>('undo', {project}, progress),
-  redo: (project: string, progress: (p: JobProgress) => void) => start<Changed>('redo', {project}, progress),
+  /** `overwrite`: also when that brings back a template which was changed since. Otherwise it is refused. */
+  undo: (project: string, overwrite: boolean, progress: (p: JobProgress) => void) => start<Changed>('undo', {project, overwrite}, progress),
+  redo: (project: string, overwrite: boolean, progress: (p: JobProgress) => void) => start<Changed>('redo', {project, overwrite}, progress),
   preview: (project: string, draft: Draft, template: TemplateText | null) => invoke<string>('preview', {project, draft, template}),
 
   redirects: (project: string, query: string, show: string | null) => invoke<RedirectView>('redirects', {project, query, show}),
@@ -136,6 +137,16 @@ export const api = {
   chooseFound: (project: string, gen: number, ranges: [number, number][], on: boolean) => invoke<FoundView | null>('choose_found', {project, gen, ranges, on}),
   foundTexts: (project: string, gen: number, row: number) => invoke<FoundTexts | null>('found_texts', {project, gen, row}),
   replaceFound: (project: string, follow: boolean, show: string | null, progress: (p: JobProgress) => void) => start<Replaced>('replace_found', {project, follow, show}, progress),
+
+  // Moving markup that entries share into the templates. A project holds what one search found, and the choices.
+  findShared: (project: string, progress: (p: JobProgress) => void) => start<SharedView>('find_shared', {project}, progress),
+  /** Null when the part is of an older search. This goes for `lackingShared` too. */
+  chooseShared: (project: string, search: number, part: number, on: boolean, place: SharedPlace, toAll: boolean) => invoke<SharedView | null>('choose_shared', {project, search, part, on, place, toAll}),
+  sharedTexts: (project: string, uid: string) => invoke<FoundTexts | null>('shared_texts', {project, uid}),
+  sharedPreview: (project: string, uid: string) => invoke<string | null>('shared_preview', {project, uid}),
+  lackingShared: (project: string, search: number, part: number, progress: (p: JobProgress) => void) => start<SharedLacking | null>('lacking_shared', {project, search, part}, progress),
+  moveShared: (project: string, show: string | null, progress: (p: JobProgress) => void) => start<SharedMoved>('move_shared', {project, show}, progress),
+  endShared: (project: string) => invoke<void>('end_shared', {project}),
 
   // Importing into a project. It holds one comparison at a time.
   lookAtSource: (project: string, files: string[]) => invoke<SourceLook>('look_at_source', {project, files}),

@@ -44,11 +44,22 @@ Replacing and renaming with links are `odix-project`'s (`bulk.rs` there). `repla
 - **A search's result is held in the backend,** like a comparison: lock `finding` before `project`. If entries were edited since, replacing writes nothing and searches again, with what was left out still left out.
 - **Renaming by typing changes no links.** Afterwards Studio looks for links that lead to nothing now, and offers to change them. Failing to look isn't shown, as nobody asked for it.
 
+## Moving shared markup into the templates
+
+What counts as shared, what may go where and the moving are `odix-project`'s (`shared.rs` there). `shared.rs` here holds what a search found with the choices, and `Shared.tsx` is its tab, which is there from the first search until it is closed.
+
+- **It is like a search's result:** lock `sharing` before `project`; if entries or templates were changed since, moving writes nothing and searches again. Choices are kept where they still fit. What couldn't be chosen before is chosen as in a first search, because the author never left it out.
+- **What a choice drags along is decided in the backend** (`choose`): a part takes those around it with it, and leaves with them.
+- **It is shown with the entry chosen in the list,** like the templates.
+- **A project's templates are read with `Project::templates`,** never from the folder: between the two halves of a move the database holds the new ones.
+- **Undoing a move brings the templates back** (`templates_changed`, after which the interface reads them again). If one of them was changed since, the crate refuses and the interface asks whether to go on. This is the only question before undoing.
+- **After an error, all is read again** (`afterFailure`): the entries may have been written although a template's file couldn't be.
+
 ## Recovery
 
 - **Unsaved texts** go to `.work/session-<uuid>/` about a second after they change (`keep.ts`, `drafts.rs`) and are removed when they are saved. A folder of an earlier session that still exists means a crash. Anything new that can be typed and lost for longer than a moment needs a kind of `Unsaved`.
 - **Snapshots** are made and restored by `odix-project` (`snapshot.rs` there); Studio decides when. After a restore everything read from the project is read again (`reload` in `project.rs`, `refresh` in `ProjectPane.tsx`).
-- **Undo covers entries and redirects only.** Templates, media and settings are files.
+- **Undo covers entries, redirects and what moving shared markup did to the templates.** Other changes to templates, and media and settings, are files.
 
 ## The preview
 

@@ -1,7 +1,7 @@
 // Drives the real window with real mouse and keyboard input, through WebView2's debugging port.
 //   node tests/window/run.mjs [path of the program] [folder for pictures]
 // SCHEME=dark or light shows it so, whatever the system does.
-// PART=words, recovery, tabs, large, solution, library, compare, bulk, publish or phone runs one part.
+// PART=words, recovery, tabs, large, solution, library, compare, bulk, shared, publish or phone runs one part.
 // Everything is made in a temporary folder with a browser profile of its own.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -202,7 +202,8 @@ class App {
     return s && this.js('document.body?.innerText', s).catch(() => undefined);
   }
   async previewSays(part) {
-    return this.until(async () => (await this.preview())?.includes(part), `${part} in the preview`);
+    // With all windows open at once, a frame may take many seconds to load.
+    return this.until(async () => (await this.preview())?.includes(part), `${part} in the preview`, 25000);
   }
   async picture(name) {
     if (!pictures) return;
@@ -692,8 +693,8 @@ async function large(dir) {
   await app.picture('building');
   await app.button('Cancel');
   await app.until(() => app.js(`!document.querySelector('.job')`), 'the cancelled build', 20000);
-  assert(!(await app.js(`!!document.querySelector('.notice.error,.notice.good')`)));
-  assert(!fs.existsSync(inDir('many project', 'build', 'draft', '1')));
+  assert(!(await app.js(`!!document.querySelector('.notice.error,.notice.good')`)), 'cancelling is not worth a notice');
+  assert(!fs.existsSync(inDir('many project', 'build', 'draft', '1')), 'the cancelled build left files, or was over before it was cancelled');
   ok('editing during a build, and cancelling it');
 
   // The same with Build All, which also keeps the Solution open.
@@ -707,7 +708,7 @@ async function large(dir) {
   await app.until(async () => (await app.notice()).includes('Build All is still running'), 'the refusal');
   await app.button('Cancel');
   await app.until(() => app.js(`[...document.querySelectorAll('.build-all .state')].map(s=>s.textContent).join()==='Not built,Not built'`), 'the cancelled Build All', 20000);
-  assert(!fs.existsSync(inDir('many project', 'build', 'release', '1')));
+  assert(!fs.existsSync(inDir('many project', 'build', 'release', '1')), 'the cancelled Build All left files, or was over before it was cancelled');
   ok('editing during Build All, and cancelling it');
   assert.deepEqual(app.errors, []);
   await app.close();
@@ -1135,6 +1136,7 @@ async function library(dir) {
 
 /** Imports a newer version, a part of another dictionary and a patch into a project. */
 async function compare(dir) {
+  const same = (list, want) => app.until(async () => JSON.stringify(await list()) === JSON.stringify(want), want.join());
   const inDir = (...p) => path.join(dir, ...p);
   const css = '<link rel="stylesheet" href="s.css">';
   const source = (file, entries) => {
@@ -1177,7 +1179,7 @@ async function compare(dir) {
   await app.picture('source');
   await app.button('Compare');
   await has('Compared as a newer version of animals.txt');
-  assert.deepEqual(await groups(), ['Overview', 'Conflicts 2', 'Changed in the source 1', 'New 2', 'Gone from the source 1', 'The same 1', 'Conflicts 1']);
+  await same(groups, ['Overview', 'Conflicts 2', 'Changed in the source 1', 'New 2', 'Gone from the source 1', 'The same 1', 'Conflicts 1']);
   assert.equal(await main(), 'Import: 1 changed, 2 new, 0 deleted, 1 media file');
   assert.match(await app.panel(), /Take the place of the project’s: 1/);
   assert.doesNotMatch(await app.panel(), /Only in this project/);
@@ -1192,7 +1194,7 @@ async function compare(dir) {
   await app.picture('compare');
   await app.button('Keep both');
   await says('Import: 1 changed, 3 new, 0 deleted, 1 media file');
-  assert.deepEqual(await marks(), ['Both', '']);
+  await same(marks, ['Both', '']);
   await app.key('ArrowDown', 40);
   await app.click(app.row('dog'));
   await app.until(async () => (await sides()).join('|') === 'one dog (mine)|two dog', 'the texts of the next one');
@@ -1200,6 +1202,7 @@ async function compare(dir) {
   await says('Import: 2 changed, 3 new, 0 deleted, 1 media file');
   await group('New');
   await listed('fox,gnu', 'the new ones');
+  await app.until(() => app.js(`${seen('button')}.some(b=>b.textContent==='Preview the source’s')`), 'the button');
   await app.button('Preview the source’s');
   await app.previewSays('a red fox');
   assert.equal(await app.js(`getComputedStyle(document.body).color`, await app.previewSession()), 'rgb(0, 0, 128)', 'with the project’s styles');
@@ -1232,14 +1235,14 @@ async function compare(dir) {
   await app.tab('Comparison');
   await app.click(`${seen('.bar.top .primary')}[0]`);
   await app.until(async () => (await app.notice()).includes('Nothing was imported yet'), 'the comparison made again');
-  assert.deepEqual(await groups(), ['Overview', 'Conflicts 1 of 3', 'New 1 of 2', 'Gone from the source 1', 'The same 1', 'Conflicts 1'].map(g => g.replace('1 of 3', '2 of 3')));
+  await same(groups, ['Overview', 'Conflicts 1 of 3', 'New 1 of 2', 'Gone from the source 1', 'The same 1', 'Conflicts 1'].map(g => g.replace('1 of 3', '2 of 3')));
   await says('Import: 1 changed, 2 new, 1 deleted, 1 redirect, 1 media file');
   await app.click(`${seen('.bar.top .primary')}[0]`);
   await app.until(async () => (await app.notice()).includes('Imported: 1 changed, 2 new, 1 deleted, 1 redirect, 1 media file.'), 'the import');
   await listed('ant,bee,bee,dog,emu,fox', 'the new list');
   assert.equal(await app.js(`${seen('[role=tab]')}.some(t=>t.textContent==='Comparison')`), false);
   await app.open('dog');
-  assert.equal(await app.text(), 'two dog');
+  await app.until(async () => (await app.text()) === 'two dog', 'the text from the source');
   await app.previewSays('two dog');
   assert.equal(await app.js(`getComputedStyle(document.body).color`, await app.previewSession()), 'rgb(255, 0, 0)', 'the new styles');
   await app.picture('imported');
@@ -1257,7 +1260,7 @@ async function compare(dir) {
   await app.click(`document.querySelectorAll('dialog [type=radio]')[1]`);
   await app.button('Compare');
   await has('Compared as another dictionary.');
-  assert.deepEqual(await groups(), ['Overview', 'New 300', 'New, headword exists 1']);
+  await same(groups, ['Overview', 'New 300', 'New, headword exists 1']);
   await group('New');
   await app.until(async () => (await app.rows())[0] === 'plant 000', 'the plants');
   await app.click(`${seen('.compared .list')}[0]`);
@@ -1291,7 +1294,7 @@ async function compare(dir) {
   fs.writeFileSync(inDir('edits.jsonl'), '{"op":"add","headword":"hen","html":"a hen"}\n');
   await start(['edits.jsonl']);
   await has('Changes to this dictionary itself.');
-  assert.deepEqual(await groups(), ['Overview', 'New 1']);
+  await same(groups, ['Overview', 'New 1']);
   await app.button('Give up');
   await app.until(() => app.js(`!${seen('[role=tab]')}.some(t=>t.textContent==='Comparison')`), 'no comparison');
   const project = await app.js(`document.querySelector('.recent')?.textContent`);
@@ -1444,6 +1447,126 @@ async function bulk(dir) {
   assert.deepEqual(app.errors, []);
   await app.close();
   ok('renaming many');
+}
+
+/** Markup that entries share is moved into the templates, and brought back. */
+async function shared(dir) {
+  const file = path.join(dir, 'words.txt');
+  const text = (word, more = '') => `<div class="card"><p class="def">${word}</p></div>${more}`;
+  const script = '<script>document.title="x"</script>';
+  fs.writeFileSync(file, [['ant', text('ant', script)], ['bee', text('bee', script)], ['cat', `<p class="def">cat</p>${script}`], ['dog', text('dog', script)], ['emu', text('emu')]].map(([k, t]) => `${k}\n${t}\n</>\n`).join(''));
+  const app = await App.start(dir);
+  await importTexts(app, file, 5);
+  const says = text => app.until(async () => (await app.notice()).includes(text), text);
+  /** The rows: what was found, whether it is chosen and can be, and what else it says. */
+  const parts = () => app.js(`${seen('.parts li')}.map(l=>({code:l.querySelector('code').textContent,on:l.querySelector('input').checked,free:!l.querySelector('input').disabled,says:l.innerText.replace(/\\s+/g,' ')}))`);
+  const part = (code, inside) => `${seen('.parts li')}.find(l=>l.querySelector('code').textContent.includes(${JSON.stringify(code)}))?.querySelector(${JSON.stringify(inside)})`;
+  const isOn = code => app.js(`${part(code, 'input')}.checked`);
+  const sides = () => app.js(`[...document.querySelectorAll('.monaco-diff-editor .view-lines')].filter(e=>e.offsetParent).map(e=>e.innerText.replaceAll('\\u00a0',' ').replaceAll('\\n','').trim()).join('|')`);
+  const boxed = async () => {
+    const s = await app.previewSession();
+    return s && app.js(`document.querySelectorAll('.card > .def').length`, s).catch(() => undefined);
+  };
+  const template = async name => {
+    await app.tab('Templates');
+    await app.until(() => app.js(`!!${app.field('Template')}`), 'the templates');
+    await app.choose(app.field('Template'), name);
+  };
+
+  /** Undoing or redoing is over when the other one can be done. */
+  const can = name => app.until(() => app.js(`${seen('.commands button')}.some(b=>b.getAttribute('aria-label')===${JSON.stringify(name)}&&!b.disabled)`), `${name} to be possible`);
+
+  await template('page_head');
+  await app.button('Find shared parts…');
+  await app.until(async () => (await parts()).length === 3, 'what the entries share');
+  let p = await parts();
+  assert.deepEqual(p.map(x => [x.code, x.on, x.free]), [[script, false, false], ['<div class="card"> … </div>', false, false], ['<p class="def"> … </p>', false, false]]);
+  assert.match(p[1].says, /Wrapper in 4 of 5 entries Before and after each entry Also for the 1 entry without it/);
+  assert.match(p[2].says, /all 5 entries.*What is around it can’t be moved/);
+  await app.until(async () => (await app.picked()) === 'ant', 'an entry to see it with');
+  await app.picture('shared');
+
+  // One entry lacks the wrapper, and is corrected.
+  await app.click(part('card', '.where button'));
+  await app.until(async () => (await app.panel()).includes('Correct them and search again'), 'the entries without it');
+  await app.picture('shared-lacking');
+  await app.click(`${seen('.found .table .line')}[0]`);
+  await app.until(async () => (await app.headword()) === 'cat', 'the entry without it');
+  await app.click(app.editor);
+  await app.key('a', 65, {ctrl: true});
+  await app.type(text('cat', script));
+  // The editor closes a bracket by itself.
+  await app.key('Delete', 46);
+  await app.until(async () => (await app.text()).replaceAll('\n', '') === text('cat', script), 'the corrected text');
+  // The last entry gets the script with the others. A script around all entries runs only once.
+  await app.tab('Shared parts');
+  await app.click(part('<script', '.where label input'));
+  await app.until(() => app.js(`!${part('<script', 'input')}.disabled`), 'the script to be free');
+  await app.click(part('<script', 'input'));
+  await app.until(() => isOn('<script'), 'the script to be chosen');
+  await app.choose(part('<script', 'select'), 'body_footer');
+  await app.until(async () => /DictTango doesn’t show this template yet/.test((await parts())[0].says), 'the warning');
+  await app.choose(part('<script', 'select'), 'entry');
+  // What was typed is saved, so the search is made again, with the choices kept.
+  await app.button('Move 1 part into the templates');
+  await says('Nothing was moved yet');
+  p = await parts();
+  assert.deepEqual(p.map(x => [x.on, x.free]), [[true, true], [true, true], [true, true]]);
+  await app.click(part('card', 'input'));
+  await app.until(async () => !(await isOn('class="def"')), 'what is inside to be left out with it');
+  await app.click(part('class="def"', 'input'));
+  await app.until(() => isOn('card'), 'what is around it to be chosen again');
+  await app.click(app.row('bee'));
+  await app.until(async () => (await sides()) === `${text('bee', script)}|bee`, 'the text now and then');
+  await app.picture('shared-text');
+  await app.button('Preview');
+  await app.until(async () => (await app.preview())?.includes('bee') && (await boxed()) === 1, 'the page with the new templates');
+  await app.picture('shared-preview');
+  await app.button('New templates');
+  await app.until(async () => (await sides()).endsWith('|<div class="card"><p class="def">'), 'the new template');
+  await app.picture('shared-templates');
+  await app.button('Move 3 parts into the templates');
+  await says('Moved out of 5 entries into: Before each entry, After each entry.');
+  ok('shared parts: found, corrected, chosen and moved');
+
+  await template('entry_header');
+  await app.until(async () => (await app.text()) === '<div class="card"><p class="def">', 'the template');
+  await app.tab('Entry');
+  await app.until(async () => (await app.text()) === 'bee' && (await boxed()) === 1, 'the bare text, on the same page');
+  await app.tab('Shared parts');
+  await app.button('Undo');
+  await can('Redo');
+  await template('entry_header');
+  await app.until(async () => (await app.text()) === '', 'the template as it was');
+  await app.tab('Shared parts');
+  await app.button('Redo');
+  await app.until(() => app.js(`${app.field('Redo')}.disabled`), 'the step made again');
+  await template('entry_header');
+  await app.until(async () => (await app.text()) === '<div class="card"><p class="def">', 'the template made again');
+  // Undo doesn't take the author's own words away without asking.
+  await app.write('<hr>');
+  await app.key('s', 83, {ctrl: true});
+  await app.until(async () => !(await app.unsaved()), 'saving');
+  await app.tab('Shared parts');
+  app.dialogs.push('Cancel');
+  await app.button('Undo');
+  await app.until(() => app.dialogs.length === 0, 'the question');
+  await template('entry_header');
+  await app.until(async () => (await app.text()) === '<div class="card"><p class="def"><hr>', 'the template that was edited');
+  await app.tab('Shared parts');
+  app.dialogs.push('Go on');
+  await app.button('Undo');
+  await can('Redo');
+  assert.equal(app.dialogs.length, 0);
+  await template('entry_header');
+  await app.until(async () => (await app.text()) === '', 'the template without that');
+  await app.tab('Shared parts');
+  // The notice above has a button of this name too.
+  await app.click(`${seen('.panel button')}.find(b=>b.textContent==='Close')`);
+  await app.until(async () => !(await app.js(`${seen('[role=tab]')}.some(t=>t.textContent==='Shared parts')`)), 'the tab to close');
+  assert.deepEqual(app.errors, []);
+  await app.close();
+  ok('shared parts: undo asks before it drops an edited template');
 }
 
 /** The last check, and the finished files in a folder. */
@@ -1710,7 +1833,7 @@ async function phone(dir) {
   ok('a phone: another project, and the end');
 }
 
-const parts = [words, recovery, tabs, large, solution, library, compare, bulk, publish, phone].filter(f => !process.env.PART || f.name === process.env.PART);
+const parts = [words, recovery, tabs, large, solution, library, compare, bulk, shared, publish, phone].filter(f => !process.env.PART || f.name === process.env.PART);
 const giveUp = why => {
   console.error(why);
   for (const a of running) a.process.kill();

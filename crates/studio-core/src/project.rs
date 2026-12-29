@@ -12,6 +12,7 @@ use odix_project::bulk::{link_words, links_to, Links};
 use odix_project::library::LibraryFile;
 use odix_project::manifest::{Resource, ResourceKind};
 use odix_project::snapshot::{self, Snapshot};
+use odix_project::shared::Place;
 use odix_project::update::{Choice, Group};
 use odix_project::publish::publish;
 use odix_project::{check, media, path, Database, Edit, EntryStatus, Error, Import, Manifest, Mode, Project, Target, Uuid};
@@ -28,6 +29,7 @@ use crate::preview::{base_path, host_page, Preview, Renderer};
 use crate::redirects::{RedirectRow, RedirectTarget, RedirectView, Redirects};
 use crate::replace::{no_finding, BulkDone, Finding, FoundRow, FoundTexts, FoundView, LinksView, Replaced, Rows, Search};
 use crate::settings::Settings;
+use crate::shared::{no_sharing, SharedDone, SharedLacking, SharedMoved, SharedView, Sharing};
 use crate::speex::to_wav;
 use crate::{locked, Result};
 
@@ -170,6 +172,8 @@ pub struct Changed {
     pub entry: Option<EntryDetail>,
     /// Its place in the list as it is filtered now.
     pub position: Option<usize>,
+    /// Templates were changed with the entries, by moving markup or undoing that.
+    pub templates_changed: bool,
     /// An import was undone, but the package with its media stays in the project: its path.
     pub media_left: Option<String>,
 }
@@ -305,6 +309,8 @@ pub struct OpenProject {
     published: Mutex<Option<PathBuf>>,
     /// What a search found. Lock it before `project`.
     finding: Mutex<Option<Finding>>,
+    /// Markup that entries share. Lock it before `project`.
+    sharing: Mutex<Option<Sharing>>,
     /// The newest pages with their numbers. The one before may still be loading.
     pages: Mutex<Vec<(u64, String)>>,
     page_count: AtomicU64,
@@ -342,12 +348,13 @@ impl OpenProject {
             id: m.project_id,
             manifest: project.manifest_path().to_owned(),
             session: if project.is_writable() { Some(Session::start(project.folder())?) } else { None },
-            renderer: RwLock::new(Renderer::new(m, &build::read_templates(project.folder())?)),
+            renderer: RwLock::new(Renderer::new(m, &project.templates()?)),
             media: RwLock::new(Arc::new(Media::open(project.folder(), m))),
             listing: Mutex::default(),
             redirects: Mutex::default(),
             comparison: Mutex::default(),
             finding: Mutex::default(),
+            sharing: Mutex::default(),
             ready: Mutex::default(),
             published: Mutex::default(),
             index: RwLock::new(index),
@@ -553,22 +560,33 @@ impl OpenProject {
         self.changed(project, headwords, show)
     }
 
-    /// An import can be a large step, so this and [`OpenProject::redo`] can be cancelled.
-    pub fn undo(&self, job: &dyn Job) -> Result<Changed> {
-        self.step(false, job)
+    /// An import can be a large step, so this and [`OpenProject::redo`] can be cancelled. A step that
+    /// moved markup into the templates brings these back too. If the author changed one of them
+    /// since, this fails with [`Error::ChangedOnDisk`], unless `overwrite`.
+    pub fn undo(&self, overwrite: bool, job: &dyn Job) -> Result<Changed> {
+        self.step(false, overwrite, job)
     }
 
-    pub fn redo(&self, job: &dyn Job) -> Result<Changed> {
-        self.step(true, job)
+    pub fn redo(&self, overwrite: bool, job: &dyn Job) -> Result<Changed> {
+        self.step(true, overwrite, job)
     }
 
-    fn step(&self, redo: bool, job: &dyn Job) -> Result<Changed> {
+    fn step(&self, redo: bool, overwrite: bool, job: &dyn Job) -> Result<Changed> {
         let mut project = locked(&self.project);
         let before = project.db().imports()?;
         let uids = project.db().step_entries(redo)?;
-        let make = |p: &mut Project| if redo { p.db_mut().redo_with(job) } else { p.db_mut().undo_with(job) };
+        let templates = project.templates()?;
+        let make = |p: &mut Project| {
+            let r = if redo { p.redo(overwrite, job) } else { p.undo(overwrite, job) };
+            // Also after an error: the entries may have been changed before a file couldn't be written.
+            let changed = p.templates()? != templates;
+            if changed {
+                self.new_renderer(p)?;
+            }
+            r.map(|_| changed)
+        };
         if uids.len() > LARGE_STEP {
-            make(&mut project)?;
+            let templates_changed = make(&mut project)?;
             self.index.write().unwrap_or_else(|e| e.into_inner()).read_again(project.db())?;
             let mut show = None;
             for &uid in uids.iter().take(LARGE_STEP) {
@@ -578,7 +596,7 @@ impl OpenProject {
                 }
             }
             let c = self.changed(&mut project, BTreeSet::new(), show)?;
-            return Ok(Changed { entries_changed: true, media_left: media_left(&project, &before)?, ..c });
+            return Ok(Changed { entries_changed: true, templates_changed, media_left: media_left(&project, &before)?, ..c });
         }
         let mut headwords = BTreeSet::new();
         // Before and after: a rename takes an entry from one headword to another.
@@ -593,10 +611,10 @@ impl OpenProject {
             Ok(first)
         };
         note(&project)?;
-        make(&mut project)?;
+        let templates_changed = make(&mut project)?;
         let show = note(&project)?;
         let c = self.changed(&mut project, headwords, show)?;
-        Ok(Changed { media_left: media_left(&project, &before)?, ..c })
+        Ok(Changed { templates_changed, media_left: media_left(&project, &before)?, ..c })
     }
 
     /// Brings the list up to date after a change to the entries of these headwords.
@@ -611,7 +629,7 @@ impl OpenProject {
         let entries_changed = !headwords.is_empty();
         let position = entry.as_ref().and_then(|e| index.position(&v.rows, e.uid, &e.headword));
         let list = ListView { gen, total: v.rows.len(), first: index.rows(&v.rows, 0, FIRST_ROWS) };
-        Ok(Changed { state: state(project)?, list, entries_changed, entry, position, media_left: None })
+        Ok(Changed { state: state(project)?, list, entries_changed, entry, position, templates_changed: false, media_left: None })
     }
 
     // The preview
@@ -659,22 +677,29 @@ impl OpenProject {
     /// The entry a link leads to and its page, from what is saved.
     pub(crate) fn linked_page(&self, link: &str, host: &HostPage) -> Result<Option<(Uuid, String)>> {
         let Some(uid) = self.find_link(link)? else { return Ok(None) };
-        let mut entries = Vec::new();
-        {
-            let project = locked(&self.project);
-            let index = self.index.read().unwrap_or_else(|e| e.into_inner());
-            let db = project.db();
-            let Some(e) = db.entry(uid)? else { return Ok(None) };
-            for e in db.entries_of(&e.headword)? {
-                entries.push((index.number(e.uid, &e.headword).unwrap_or(index.len()) as u32, e.headword, db.text(e.uid)?.unwrap_or_default()));
-            }
+        let entries = self.saved_entries(&locked(&self.project), uid)?;
+        Ok(entries.map(|e| (uid, self.render(&e, None, host))))
+    }
+
+    /// All entries of an entry's headword, as a page needs them.
+    fn saved_entries(&self, project: &Project, uid: Uuid) -> Result<Option<Vec<(u32, String, String)>>> {
+        let index = self.index.read().unwrap_or_else(|e| e.into_inner());
+        let db = project.db();
+        let Some(e) = db.entry(uid)? else { return Ok(None) };
+        let mut all = Vec::new();
+        for e in db.entries_of(&e.headword)? {
+            all.push((index.number(e.uid, &e.headword).unwrap_or(index.len()) as u32, e.headword, db.text(e.uid)?.unwrap_or_default()));
         }
-        Ok(Some((uid, self.render(&entries, None, host))))
+        Ok(Some(all))
     }
 
     /// Makes a page and returns the path it is served under.
     fn show_page(&self, entries: &[(u32, String, String)], template: Option<&TemplateText>) -> String {
-        let page = self.render(entries, template, &host_page(&base_path(self.id)));
+        self.keep_page(self.render(entries, template, &host_page(&base_path(self.id))))
+    }
+
+    /// Keeps a page to be served, and returns the path for it.
+    fn keep_page(&self, page: String) -> String {
         let n = self.page_count.fetch_add(1, Ordering::SeqCst) + 1;
         let mut pages = locked(&self.pages);
         pages.push((n, page));
@@ -922,6 +947,103 @@ impl OpenProject {
         Ok(BulkDone::renamed(self.changed(project, headwords, show)?, done))
     }
 
+    // Moving markup that entries share into the templates
+
+    /// Looks for markup that entries have in common at their start and end, in the project as it is
+    /// saved. Nothing changes, and the editor can go on meanwhile. What was chosen after an earlier
+    /// search is kept where it still fits.
+    pub fn find_shared(&self, job: &dyn Job) -> Result<SharedView> {
+        self.session()?;
+        let mut held = locked(&self.sharing);
+        let p = Project::open_with(&self.manifest, Mode::Read, job)?;
+        let new = held.as_ref().map_or_else(|| Sharing::new(&p, job), |old| old.again(&p, job))?;
+        let view = new.view()?;
+        *held = Some(new);
+        Ok(view)
+    }
+
+    /// Chooses for a part; `None` when it is of an older search. See [`Sharing::choose`].
+    pub fn choose_shared(&self, search: u64, part: usize, on: bool, place: Place, to_all: bool) -> Result<Option<SharedView>> {
+        let mut held = locked(&self.sharing);
+        let s = held.as_mut().ok_or_else(no_sharing)?;
+        s.choose(search, part, on, place, to_all)?.then(|| s.view()).transpose()
+    }
+
+    /// The text of an entry as it is saved, and what would become of it.
+    pub fn shared_texts(&self, uid: Uuid) -> Result<Option<FoundTexts>> {
+        let held = locked(&self.sharing);
+        let plan = held.as_ref().ok_or_else(no_sharing)?.plan()?;
+        let Some(before) = locked(&self.project).db().text(uid)? else { return Ok(None) };
+        Ok(Some(FoundTexts { after: plan.and_then(|p| p.text(&before)).unwrap_or_else(|| before.clone()), before }))
+    }
+
+    /// Makes the page of an entry as it would be, and returns its path.
+    pub fn shared_preview(&self, uid: Uuid) -> Result<Option<String>> {
+        let held = locked(&self.sharing);
+        let plan = held.as_ref().ok_or_else(no_sharing)?.plan()?;
+        let project = locked(&self.project);
+        let Some(mut entries) = self.saved_entries(&project, uid)? else { return Ok(None) };
+        let Some(plan) = plan else { return Ok(Some(self.show_page(&entries, None))) };
+        for (_, _, text) in &mut entries {
+            if let Some(new) = plan.text(text) {
+                *text = new;
+            }
+        }
+        let page = Renderer::new(project.manifest(), &plan.templates).page(&entries, None, &host_page(&base_path(self.id)));
+        Ok(Some(self.keep_page(page)))
+    }
+
+    /// The entries that lack a part, in the project as it is saved now; `None` when the part is of an
+    /// older search.
+    pub fn lacking_shared(&self, search: u64, part: usize, job: &dyn Job) -> Result<Option<SharedLacking>> {
+        let found = match &*locked(&self.sharing) {
+            Some(s) if s.search == search => s.found.clone(),
+            _ => return Ok(None),
+        };
+        // Not while holding anything: this reads all texts.
+        let p = Project::open_with(&self.manifest, Mode::Read, job)?;
+        let all = found.lacking(&p, part, job)?;
+        let mut first = Vec::new();
+        for &uid in all.iter().take(MAX_ROWS) {
+            first.extend(p.db().entry(uid)?.map(|e| (uid, e.headword)));
+        }
+        Ok(Some(SharedLacking { total: all.len(), first }))
+    }
+
+    /// Moves what is chosen into the templates, as one step for undo, after a snapshot.
+    pub fn move_shared(&self, show: Option<Uuid>, job: &dyn Job) -> Result<SharedMoved> {
+        let mut held = locked(&self.sharing);
+        let s = held.as_ref().ok_or_else(no_sharing)?;
+        let done = {
+            let mut project = locked(&self.project);
+            let r = project.move_shared("Move shared parts into the templates", &s.found, &s.choices(), job);
+            // Also after an error: the entries may have been changed before a file couldn't be written.
+            self.new_renderer(&project)?;
+            // The list shows no texts.
+            r.and_then(|m| {
+                let changed = Changed { entries_changed: true, templates_changed: true, ..self.changed(&mut project, BTreeSet::new(), show)? };
+                Ok(SharedDone { changed, entries: m.entries, templates: m.templates.into_iter().map(str::to_owned).collect() })
+            })
+        };
+        match done {
+            Ok(done) => {
+                *held = None;
+                Ok(SharedMoved { done: Some(done), again: None })
+            }
+            Err(Error::Outdated(_)) => {
+                let new = s.again(&Project::open_with(&self.manifest, Mode::Read, job)?, job)?;
+                let view = new.view()?;
+                *held = Some(new);
+                Ok(SharedMoved { done: None, again: Some(view) })
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn end_shared(&self) {
+        *locked(&self.sharing) = None;
+    }
+
     // Building
 
     /// Builds the project as it is saved. The editor can go on meanwhile.
@@ -996,14 +1118,20 @@ impl OpenProject {
         self.apply(&mut project, &format!("Delete redirect \u{201c}{}\u{201d}", old.key), &[Edit::DeleteRedirect { uid }], BTreeSet::new(), None)
     }
 
-    // Templates. They are files, so undo doesn't cover them.
+    // Templates. They are files, so undo covers only what moving markup did to them.
+
+    /// Makes the preview follow the templates and settings.
+    fn new_renderer(&self, project: &Project) -> Result<()> {
+        *self.renderer.write().unwrap_or_else(|e| e.into_inner()) = Renderer::new(project.manifest(), &project.templates()?);
+        Ok(())
+    }
 
     /// Every part, also those that are empty, as they are in the files now.
     pub fn templates(&self) -> Result<Vec<TemplateText>> {
         let project = locked(&self.project);
-        let t = build::read_templates(project.folder())?;
         // The preview follows a change made in another program too.
-        *self.renderer.write().unwrap_or_else(|e| e.into_inner()) = Renderer::new(project.manifest(), &t);
+        self.new_renderer(&project)?;
+        let t = project.templates()?;
         Ok(templates::PARTS.iter().map(|p| TemplateText { part: p.to_string(), text: templates::part(&t, p).clone() }).collect())
     }
 
@@ -1011,8 +1139,7 @@ impl OpenProject {
     pub fn save_template(&self, new: &TemplateText, old: &str) -> Result<String> {
         let project = locked(&self.project);
         let text = project.save_template(&new.part, old, &new.text)?;
-        let t = build::read_templates(project.folder())?;
-        *self.renderer.write().unwrap_or_else(|e| e.into_inner()) = Renderer::new(project.manifest(), &t);
+        self.new_renderer(&project)?;
         Ok(text)
     }
 
@@ -1044,9 +1171,8 @@ impl OpenProject {
         if !same {
             return self.reload(project);
         }
-        let m = project.manifest();
-        *self.renderer.write().unwrap_or_else(|e| e.into_inner()) = Renderer::new(m, &build::read_templates(project.folder())?);
-        *self.media.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(Media::open(project.folder(), m));
+        self.new_renderer(project)?;
+        *self.media.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(Media::open(project.folder(), project.manifest()));
         Ok(())
     }
 
@@ -1230,7 +1356,7 @@ impl OpenProject {
         let Some(session) = &self.session else { return Ok(Vec::new()) };
         let project = locked(&self.project);
         let db = project.db();
-        let templates = build::read_templates(project.folder())?;
+        let templates = project.templates()?;
         let exists = |item: &Unsaved| match item {
             Unsaved::Entry { draft } => Ok(db.entry(draft.uid)?.is_some()),
             Unsaved::Template { .. } => Ok(true),
@@ -1292,7 +1418,7 @@ impl OpenProject {
     fn reload(&self, project: &Project) -> Result<()> {
         let m = project.manifest();
         let new = Index::load(project.db(), m.dictionary.key_rules())?;
-        let renderer = Renderer::new(m, &build::read_templates(project.folder())?);
+        let renderer = Renderer::new(m, &project.templates()?);
         let media = Arc::new(Media::open(project.folder(), m));
         locked(&self.redirects).reset();
         let mut index = self.index.write().unwrap_or_else(|e| e.into_inner());

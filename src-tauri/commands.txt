@@ -86,6 +86,13 @@ found_rows
 choose_found
 found_texts
 replace_found
+find_shared
+choose_shared
+shared_texts
+shared_preview
+lacking_shared
+move_shared
+end_shared
 look_at_source
 compare
 compare_again

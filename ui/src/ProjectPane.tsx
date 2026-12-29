@@ -21,9 +21,10 @@ import {RenameDialog} from './Rename';
 import {type Asked, Replace, type Scope} from './Replace';
 import {covers, marked, type Marks, size} from './selection';
 import {Settings, type SettingsHandle} from './Settings';
+import {Shared} from './Shared';
 import {Snapshots, when} from './Snapshots';
 import {type Doc, TextEditor} from './TextEditor';
-import type {BulkDone, Changed, CheckResult, ComparisonView, Draft, EntryDetail, FoundView, Generation, JobProgress, LinksView, ListView, Match, ProjectState, PublishCheck, Recovered, Rows, SourceLook, SourceRelation, Status, Unsaved} from './types';
+import type {BulkDone, Changed, CheckResult, ComparisonView, Draft, EntryDetail, FoundView, Generation, JobProgress, LinksView, ListView, Match, ProjectState, PublishCheck, Recovered, Rows, SharedView, SourceLook, SourceRelation, Status, Unsaved} from './types';
 import type {Keys, ListHandle} from './VirtualList';
 import {entries, followed, leading} from './words';
 
@@ -32,7 +33,7 @@ export interface ProjectHandle {
   save: () => Promise<boolean>;
 }
 
-const TABS = {entry: 'Entry', redirects: 'Redirects', replace: 'Replace', templates: 'Templates', media: 'Media', settings: 'Settings', check: 'Check', compare: 'Comparison'};
+const TABS = {entry: 'Entry', redirects: 'Redirects', replace: 'Replace', templates: 'Templates', media: 'Media', settings: 'Settings', check: 'Check', compare: 'Comparison', shared: 'Shared parts'};
 type Tab = keyof typeof TABS;
 /** The shared parts of every page, and where they go. */
 const PARTS: Record<string, string> = {
@@ -132,6 +133,8 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
   const [found, setFound] = useState<FoundView | null>(null);
   const [searches, setSearches] = useState(0);
   const [scope, setScope] = useState<Scope>('all');
+  // Its tab is there from the first search until it is closed.
+  const [sharing, setSharing] = useState<{view: SharedView | null} | null>(null);
 
   const entryDirty = !!entry && !!draft && differs(draft, entry);
   const partsDirty = changedParts(templates, texts);
@@ -219,21 +222,27 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
   };
   useImperativeHandle(ref, () => ({save}));
 
+  // Changes to many entries, and undoing them, leave these tabs in view.
+  const stays = tab === 'replace' || tab === 'shared';
+  // Here the entry chosen in the list is what templates are seen with.
+  const seenWith = tab === 'templates' || (tab === 'shared' && !!sharing?.view);
   const show = (t: Tab) => {
     setTab(t);
     setVisited(v => (v.has(t) ? v : new Set(v).add(t)));
   };
-  /** Saves, makes the change and shows what it leads to. */
-  const change = (f: () => Promise<Changed>) =>
+  /** Saves, makes the change and shows what it leads to. Nothing happened when it gives null. */
+  const change = (f: () => Promise<Changed | null>) =>
     act(async () => {
       await saveNow();
       const r = await f();
+      if (!r) return;
       changed(r);
+      if (r.templates_changed) await templatesMoved();
       if (r.media_left) setNote(`The import is undone, but its media are still in ${r.media_left}. If you don’t want them, remove that package on the Media tab.`);
       if (r.entries_changed) {
         showEntry(r.entry, r.position);
-        if (tab !== 'replace') show('entry');
-      } else if (tab !== 'replace') show('redirects');
+        if (!stays) show('entry');
+      } else if (!stays) show('redirects');
     });
 
   /** Reads the files again. What was typed into other parts stays, unless `all`. */
@@ -246,6 +255,11 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
     setTexts(Object.fromEntries(Object.keys(PARTS).map(p => [p, typed.includes(p) ? textsRef.current[p] : files[p]])));
     if (textsRef.current[partRef.current] !== old) setPartDoc({text: textsRef.current[partRef.current]});
   };
+  /** Follows templates that were changed together with entries. */
+  const templatesMoved = async () => {
+    await loadTemplates(false);
+    setPage(n => n + 1);
+  };
   const showPart = (p: string) => {
     setPart(p);
     setPartDoc({text: textsRef.current[p] ?? ''});
@@ -253,10 +267,10 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
   const openTab = (t: Tab) => {
     show(t);
     if (t !== 'templates') return;
-    void act(() => loadTemplates(false));
-    // A template is of little use without an entry to see it with.
-    const some = viewRef.current.first[0];
-    if (!entryRef.current && some) select(some[0], 0);
+    void act(async () => {
+      await loadTemplates(false);
+      await showSome();
+    });
   };
   const revertPart = () => {
     const p = partRef.current;
@@ -284,6 +298,11 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
     if (!draftRef.current || !entryRef.current || !e || !differs(draftRef.current, entryRef.current)) showEntry(e, position);
     setPage(n => n + 1);
     onRenamed();
+  };
+  /** Entries may have been changed although writing the templates failed. */
+  const afterFailure = async () => {
+    await loadTemplates(false);
+    await refresh();
   };
   const restore = (name: string) => {
     setSnapshots(false);
@@ -409,6 +428,40 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
     doneMany(r.done!, renamed ? `Renamed ${entries(r.done!.entries)}.` : `Replaced ${r.done!.times.toLocaleString()} in ${entries(r.done!.entries)}.`);
   });
 
+  const findShared = () => act(async () => {
+    await saveNow();
+    const view = await run('Looking for shared parts', progress => api.findShared(project, progress));
+    setSharing({view});
+    show('shared');
+    await showSome();
+  });
+  const moveShared = () => act(async () => {
+    await saveNow();
+    try {
+      const r = await run('Moving shared parts', progress => api.moveShared(project, entryRef.current?.uid ?? null, progress));
+      if (r.again) {
+        setSharing({view: r.again});
+        setNote('Nothing was moved yet: entries or templates were changed since the search, so it was made again. Your choices are kept where they still fit. Look at the list, then go on.');
+        return;
+      }
+      const {changed: c, entries: n, templates} = r.done!;
+      setSharing({view: null});
+      changed(c);
+      showEntry(c.entry, c.position);
+      await templatesMoved();
+      setNote(`Moved out of ${entries(n)}${templates.length ? ` into: ${templates.map(t => PARTS[t]).join(', ')}` : ''}. Undo on this tab takes it back.`);
+    } catch (e) {
+      // Something may have been written all the same.
+      if (failure(e).code !== 'cancelled') await afterFailure();
+      throw e;
+    }
+  });
+  const endShared = () => {
+    setSharing(null);
+    if (tab === 'shared') show('templates');
+    void act(() => api.endShared(project));
+  };
+
   const wanted = useRef('');
   /** Shows another entry, once everything typed until that moment is saved. */
   const go = async (uid: string) => {
@@ -418,6 +471,13 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
       [e, at] = await Promise.all([api.entry(project, uid), api.position(project, uid)]);
     } while (draftRef.current && entryRef.current && differs(draftRef.current, entryRef.current));
     if (e && wanted.current === uid) showEntry(e, at);
+  };
+  /** Templates are of little use without an entry to see them with. */
+  const showSome = async () => {
+    const some = viewRef.current.first[0];
+    if (entryRef.current || !some) return;
+    wanted.current = some[0];
+    await go(some[0]);
   };
   /** Selects several rows with Shift or Ctrl, or picks the entry to edit. */
   const pickRow = (uid: string, position: number, keys: Keys) => {
@@ -435,8 +495,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
     setMarks(null);
     setPicked({uid, position});
     wanted.current = uid;
-    // While a template is edited, the entry is what it is seen with.
-    if (tab !== 'templates') show('entry');
+    if (!seenWith) show('entry');
     void act(async () => {
       // With an arrow key held down, only the last entry is worth loading.
       if (wanted.current !== uid || entryRef.current?.uid === uid) return;
@@ -461,7 +520,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
   };
 
   const follow = (link: string) => {
-    if (tab !== 'templates') show('entry');
+    if (!seenWith) show('entry');
     void act(async () => {
       const uid = await api.findLink(project, link);
       if (!uid) {
@@ -607,7 +666,23 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
   /** A step can be a whole import, so it shows its progress, unless something else does. */
   const step = (title: string, f: typeof api.undo) => {
     setLeft([]);
-    void change(() => (job ? f(project, () => {}).result : run(title, progress => f(project, progress))));
+    const make = (overwrite: boolean) => (job ? f(project, overwrite, () => {}).result : run(title, progress => f(project, overwrite, progress)));
+    void change(async () => {
+      try {
+        try {
+          return await make(false);
+        } catch (e) {
+          // It moved markup into the templates, and one of them isn't what it was then.
+          const {code, message} = failure(e);
+          if (code !== 'changed-on-disk') throw e;
+          const go = await ask(`${message}\n\nThis step changed that template too, so going on takes back what was changed in it since. A snapshot of the present state is made first.`, {title: 'ODIX Studio', kind: 'warning', okLabel: 'Go on', cancelLabel: 'Cancel'});
+          return go ? await make(true) : null;
+        }
+      } catch (e) {
+        if (failure(e).code !== 'cancelled') await afterFailure();
+        throw e;
+      }
+    });
   };
   const undo = () => step('Undoing', api.undo);
   const redo = () => step('Redoing', api.redo);
@@ -636,7 +711,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
   }, []);
 
   const editing = tab === 'entry' || tab === 'templates';
-  const covered = tab === 'entry' || tab === 'redirects' || tab === 'replace';
+  const covered = tab === 'entry' || tab === 'redirects' || stays;
   const several = marks?.gen === view.gen ? marks : null;
   const many = several ? size(several) : 0;
   const removeMarked = () => void changeMarked('Deleting', (rows, show, progress) => api.deleteOf(project, rows, show, progress));
@@ -762,7 +837,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
           </footer>
         </aside>
         <div className="tabs" role="tablist">
-          {(Object.keys(TABS) as Tab[]).filter(t => t !== 'compare' || comparison).map(t => (
+          {(Object.keys(TABS) as Tab[]).filter(t => (t !== 'compare' || comparison) && (t !== 'shared' || sharing)).map(t => (
             <button key={t} role="tab" aria-selected={tab === t} onClick={() => openTab(t)}>
               {TABS[t]}
               {(t === 'entry' ? entryDirty : t === 'templates' ? partsDirty.length > 0 : t === 'settings' && settingsDirty) && <span className="dot" role="img" aria-label="Not saved" title="Not saved" />}
@@ -803,8 +878,9 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
               </select>
               {partsDirty.includes(part) && <span className="unsaved">Not saved</span>}
               <button onClick={revertPart} title="Reads the file again">Revert</button>
+              <button onClick={() => void findShared()} disabled={!writable || !!job || !state.content.startsWith('html')} title={state.content.startsWith('html') ? 'Styles, scripts and tags that entries have in common at their start and end, to move them here' : 'Only for dictionaries in HTML'}>Find shared parts…</button>
             </div>
-            <p className="hint">{part.startsWith('entry_') ? <><code>{'{{headword}}'}</code>, <code>{'{{entry_id}}'}</code>, <code>{'{{anchor}}'}</code> and <code>{'{{dict_title}}'}</code> are</> : <><code>{'{{dict_title}}'}</code> is</>} filled in. Ctrl+Z undoes typing here; the Undo button is for entries and redirects.</p>
+            <p className="hint">{part.startsWith('entry_') ? <><code>{'{{headword}}'}</code>, <code>{'{{entry_id}}'}</code>, <code>{'{{anchor}}'}</code> and <code>{'{{dict_title}}'}</code> are</> : <><code>{'{{dict_title}}'}</code> is</>} filled in. Ctrl+Z undoes typing here; the Undo button on other tabs is for entries, redirects and moved parts.</p>
             <div className="text">{part in templates && <TextEditor doc={partDoc} content="html" readOnly={!writable} onChange={(text, of) => of === partDocRef.current && setTexts({...textsRef.current, [partRef.current]: text})} />}</div>
           </section>
         )}
@@ -830,6 +906,19 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
             }} />
         ))}
         {panel('check', <Check result={checked?.result ?? null} stale={!!checked && checked.revision !== state.revision} busy={!!job} onCheck={() => void check()} onRedirect={showRedirect} onPlace={showPlace} />)}
+        {sharing && (
+          <section className="panel" hidden={tab !== 'shared'} role="tabpanel" aria-label={TABS.shared}>
+            <Shared project={project} view={sharing.view} entry={entry} names={PARTS} hidden={tab !== 'shared'} revision={state.revision} busy={!!job || !writable} run={run}
+              onView={view => setSharing({view})} onFind={() => void findShared()} onMove={() => void moveShared()} onEnd={endShared}
+              onEntry={uid => {
+                show('entry');
+                setMarks(null);
+                wanted.current = uid;
+                void act(() => go(uid));
+              }}
+              onLink={follow} />
+          </section>
+        )}
         {comparison && (
           <Compare key={comparisons.current} project={project} view={comparison} hidden={tab !== 'compare'} revision={state.revision} busy={!!job || !writable} matches={MATCHES}
             onChoices={choices => comparisonRef.current && setComparison({...comparisonRef.current, choices})}

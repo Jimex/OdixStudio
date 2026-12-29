@@ -8,8 +8,8 @@ use std::sync::{Mutex, PoisonError};
 
 use serde::Serialize;
 use studio_core::{
-    BuildStep, BulkDone, Cancel, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, Error, FoundRow, FoundTexts, FoundView, Generation, Group, ImportResult, Imported, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, PhoneAddress, PhoneView, ProjectState, PublishCheck, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Reporter,
-    Row, Rows, Search, Settings, SnapshotInfo, SolutionView, SourceLook, SourceRelation, Status, Studio, TemplateText, Unsaved, Uuid,
+    BuildStep, BulkDone, Cancel, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, Error, FoundRow, FoundTexts, FoundView, Generation, Group, ImportResult, Imported, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, PhoneAddress, PhoneView, Place, ProjectState, PublishCheck, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Reporter,
+    Row, Rows, Search, Settings, SharedLacking, SharedMoved, SharedView, SnapshotInfo, SolutionView, SourceLook, SourceRelation, Status, Studio, TemplateText, Unsaved, Uuid,
 };
 use tauri::ipc::{Channel, Invoke};
 use tauri::{State, Wry};
@@ -213,15 +213,15 @@ fn reorder(studio: State<Studio>, project: Uuid, headword: String, order: Vec<Uu
 }
 
 #[tauri::command(async)]
-fn undo(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, job: u32, progress: Channel<JobProgress>) -> Answer<Changed> {
+fn undo(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, overwrite: bool, job: u32, progress: Channel<JobProgress>) -> Answer<Changed> {
     let project = studio.project(project)?;
-    jobs.run(job, progress, |j| project.undo(j))
+    jobs.run(job, progress, |j| project.undo(overwrite, j))
 }
 
 #[tauri::command(async)]
-fn redo(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, job: u32, progress: Channel<JobProgress>) -> Answer<Changed> {
+fn redo(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, overwrite: bool, job: u32, progress: Channel<JobProgress>) -> Answer<Changed> {
     let project = studio.project(project)?;
-    jobs.run(job, progress, |j| project.redo(j))
+    jobs.run(job, progress, |j| project.redo(overwrite, j))
 }
 
 /// The path of the page, to be shown in the preview's frame.
@@ -567,6 +567,47 @@ fn replace_found(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, follow
     jobs.run(job, progress, |j| project.replace_found(follow, show, j))
 }
 
+// Moving markup that entries share into the templates.
+
+#[tauri::command(async)]
+fn find_shared(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, job: u32, progress: Channel<JobProgress>) -> Answer<SharedView> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.find_shared(j))
+}
+
+#[tauri::command(async)]
+fn choose_shared(studio: State<Studio>, project: Uuid, search: u64, part: usize, on: bool, place: Place, to_all: bool) -> Answer<Option<SharedView>> {
+    Ok(studio.project(project)?.choose_shared(search, part, on, place, to_all)?)
+}
+
+#[tauri::command(async)]
+fn shared_texts(studio: State<Studio>, project: Uuid, uid: Uuid) -> Answer<Option<FoundTexts>> {
+    Ok(studio.project(project)?.shared_texts(uid)?)
+}
+
+#[tauri::command(async)]
+fn shared_preview(studio: State<Studio>, project: Uuid, uid: Uuid) -> Answer<Option<String>> {
+    Ok(studio.project(project)?.shared_preview(uid)?)
+}
+
+#[tauri::command(async)]
+fn lacking_shared(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, search: u64, part: usize, job: u32, progress: Channel<JobProgress>) -> Answer<Option<SharedLacking>> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.lacking_shared(search, part, j))
+}
+
+#[tauri::command(async)]
+fn move_shared(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, show: Option<Uuid>, job: u32, progress: Channel<JobProgress>) -> Answer<SharedMoved> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.move_shared(show, j))
+}
+
+#[tauri::command(async)]
+fn end_shared(studio: State<Studio>, project: Uuid) -> Answer<()> {
+    studio.project(project)?.end_shared();
+    Ok(())
+}
+
 // Importing into a project: a source is looked at, compared, chosen from and imported.
 
 #[tauri::command(async)]
@@ -713,6 +754,13 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         choose_found,
         found_texts,
         replace_found,
+        find_shared,
+        choose_shared,
+        shared_texts,
+        shared_preview,
+        lacking_shared,
+        move_shared,
+        end_shared,
         look_at_source,
         compare,
         compare_again,
