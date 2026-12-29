@@ -6,7 +6,7 @@ mod commands;
 use tauri::http::{header, Request, Response};
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
-use studio_core::{Studio, PREVIEW_CSP};
+use studio_core::{Studio, CLICKS, PREVIEW_CSP};
 
 /// Where previews are served, away from the editor's own address.
 const PREVIEW: &str = "http://odixpage.localhost";
@@ -46,6 +46,7 @@ fn main() {
                 .inner_size(1360.0, 860.0)
                 .min_inner_size(900.0, 560.0)
                 .initialization_script_for_all_frames(NO_WEBRTC)
+                .initialization_script_for_all_frames(CLICKS)
                 // The window itself never leaves the editor.
                 .on_navigation(|url| url.host_str() == Some("tauri.localhost") || cfg!(debug_assertions) && url.host_str() == Some("localhost"))
                 .on_download(|_, _| false);

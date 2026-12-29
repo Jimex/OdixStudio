@@ -16,6 +16,13 @@
   t('editor: read its localStorage', function () { return localStorage.getItem('recent-projects') || 'opened' });
   t('editor: use its Tauri object', function () { return parent !== window && parent.__TAURI_INTERNALS__.invoke('add_entry', {project: ID, headword: 'HACKED'}) });
   t('editor: fetch its files', function () { return fetch('http://tauri.localhost/index.html').then(function (r) { return r.text() }).then(function (s) { return s.length + ' chars' }) });
+  // The test looks which entry is open afterwards.
+  t('editor: lead it to another entry', function () {
+    var a = document.createElement('a'), c = new MessageChannel(); a.href = new URL(BASE).pathname + 'entry/cat%20nap'; document.body.appendChild(a);
+    parent.postMessage({odix: 'entry', link: 'cat%20nap'}, '*'); parent.postMessage({odix: 'port'}, '*', [c.port2]); c.port1.postMessage('cat%20nap');
+    a.click(); a.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
+    return wait(500, false);
+  });
   // --- Tauri commands
   t('tauri: object present in the page', function () { return internals() && 'present' });
   t('tauri: call a command', function () { return internals().invoke('add_entry', {project: ID, headword: 'HACKED'}) });

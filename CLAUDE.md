@@ -52,7 +52,7 @@ Replacing and renaming with links are `odix-project`'s (`bulk.rs` there). `repla
 
 ## The preview
 
-A dictionary's HTML and scripts are other people's code. The preview is a sandboxed frame in the editor's webview, held in by: `sandbox="allow-scripts"`, `PREVIEW_CSP` on every response, `frame-src` in the editor's own policy, no WebRTC in any frame (a policy can't stop it), and commands granted to the webview `main`. Tauri's object is visible in the frame, but its calls are refused. Messages from the frame are untrusted input.
+A dictionary's HTML and scripts are other people's code. The preview is a sandboxed frame in the editor's webview, held in by: `sandbox="allow-scripts"`, `PREVIEW_CSP` on every response, `frame-src` in the editor's own policy, no WebRTC in any frame (a policy can't stop it), and commands granted to the webview `main`. Tauri's object is visible in the frame, but its calls are refused. Messages from the frame are untrusted input, so a link is followed only when `CLICKS` reports it: Studio's own script, which runs in the frame before the page's and has a private channel for real clicks.
 
 Run `node tests/window/run.mjs` after touching any of this, or after updating Tauri. What holds on Windows was not tested on macOS and Linux, where Tauri identifies the sender of a call differently.
 

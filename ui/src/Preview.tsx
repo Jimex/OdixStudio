@@ -16,6 +16,9 @@ export function Preview({id, make, onLink}: {
   const [pages, setPages] = useState<{uid: string; path: string; shown: boolean}[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   const frames = useRef(new Map<string, HTMLIFrameElement>());
+  // Clicked links come from Studio's own script in the frame, whose first message brings the channel
+  // for them. It runs before the page's scripts, so a later one is not from it.
+  const clicks = useRef(new Map<string, MessagePort>());
   const scroll = useRef({uid: '', y: 0});
   const last = useRef('');
   const link = useRef(onLink);
@@ -44,10 +47,19 @@ export function Preview({id, make, onLink}: {
 
   useEffect(() => {
     const shown = pages.find(p => p.shown);
+    for (const [path, port] of clicks.current) {
+      if (pages.some(p => p.path === path)) continue;
+      port.close();
+      clicks.current.delete(path);
+    }
     const message = (e: MessageEvent) => {
+      const from = [...frames.current].find(([, f]) => f.contentWindow === e.source)?.[0];
+      if (from && !clicks.current.has(from) && (e.data as {odix?: unknown} | null)?.odix === 'port' && e.ports[0]) {
+        clicks.current.set(from, e.ports[0]);
+        e.ports[0].onmessage = c => typeof c.data === 'string' && c.data.length < 2000 && link.current(c.data);
+      }
       if (!shown || e.source !== frames.current.get(shown.path)?.contentWindow) return;
-      const m = e.data as {odix?: unknown; link?: unknown; y?: unknown} | null;
-      if (m?.odix === 'entry' && typeof m.link === 'string' && m.link.length < 2000) link.current(m.link);
+      const m = e.data as {odix?: unknown; y?: unknown} | null;
       if (m?.odix === 'scroll' && typeof m.y === 'number') scroll.current = {uid: shown.uid, y: m.y};
     };
     addEventListener('message', message);

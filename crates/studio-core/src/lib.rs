@@ -25,7 +25,7 @@ pub use jobs::{Cancel, JobProgress, Reporter};
 pub use list::{ListView, Match, Row};
 pub use media::{LibraryEntry, LibraryFolder, LibraryUse, Media, MediaFile, MediaFiles, MediaSource};
 pub use phone::{phone_addresses, PhoneAddress, PhoneView, QrCode};
-pub use preview::{Preview, PREVIEW_CSP};
+pub use preview::{Preview, CLICKS, PREVIEW_CSP};
 pub use project::{Changed, CheckResult, DeadLink, Draft, EntryDetail, Generation, OpenProject, MissingFile, ProjectState, PublishCheck, SnapshotInfo, Status, TemplateText};
 pub use redirects::{RedirectRow, RedirectTarget, RedirectView};
 pub use replace::{BulkDone, FoundRow, FoundTexts, FoundView, LinksView, Replaced, Rows, Search};

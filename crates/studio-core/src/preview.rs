@@ -13,9 +13,23 @@ use odix_tools::{links, templates};
 /// which ends with a slash.
 pub const PREVIEW_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' {base}; style-src 'unsafe-inline' {base}; img-src {base} data:; font-src {base} data:; media-src {base} data:; connect-src {base}; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'; webrtc 'block'";
 
+/// Runs in every frame of the window before the page's own scripts. It reports a link that was
+/// really clicked, through a channel the page can't get at: the page's scripts can send messages and
+/// make clicks of their own, but those aren't `isTrusted`. One click is one link.
+pub const CLICKS: &str = r"(function(){
+if(parent===window||parent!==top)return;
+var c=new MessageChannel(),send=c.port1.postMessage.bind(c.port1);
+parent.postMessage({odix:'port'},'*',[c.port2]);
+addEventListener('click',function(e){
+  if(!e.isTrusted)return;
+  var a=e.target.closest&&e.target.closest('a[href]'),m=a&&/^\/[0-9a-f-]{36}\/entry\/([^]*)$/.exec(a.getAttribute('href'));
+  if(m)send(m[1]);
+});
+})();";
+
 /// Plays sounds, keeps links from leading the page away, and tells the editor which entry was
-/// clicked and how far the page is scrolled. The editor trusts nothing in these messages: anything
-/// on the page could have sent them.
+/// clicked and how far the page is scrolled. Anything on the page could have sent these messages, so
+/// the editor hears of clicks from [`CLICKS`] instead, and a phone looks for a tap.
 const SCRIPT: &str = r#"<script>(function(){
 var base='{path}',tell=function(m){parent.postMessage(m,'*')},late;
 document.addEventListener('click',function(e){
