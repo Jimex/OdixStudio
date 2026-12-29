@@ -2,7 +2,7 @@
 import {type KeyboardEvent, memo, type ReactNode, type Ref, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useReducer, useRef} from 'react';
 import {flushSync} from 'react-dom';
 
-const ROW = 26;
+const ROW = 28;
 const OVERSCAN = 12;
 const PAGE = 200;
 /** Pages kept in memory. */

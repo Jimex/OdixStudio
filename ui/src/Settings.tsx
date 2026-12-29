@@ -79,6 +79,7 @@ export function Settings({project, writable, version, run, onDirty, onSaved, ref
       {problem && <div className="notice error" role="alert">{problem}</div>}
       <fieldset disabled={!writable}>
         <h2>Dictionary</h2>
+        <div className="card">
         <Field label="Title">{text('title')}</Field>
         <Field label="Description" hint="HTML"><textarea rows={5} value={s.description} onChange={e => set({description: e.target.value})} spellCheck={false} /></Field>
         <Field label="Languages" hint="Codes such as en, fr or zh-Hans, separated by commas"><input value={languages} onChange={e => setLanguages(e.target.value)} spellCheck={false} /></Field>
@@ -92,8 +93,10 @@ export function Settings({project, writable, version, run, onDirty, onSaved, ref
             <option value="text">Plain text</option>
           </select>
         </Field>
+        </div>
         <h2>Looking words up</h2>
         {keys && <div className="notice">The new rules are applied to every headword and redirect when you save.</div>}
+        <div className="card">
         <Field label="Upper and lower case">
           <select value={s.casefold} onChange={e => set({casefold: e.target.value as Values['casefold']})}>
             <option value="full">No difference</option>
@@ -103,7 +106,9 @@ export function Settings({project, writable, version, run, onDirty, onSaved, ref
         </Field>
         <Field label="Accents"><span className="check"><input type="checkbox" checked={s.strip_marks} onChange={e => set({strip_marks: e.target.checked})} />Leave accents and other marks out, so that “cafe” finds “café”</span></Field>
         <Field label="Characters to leave out" hint="One after the other, such as -'">{text('strip_chars')}</Field>
+        </div>
         <h2>Building</h2>
+        <div className="card">
         <Field label="Name of the files">{text('file_name')}</Field>
         <Field label="Usual profile">
           <select value={s.default_profile} onChange={e => set({default_profile: e.target.value})}>{s.profiles.map(p => <option key={p.name}>{p.name}</option>)}</select>
@@ -120,6 +125,7 @@ export function Settings({project, writable, version, run, onDirty, onSaved, ref
             </Field>
           );
         })}
+        </div>
       </fieldset>
     </form>
   );

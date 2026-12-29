@@ -4,7 +4,7 @@
 mod commands;
 
 use tauri::http::{header, Request, Response};
-use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Manager, RunEvent, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 use studio_core::{Studio, CLICKS, PREVIEW_CSP};
 
@@ -25,6 +25,20 @@ fn serve(studio: &Studio, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     r = r.header(header::CONTENT_SECURITY_POLICY, PREVIEW_CSP.replace("{base}", &format!("{PREVIEW}/{project}/")));
     r.body(p.body).expect("the headers are valid")
 }
+
+/// Gives the title bar the ground of the window (`--ground` in `styles.css`). It stays the system's
+/// own, with all it can do. Windows 10 refuses, and keeps its colour.
+#[cfg(windows)]
+fn colour_title_bar(w: &WebviewWindow, theme: Theme) {
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR};
+    // 0x00BBGGRR
+    let ground: u32 = if theme == Theme::Dark { 0x1b_1612 } else { 0xf1_eae4 };
+    if let Ok(h) = w.hwnd() {
+        let _ = unsafe { DwmSetWindowAttribute(h, DWMWA_CAPTION_COLOR, (&raw const ground).cast(), size_of::<u32>() as u32) };
+    }
+}
+#[cfg(not(windows))]
+fn colour_title_bar(_: &WebviewWindow, _: Theme) {}
 
 fn main() {
     // One thread less than there are, so that the window stays quick during a build.
@@ -54,7 +68,13 @@ fn main() {
             if let Some(dir) = std::env::var_os("ODIX_STUDIO_PROFILE") {
                 w = w.data_directory(dir.into());
             }
-            w.build()?;
+            let w = w.build()?;
+            colour_title_bar(&w, w.theme()?);
+            w.clone().on_window_event(move |e| {
+                if let WindowEvent::ThemeChanged(theme) = e {
+                    colour_title_bar(&w, *theme);
+                }
+            });
             Ok(())
         })
         .build(tauri::generate_context!());

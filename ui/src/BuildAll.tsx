@@ -2,6 +2,7 @@
 import {useState} from 'react';
 import {failure} from './api';
 import {Dialog} from './dialogs';
+import {Icon} from './Icon';
 import {JobBar, type Running} from './jobs';
 import type {BuildStep, SolutionView} from './types';
 
@@ -26,7 +27,7 @@ export function BuildAllPanel({run, job, onOpen, onClose}: {run: BuildRun; job: 
       ) : (
         <div className={`notice ${count('failed') || count('skipped') ? 'error' : 'good'}`} role="status">
           Build All with the profile “{run.profile}”: {parts.join(', ')}.
-          <button onClick={onClose} aria-label="Close">✕</button>
+          <button onClick={onClose} aria-label="Close"><Icon name="close" /></button>
         </div>
       )}
       <div className="table">

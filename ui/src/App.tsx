@@ -5,8 +5,10 @@ import {api, failure} from './api';
 import {BuildAllPanel, BuildAllSettings, type BuildRun} from './BuildAll';
 import {ChooseGroup, fileName, ImportProject, NameDialog, NewLibrary, NewProject, parent} from './dialogs';
 import {Explorer, type ExplorerActions, type Status} from './Explorer';
+import {Icon, type IconName} from './Icon';
 import {JobBar, useJob} from './jobs';
 import {LibraryPage} from './Library';
+import {Menu, type MenuAt} from './Menu';
 import {useLive} from './live';
 import {connected, PhoneDialog, usePhone} from './Phone';
 import {type ProjectHandle, ProjectPane} from './ProjectPane';
@@ -56,10 +58,17 @@ interface Hooks {
   renamed: () => void;
   status: (id: string, s: Status) => void;
 }
+/** Where the project in view puts what belongs to the whole window. */
+export interface Places {
+  /** Its commands, in the bar at the top. */
+  commands: HTMLElement | null;
+  /** What it does or did last, in the bar at the bottom. */
+  status: HTMLElement | null;
+}
 /** Drawn again only when something in it changed, not with everything around it. */
-const Held = memo(({pane, active, shared, hooks}: {pane: Pane; active: boolean; shared: number; hooks: RefObject<Hooks>}) => (
+const Held = memo(({pane, active, shared, commands, status, hooks}: {pane: Pane; active: boolean; shared: number; hooks: RefObject<Hooks>} & Places) => (
   <div className="pane" hidden={!active}>
-    <ProjectPane project={pane.id} first={pane.state} list={pane.list} active={active} shared={shared} onRenamed={() => hooks.current.renamed()} onStatus={s => hooks.current.status(pane.id, s)}
+    <ProjectPane project={pane.id} first={pane.state} list={pane.list} active={active} shared={shared} commands={commands} status={status} onRenamed={() => hooks.current.renamed()} onStatus={s => hooks.current.status(pane.id, s)}
       ref={h => {
         if (h) hooks.current.handles.set(pane.id, h);
         else hooks.current.handles.delete(pane.id);
@@ -83,6 +92,12 @@ export function App() {
   const [shared, setShared] = useState(0);
   const [phone, setPhone] = usePhone(current);
   const [phoneAsked, setPhoneAsked] = useState(false);
+  const [fileMenu, setFileMenu] = useState<MenuAt | null>(null);
+  // The press that closed the File menu, and whether the same one is on its button.
+  const closing = useRef(0);
+  const again = useRef(false);
+  const [commandPlace, setCommandPlace] = useState<HTMLElement | null>(null);
+  const [statusPlace, setStatusPlace] = useState<HTMLElement | null>(null);
   const {job, run} = useJob();
   // Build All goes on beside everything else.
   const all = useJob();
@@ -404,40 +419,78 @@ export function App() {
         return <ChooseGroup solution={solution!} project={asked.project} onClose={onClose} onChoose={group => answer(() => api.moveProject(asked.project, group, null))} />;
     }
   };
+  const begin: {icon: IconName; text: string; about: string; does: () => void}[] = [
+    {icon: 'plus', text: 'New project…', about: 'Start an empty dictionary', does: () => setAsked({kind: 'new'})},
+    {icon: 'folder', text: 'Open…', about: 'A project or a Solution', does: () => void choose()},
+    {icon: 'into', text: 'Import…', about: 'An MDX file or its source text', does: () => void chooseSources()},
+    {icon: 'solution', text: 'New Solution…', about: 'Holds several projects', does: () => void newSolution()},
+  ];
   return (
     <>
-      <header className="toolbar">
-        <button onClick={() => setAsked({kind: 'new'})} disabled={!!job}>New project…</button>
-        <button onClick={() => void choose()} disabled={!!job}>Open…</button>
-        <button onClick={() => void chooseSources()} disabled={!!job}>Import…</button>
-        <span className="gap" />
-        <button onClick={() => void newSolution()} disabled={!!job} title={solution && !solution.path ? 'A Solution holds several projects. The open project is the first one in it.' : 'A Solution holds several projects.'}>New Solution…</button>
-        {(solution || phone) && <button className={phone ? 'phone on' : 'phone'} onClick={() => setPhoneAsked(true)} title="Shows the preview in a phone’s browser">{phone ? `Phone: ${connected(phone.phones)}` : 'Phone…'}</button>}
-      </header>
-      {problem && <div className="notice error" role="alert">{problem}<button onClick={() => setProblem(null)} aria-label="Close">✕</button></div>}
-      {notes.length > 0 && <div className="notice" role="status"><span>{notes.map(n => <div key={n}>{n}</div>)}</span><button onClick={() => setNotes([])} aria-label="Close">✕</button></div>}
-      {job && <JobBar job={job} />}
+      {solution && (
+        <header className="toolbar">
+          <button aria-haspopup="menu" onPointerDown={e => (again.current = e.timeStamp === closing.current)}
+            onClick={e => {
+              if (e.detail && again.current) return;
+              const r = e.currentTarget.getBoundingClientRect();
+              setFileMenu({x: r.left, y: r.bottom + 4, items: begin.map(b => ({text: b.text, does: job ? undefined : b.does}))});
+            }}><Icon name="file" />File<Icon name="down" size={14} /></button>
+          <div className="commands" ref={setCommandPlace} />
+          <button className="phone" onClick={() => setPhoneAsked(true)} title="Shows the preview in a phone’s browser"><Icon name="phone" />Phone…</button>
+        </header>
+      )}
+      {problem && <div className="notice error" role="alert">{problem}<button onClick={() => setProblem(null)} aria-label="Close"><Icon name="close" /></button></div>}
+      {notes.length > 0 && <div className="notice" role="status"><span>{notes.map(n => <div key={n}>{n}</div>)}</span><button onClick={() => setNotes([])} aria-label="Close"><Icon name="close" /></button></div>}
       {solution ? (
         <div className="workspace">
           {solution.path && <Explorer key={solution.path} solution={solution} current={current} status={status} busy={!!job} building={!!all.job} does={does} />}
-          {panes.map(p => <Held key={p.key} pane={p} active={p.id === current} shared={shared} hooks={hooks} />)}
+          {panes.map(p => <Held key={p.key} pane={p} active={p.id === current} shared={shared} commands={commandPlace} status={statusPlace} hooks={hooks} />)}
           {solution.projects.some(p => p.library && p.id === current) && <LibraryPage key={current} library={current!} titleOf={titleOf} onOpen={does.open} onChange={() => setShared(n => n + 1)} />}
           {!current && !job && <p className="empty">{solution.projects.length ? 'Choose a project from the Solution.' : 'This Solution has no projects yet.'}</p>}
         </div>
       ) : (
         <div className="welcome">
-          <h1>ODIX Studio</h1>
-          <p>Start a dictionary, open a project or a Solution, or import an MDX file or its source text.</p>
-          {recent.length > 0 && <h2>Recent</h2>}
-          {recent.map(r => (
-            <button key={r.path} className="recent" onClick={() => void openPath(r.path)} disabled={!!job}>
-              <b>{r.title}</b>{isSolution(r.path) && ' · Solution'}
-              <span>{r.path}</span>
-            </button>
-          ))}
+          <div>
+            <h1>ODIX Studio</h1>
+            <p>Start a dictionary, open a project or a Solution, or import an MDX file or its source text.</p>
+            <div className="ways">
+              {recent.length > 0 && (
+                <section>
+                  <h2>Recent</h2>
+                  <div className="recents">
+                    {recent.map(r => (
+                      <button key={r.path} className="recent" onClick={() => void openPath(r.path)} disabled={!!job}>
+                        <Icon name={isSolution(r.path) ? 'solution' : 'book'} size={20} />
+                        <span className="grow"><b>{r.title}</b>{isSolution(r.path) && <span className="quiet"> · Solution</span>}<small>{r.path}</small></span>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+              <section className="begin">
+                <h2>Begin</h2>
+                {begin.map(b => (
+                  <button key={b.text} onClick={b.does} disabled={!!job} aria-label={b.text}>
+                    <span className="sign"><Icon name={b.icon} size={18} /></span>
+                    <span><b>{b.text}</b><small>{b.about}</small></span>
+                  </button>
+                ))}
+              </section>
+            </div>
+          </div>
         </div>
       )}
       {built && <BuildAllPanel run={built} job={all.job} onOpen={does.open} onClose={() => setBuilt(null)} />}
+      {(solution || job || phone) && (
+        <footer className="status">
+          <div className="says" ref={setStatusPlace}>{job && <JobBar job={job} />}</div>
+          {phone && <button className="phone-state" onClick={() => setPhoneAsked(true)}><Icon name="phone" size={14} />Phone: {connected(phone.phones)}</button>}
+        </footer>
+      )}
+      {fileMenu && <Menu at={fileMenu} onClose={() => {
+        closing.current = window.event?.timeStamp ?? 0;
+        setFileMenu(null);
+      }} />}
       {dialog()}
       {phoneAsked && <PhoneDialog phone={phone} current={current} onChange={setPhone} onClose={() => setPhoneAsked(false)} />}
       {damaged && <Recover problem={damaged.problem} snapshots={damaged.snapshots} onRecover={name => void recover(damaged, name)} onClose={() => {

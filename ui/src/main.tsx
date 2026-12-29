@@ -12,3 +12,13 @@ addEventListener('contextmenu', e => {
 });
 
 createRoot(document.getElementById('root')!).render(<App />);
+
+// An open drop-down list doesn't notice a click into the preview, only the window's loss of the
+// focus. It closes when its look changes; no call does that.
+addEventListener('blur', () => {
+  const open = document.querySelector<HTMLSelectElement>('select:open');
+  if (!open) return;
+  open.style.appearance = 'none';
+  void open.offsetWidth;
+  open.style.appearance = '';
+});

@@ -1,5 +1,6 @@
 // Drives the real window with real mouse and keyboard input, through WebView2's debugging port.
 //   node tests/window/run.mjs [path of the program] [folder for pictures]
+// SCHEME=dark or light shows it so, whatever the system does.
 // PART=words, recovery, tabs, large, solution, library, compare, bulk, publish or phone runs one part.
 // Everything is made in a temporary folder with a browser profile of its own.
 import assert from 'node:assert/strict';
@@ -54,7 +55,7 @@ class App {
     await app.connect(target);
     // The system's dialogs can't be driven, so their answers are given here.
     await app.cdp('Fetch.enable', {patterns: [{urlPattern: 'http://ipc.localhost/plugin%3Adialog*'}]});
-    await app.until(() => app.js('!!document.querySelector("header button")'), 'the interface');
+    await app.until(() => app.js('!!document.querySelector("button")'), 'the interface');
     return app;
   }
   async connect(target) {
@@ -67,6 +68,7 @@ class App {
     for (const d of ['Runtime', 'Page', 'Log']) await this.cdp(`${d}.enable`);
     // Two windows can't both have the focus, but each has to believe it does.
     await this.cdp('Emulation.setFocusEmulationEnabled', {enabled: true});
+    if (process.env.SCHEME) await this.cdp('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: process.env.SCHEME}]});
     await this.cdp('Target.setAutoAttach', {autoAttach: true, waitForDebuggerOnStart: false, flatten: true});
   }
   message(m) {
@@ -138,7 +140,18 @@ class App {
     const [x, y] = await this.spot(find);
     await this.clickAt(x, y);
   }
-  button = text => this.click(`${seen('button')}.find(b=>b.textContent===${JSON.stringify(text)}&&!b.disabled&&(!document.querySelector('dialog')||b.closest('dialog')))`);
+  /** By its text, or by its name where it shows only a sign. */
+  button = text => this.click(`${seen('button')}.find(b=>(b.getAttribute('aria-label')??b.textContent)===${JSON.stringify(text)}&&!b.disabled&&(!document.querySelector('dialog')||b.closest('dialog')))`);
+  /** Chooses in the menu that the button `name` opens. */
+  async from(name, text) {
+    await this.button(name);
+    await this.until(() => this.js(`!!document.querySelector('.menu')`), `the menu of ${name}`);
+    await this.button(text);
+  }
+  /** From the File menu, or on the first page. */
+  begin = async text => ((await this.js(`!!document.querySelector('.welcome')`)) ? this.button(text) : this.from('File', text));
+  /** What the bar at the bottom says. */
+  status = () => this.js(`${seen('.status .says')}.map(n=>n.innerText).join('\\n')`);
   tab = name => this.click(`${seen('[role=tab]')}.find(b=>b.textContent.startsWith(${JSON.stringify(name)}))`);
   panel = () => this.js(`${seen('.panel')}[0]?.innerText??''`);
   field = label => `${seen(`[aria-label="${label}"]`)}[0]`;
@@ -239,7 +252,8 @@ async function words(dir) {
 
   let app = await App.start(dir);
   app.dialogs.push([inDir('words.txt')]);
-  await app.button('Import…');
+  await app.js(`window.channels=[];addEventListener('message',e=>e.data?.odix==='port'&&channels.push([...document.querySelectorAll('.preview iframe')].find(f=>f.contentWindow===e.source)?.src));0`);
+  await app.begin('Import…');
   await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the dialog');
   assert.equal(await app.js(`document.querySelector('dialog .field input').value`), inDir('words project'));
   await app.button('Import');
@@ -311,9 +325,18 @@ async function words(dir) {
   const session = await app.until(() => app.previewSession(), 'the preview');
   const [lx, ly] = await app.js(`(()=>{const r=document.querySelector('a').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()`, session);
   const [fx, fy] = await app.js(`(()=>{const r=document.querySelector('.preview').getBoundingClientRect();return [r.x,r.y]})()`);
+  // The editor listens to the first channel of a page for clicks, so there must be no other.
+  assert.deepEqual(await app.js(`Object.entries(Object.groupBy(window.channels,c=>c)).filter(([,c])=>c.length!==1)`), [], 'one channel for each page');
+  assert(await app.js('window.channels.length>5'));
   await app.clickAt(fx + lx, fy + ly);
   await app.until(async () => (await app.headword()) === 'cat nap' && (await app.picked()) === 'cat nap', 'the linked entry');
   ok('links in the preview');
+
+  // A list that is open closes when the preview is clicked.
+  await app.click(app.field('Filter by status'));
+  await app.until(() => app.js(`!!document.querySelector('select:open')`), 'the open list');
+  await app.click(`document.querySelector('.preview')`);
+  await app.until(() => app.js(`!document.querySelector('select:open')`), 'the closed list');
 
   await app.click(app.field('Filter headwords'));
   await app.type('CAT');
@@ -416,7 +439,7 @@ async function words(dir) {
 const texts = (file, entries) => fs.writeFileSync(file, entries.map(e => `${e}\r\n</>\r\n`).join(''));
 async function importTexts(app, file, count) {
   app.dialogs.push([file]);
-  await app.button('Import…');
+  await app.begin('Import…');
   await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the dialog');
   await app.button('Import');
   await app.until(async () => (await app.js(`${seen('footer')}[0]?.textContent??''`)).startsWith(`${count} entries`), 'the imported entries');
@@ -453,7 +476,7 @@ async function recovery(dir) {
 
   app = await App.start(dir, {profile: 'second'});
   app.dialogs.push(manifest);
-  await app.button('Open…');
+  await app.begin('Open…');
   await app.until(async () => (await app.notice()).includes('Studio ended before'), 'the offer');
   assert.match(await app.notice(), /bee[^]*Template entry_header/);
   await app.picture('recovered');
@@ -619,7 +642,7 @@ async function large(dir) {
   fs.writeFileSync(inDir('many.txt'), Array.from({length: many}, (_, i) => `word ${String(i).padStart(6, '0')}\nt${i}\n</>\n`).join(''));
   const app = await App.start(dir, {scale: 1.25});
   app.dialogs.push([inDir('many.txt')]);
-  await app.button('Import…');
+  await app.begin('Import…');
   await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the dialog');
   await app.button('Import');
   await app.until(() => app.js(`!!document.querySelector('.job progress[value]')`), 'progress', 20000);
@@ -632,9 +655,9 @@ async function large(dir) {
   assert(await app.js(`${seen('.list')}[0].scrollHeight<8100000`));
   // Another project comes into view, and then this one again.
   app.dialogs.push(inDir('All.odixsln'));
-  await app.button('New Solution…');
+  await app.begin('New Solution…');
   await app.until(() => app.js(`!!document.querySelector('.node')`), 'the Solution');
-  await app.button('New project…');
+  await app.begin('New project…');
   await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the dialog');
   await app.type('Second');
   await app.button('Create');
@@ -642,7 +665,7 @@ async function large(dir) {
   await app.click(`document.querySelector('.node')`);
   await app.until(async () => (await app.js(visible)).at(-1) === `word ${many - 1}`, 'the last row again');
   // Also beside a Solution on a scaled screen the buttons fit in one line.
-  assert(await app.js(`${seen('.project-bar')}[0].getBoundingClientRect().height<50`), 'the toolbar is broken into lines');
+  assert(await app.js(`${seen('.toolbar')}[0].getBoundingClientRect().height<50`), 'the toolbar is broken into lines');
   await app.picture('scaled');
   // From the end of the list to a filter without the selected entry: its first rows are shown.
   await app.click(app.field('Filter headwords'));
@@ -698,7 +721,7 @@ async function solution(dir) {
   texts(inDir('words.txt'), Array.from({length: 200}, (_, i) => `word ${String(i).padStart(3, '0')}\r\ntext ${i}`));
   let app = await App.start(dir);
   /** The tree as it is shown: groups, projects and what is marked. */
-  const tree = () => app.js(`[...document.querySelectorAll('.node')].map(n=>'  '.repeat(n.ariaLevel-1)+[...n.children].filter(c=>c.tagName!=='BUTTON').map(c=>c.textContent).join(' ')+(n.classList.contains('current')?' <':''))`);
+  const tree = () => app.js(`[...document.querySelectorAll('.node')].map(n=>'  '.repeat(n.ariaLevel-1)+(n.ariaExpanded?(n.ariaExpanded==='true'?'▾ ':'▸ '):'')+[...n.children].filter(c=>!['BUTTON','svg'].includes(c.tagName)).map(c=>c.className==='dot'?'•':c.textContent).join(' ')+(n.classList.contains('current')?' <':''))`);
   const shows = (lines, what) => app.until(async () => JSON.stringify(await tree()) === JSON.stringify(lines), what).catch(async e => assert.fail(`${e.message}; the tree: ${JSON.stringify(await tree())}`));
   const node = name => `[...document.querySelectorAll('.node')].find(n=>n.ariaLabel===${JSON.stringify(name)})`;
   const menu = async (name, item) => {
@@ -730,11 +753,11 @@ async function solution(dir) {
   await app.open('word 002');
   await app.write(' typed');
   app.dialogs.push(file);
-  await app.button('New Solution…');
+  await app.begin('New Solution…');
   await shows(['words • <'], 'the Solution');
   assert.equal(saved().projects[0].path, 'words project/words.odixproj');
   assert(await app.unsaved());
-  await app.button('New project…');
+  await app.begin('New project…');
   await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the dialog');
   await app.type('Second');
   assert.equal(await app.js(`document.querySelector('dialog .field input').value`), inDir('Second'));
@@ -764,9 +787,9 @@ async function solution(dir) {
   await app.button('Build');
   await app.click(node('Second'));
   await app.button('Build');
-  await app.until(async () => (await app.notice()).includes('Built 1 entries'), 'the second build', 30000);
+  await app.until(async () => (await app.status()).includes('Built 1 entries'), 'the second build', 30000);
   await app.click(node('words'));
-  await app.until(async () => (await app.notice()).includes('Built 200 entries'), 'the first build', 30000);
+  await app.until(async () => (await app.status()).includes('Built 200 entries'), 'the first build', 30000);
   ok('two projects are edited and built side by side');
 
   // Order and groups: with the mouse, the menu and the keyboard. All of it is saved at once.
@@ -849,7 +872,7 @@ async function solution(dir) {
   await shows(['▾ Main', '  words <'], 'the list of the other program');
   assert.equal(await app.js(`document.querySelector('.solution .name').textContent`), 'Theirs');
   app.dialogs.push([inDir('Second', 'Second.odixproj')]);
-  await app.button('Add project or library…');
+  await app.from('Add to the Solution', 'Add project or library…');
   await shows(['▾ Main', '  words <', 'Second'], 'both again');
   ok('changes of another program are taken over');
 
@@ -990,9 +1013,9 @@ async function library(dir) {
   // A new library goes into the Solution and gets its files on its own page.
   await importTexts(app, inDir('a.txt'), 1);
   app.dialogs.push(inDir('All.odixsln'));
-  await app.button('New Solution…');
+  await app.begin('New Solution…');
   await app.until(() => app.js(`!!document.querySelector('.explorer')`), 'the Solution');
-  await app.button('New library…');
+  await app.from('Add to the Solution', 'New library…');
   await app.until(() => app.js(`!!document.querySelector('dialog input')`), 'the dialog');
   await app.type('Shared files');
   await app.picture('library-new');
@@ -1230,7 +1253,7 @@ async function compare(dir) {
   // Another dictionary: a part of it, by a filter.
   await start(['three/plants.txt']);
   await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the question');
-  assert.equal(await app.js(`[...document.querySelectorAll('dialog button')].at(-1).disabled`), true, 'no guess');
+  assert.equal(await app.js(`document.querySelector('dialog .primary').disabled`), true, 'no guess');
   await app.click(`document.querySelectorAll('dialog [type=radio]')[1]`);
   await app.button('Compare');
   await has('Compared as another dictionary.');
@@ -1499,7 +1522,7 @@ async function publish(dir) {
   await says('The profile “draft” makes no full-text index.');
   await quiet();
   await app.button('Build');
-  await says('Built 2 entries');
+  await app.until(async () => (await app.status()).includes('Built 2 entries'), 'the build', 30000);
   await quiet();
   await app.button('Publish anyway');
   await says('Nothing was published: the project was built again meanwhile');
@@ -1571,7 +1594,7 @@ async function phone(dir) {
   texts(inDir('pets.txt'), [PET]);
   const app = await App.start(dir);
   app.dialogs.push(inDir('All.odixsln'));
-  await app.button('New Solution…');
+  await app.begin('New Solution…');
   await app.until(() => app.js(`!!document.querySelector('.explorer')`), 'the Solution');
   await importTexts(app, inDir('words.txt'), 10);
   await app.open('bee');
@@ -1605,7 +1628,7 @@ async function phone(dir) {
   await app.click(`document.querySelector('dialog input[type=checkbox]')`);
   await phone.until(async () => (await phone.inPage(`document.body&&getComputedStyle(document.body).filter`)) === 'none', 'the bright page');
   await app.button('Close');
-  await app.until(() => app.js(`!document.querySelector('dialog')&&document.querySelector('.phone').textContent==='Phone: 1 connected'`), 'the mark in the toolbar');
+  await app.until(() => app.js(`!document.querySelector('dialog')&&document.querySelector('.phone-state')?.textContent==='Phone: 1 connected'`), 'the mark in the bar at the bottom');
   ok('a phone: address, QR code and dark mode');
 
   // Typing reaches the phone, which keeps its place.
@@ -1665,7 +1688,7 @@ async function phone(dir) {
   ok(`a phone: ${Object.keys(probe.attacks).length} attacks held off, except that WebRTC packets ${left.length ? 'left' : 'could leave'}`);
 
   // An empty project comes into view, and then the first one again.
-  await app.button('New project…');
+  await app.begin('New project…');
   await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the dialog');
   await app.type('Empty');
   await app.button('Create');
@@ -1677,7 +1700,7 @@ async function phone(dir) {
   await app.click(`document.querySelector('.phone')`);
   await app.button('Stop the preview on the phone');
   await phone.until(async () => (await phone.says()) === 'The preview was stopped in ODIX Studio.', 'the end on the phone');
-  await app.until(() => app.js(`document.querySelector('.phone').textContent==='Phone…'`), 'the mark gone');
+  await app.until(() => app.js(`!document.querySelector('.phone-state')`), 'the mark gone');
   await assert.rejects(fetch(url));
   // The attack on the window's address is refused by Studio's own policy, which is reported here.
   assert.deepEqual(app.errors.filter(e => !/frame-src http:\/\/odixpage\.localhost/.test(e)), []);

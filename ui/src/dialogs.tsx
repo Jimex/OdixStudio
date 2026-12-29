@@ -21,11 +21,13 @@ export function Dialog({title, action, ready, onSubmit, onClose, children}: {
   return (
     <dialog ref={ref} aria-label={title} onClose={onClose}>
       <form onSubmit={submit}>
-        <h2>{title}</h2>
-        {children}
+        <div className="body">
+          <h2>{title}</h2>
+          {children}
+        </div>
         <div className="buttons">
-          <button type="button" onClick={onClose}>{action ? 'Cancel' : 'Close'}</button>
           {action && <button className="primary" disabled={!ready}>{action}</button>}
+          <button type="button" onClick={onClose}>{action ? 'Cancel' : 'Close'}</button>
         </div>
       </form>
     </dialog>

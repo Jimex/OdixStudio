@@ -1,5 +1,6 @@
 // The Solution: its projects in their groups.
 import {Fragment, type KeyboardEvent, type PointerEvent, type ReactNode, useEffect, useRef, useState} from 'react';
+import {Icon} from './Icon';
 import {Menu, type MenuAt, type MenuItem} from './Menu';
 import type {ProjectItem, SolutionView} from './types';
 
@@ -143,9 +144,11 @@ export function Explorer({solution, current, status, busy, building, does}: {sol
     }
     if (p.moved) setDrag({what: p.what, drop: dropFor(p.what, e)});
   };
-  const up = () => {
-    if (drag?.drop) move(drag.what, drag.drop.parent, drag.drop.before);
-    if (drag?.drop?.mark === 'into' && drag.drop.parent) toggle(drag.drop.parent, false);
+  const up = (e: PointerEvent) => {
+    // Where it is let go counts, also when the last movement isn't drawn yet.
+    const drop = drag && dropFor(drag.what, e);
+    if (drop) move(drag.what, drop.parent, drop.before);
+    if (drop?.mark === 'into' && drop.parent) toggle(drop.parent, false);
     setDrag(null);
   };
   const cancelDrag = () => {
@@ -195,7 +198,7 @@ export function Explorer({solution, current, status, busy, building, does}: {sol
         <button tabIndex={-1} aria-label={`Menu of ${name}`} onPointerDown={e => e.stopPropagation()} onClick={e => {
           e.stopPropagation();
           showMenu(e.currentTarget, itemsOf(n));
-        }}>⋯</button>
+        }}><Icon name="more" /></button>
       </div>
     );
   };
@@ -203,11 +206,12 @@ export function Explorer({solution, current, status, busy, building, does}: {sol
     const s = p.open ? status[p.id] : undefined;
     return row({kind: 'project', id: p.id}, depth, p.title, p.problem ? `${p.problem}\n${p.path}` : p.path, `project${p.id === current ? ' current' : ''}${p.open || p.library ? '' : ' closed'}`, (
       <>
+        <Icon name={p.library ? 'library' : 'book'} />
         <span className="name">{p.title}</span>
         {p.library && !p.problem && <span className="mark">library</span>}
         {p.problem && <span className="mark bad">unavailable</span>}
         {s?.busy && <span className="mark">working</span>}
-        {s?.dirty && <span title="Not saved">•</span>}
+        {s?.dirty && <span className="dot" role="img" aria-label="Not saved" title="Not saved" />}
       </>
     ));
   };
@@ -217,7 +221,7 @@ export function Explorer({solution, current, status, busy, building, does}: {sol
     <>
       {solution.groups.filter(g => g.parent === parent).map(g => (
         <Fragment key={g.id}>
-          {row({kind: 'group', id: g.id}, depth, g.name, g.name, 'group', <><span className="arrow">{closed.has(g.id) ? '▸' : '▾'}</span><span className="name">{g.name}</span></>)}
+          {row({kind: 'group', id: g.id}, depth, g.name, g.name, 'group', <><Icon name={closed.has(g.id) ? 'right' : 'down'} size={12} /><Icon name="folder" /><span className="name">{g.name}</span></>)}
           {!closed.has(g.id) && inside(g.id, depth + 1)}
         </Fragment>
       ))}
@@ -228,25 +232,23 @@ export function Explorer({solution, current, status, busy, building, does}: {sol
     <nav className="explorer" aria-label="Solution">
       <div className="solution" title={solution.path ?? undefined}>
         <span className="name">{solution.name}</span>
-        <button aria-label="Menu of the Solution" onClick={e => showMenu(e.currentTarget, [
+        <button aria-label="Add to the Solution" title="Add a project or a library" onClick={e => showMenu(e.currentTarget, [
+          {text: 'Add project or library…', does: when(!busy, () => does.addProjects(null))},
+          {text: 'New library…', does: when(!busy, does.newLibrary)},
+        ])}><Icon name="plus" /></button>
+        <button aria-label="New group…" title="New group…" onClick={() => does.newGroup(null)} disabled={busy}><Icon name="group" /></button>
+        <button aria-label="Menu of the Solution" title="Rename or close the Solution" onClick={e => showMenu(e.currentTarget, [
           {text: 'Rename…', does: when(!busy, does.renameSolution)},
           {text: 'Close Solution', does: when(!busy, does.closeSolution)},
-        ])}>⋯</button>
-      </div>
-      <div className="adding">
-        <button onClick={() => does.addProjects(null)} disabled={busy}>Add project or library…</button>
-      </div>
-      <div className="adding">
-        <button onClick={() => does.newGroup(null)} disabled={busy}>New group…</button>
-        <button onClick={does.newLibrary} disabled={busy} title="A shared library holds media that several projects use">New library…</button>
-      </div>
-      <div className="adding">
-        <button className="primary" onClick={does.buildAll} disabled={busy || building || !marked} title={`Builds ${marked} of ${projects} projects with the profile “${solution.build_all.profile}”`}>Build All</button>
-        <button onClick={does.buildAllSettings} disabled={busy || !projects} aria-label="Settings of Build All">Settings…</button>
+        ])}><Icon name="more" /></button>
       </div>
       <div className={`tree${drag ? ' dragging' : ''}${drag?.drop && !drag.drop.at ? ' drop-into' : ''}`} role="tree" aria-label="Projects" ref={tree} onPointerMove={moved} onPointerUp={up} onPointerCancel={cancelDrag}>
         {inside(null, 0)}
-        {!solution.projects.length && !solution.groups.length && <p className="hint">No projects yet. Add one, or make one with “New project…” or “Import…”.</p>}
+        {!solution.projects.length && !solution.groups.length && <p className="hint">No projects yet. Add one with the + above, or make one with “New project…” or “Import…” in the File menu.</p>}
+      </div>
+      <div className="all">
+        <button onClick={does.buildAll} disabled={busy || building || !marked} title={`Builds ${marked} of ${projects} projects with the profile “${solution.build_all.profile}”`}><Icon name="build" />Build All</button>
+        <button onClick={does.buildAllSettings} disabled={busy || !projects} aria-label="Settings of Build All" title="Settings of Build All"><Icon name="sliders" /></button>
       </div>
       {menu && <Menu at={menu} onClose={() => setMenu(null)} />}
     </nav>

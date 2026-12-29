@@ -16,6 +16,9 @@ rayon = "1"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Graphics_Dwm"] }
+
 [features]
 # Set by `tauri build`: the interface comes from the program itself.
 custom-protocol = ["tauri/custom-protocol"]

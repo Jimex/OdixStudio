@@ -1,12 +1,15 @@
 // An open project: its list, what is being edited and the preview.
 import {ask} from '@tauri-apps/plugin-dialog';
 import {type ReactNode, type Ref, useCallback, useEffect, useImperativeHandle, useRef, useState} from 'react';
+import {createPortal} from 'react-dom';
 import {api, failure, type Job} from './api';
+import type {Places} from './App';
 import {Check} from './Check';
 import {chooseSource, Compare, inWords, SourceDialog} from './Compare';
 import {NewEntry} from './dialogs';
 import {EntryList, STATUS} from './EntryList';
 import type {Status as PaneStatus} from './Explorer';
+import {Icon} from './Icon';
 import {JobBar, useJob} from './jobs';
 import {useKeep} from './keep';
 import {useLive} from './live';
@@ -52,7 +55,7 @@ const bare = (text: string) => text.replace(/[\r\n]+$/, '');
 type Texts = Record<string, string>;
 const changedParts = (saved: Texts, texts: Texts) => Object.keys(PARTS).filter(p => p in texts && bare(texts[p]) !== saved[p]);
 
-export function ProjectPane({project, first, list, active, shared, onRenamed, onStatus, ref}: {
+export function ProjectPane({project, first, list, active, shared, commands, status: bottom, onRenamed, onStatus, ref}: Places & {
   project: string;
   first: ProjectState;
   list: ListView;
@@ -85,6 +88,8 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
   const [problem, setProblem] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [built, setBuilt] = useState<Generation | null>(null);
+  // Whether what the last build left out was read.
+  const [leftSeen, setLeftSeen] = useState(false);
   const [profile, setProfile] = useState(first.default_profile);
   const [publishing, setPublishing] = useState(false);
   // What was built and has problems, until the author decides, and where the last one was put.
@@ -550,6 +555,7 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
 
   const build = async () => {
     setBuilt(null);
+    setLeftSeen(false);
     if (!(await save())) return;
     try {
       setBuilt(await run('Building', progress => api.build(project, profile, progress)));
@@ -565,6 +571,7 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
     setPublished(null);
     setReady(null);
     setBuilt(null);
+    setLeftSeen(false);
     if (!(await save())) return;
     try {
       const {revision} = await api.state(project);
@@ -640,24 +647,30 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
   const edit = (part: Partial<Draft>) => draftRef.current && setDraft({...draftRef.current, ...part});
   return (
     <>
-      <div className="toolbar project-bar">
-        <button onClick={() => void save()} disabled={!dirty} title="Ctrl+S">Save</button>
-        <button onClick={undo} disabled={!writable || !covered || (!state.undo && !entryDirty)} title={state.undo ? `Undo: ${state.undo}` : 'Nothing to undo'}>Undo</button>
-        <button onClick={redo} disabled={!writable || !covered || !state.redo || entryDirty} title={state.redo ? `Redo: ${state.redo}` : 'Nothing to redo'}>Redo</button>
-        <span className="gap" />
-        <button onClick={() => setAdding(true)} disabled={!writable} title="Ctrl+N">New entry</button>
-        {several ? <button onClick={removeMarked} disabled={!writable || !!job}>Delete {entries(many)}</button>
-          : <button onClick={() => entry && void change(() => api.remove(project, entry.uid))} disabled={!writable || !entry}>Delete entry</button>}
-        <span className="gap" />
-        <select value={profile} onChange={e => setProfile(e.target.value)} aria-label="Build profile">
-          {state.profiles.map(p => <option key={p}>{p}</option>)}
-        </select>
-        <button className="primary" onClick={() => void build()} disabled={!!job} title="Ctrl+Shift+B">Build</button>
-        <button onClick={() => setPublishing(true)} disabled={!!job} title="Check, build, and put the finished files in a folder">Publish…</button>
-        <span className="gap" />
-        <button onClick={() => setSnapshots(true)}>Snapshots…</button>
-        <button onClick={() => void importInto()} disabled={!writable || !!job} title="A newer version of the dictionary, another one, or changes made elsewhere">Import into project…</button>
-      </div>
+      {commands && createPortal(
+        <div className="commands" hidden={!active}>
+          <span className="gap" />
+          <button onClick={() => void save()} disabled={!dirty} title="Save (Ctrl+S)" aria-label="Save"><Icon name="save" /></button>
+          <button onClick={undo} disabled={!writable || !covered || (!state.undo && !entryDirty)} title={state.undo ? `Undo: ${state.undo}` : 'Nothing to undo'} aria-label="Undo"><Icon name="undo" /></button>
+          <button onClick={redo} disabled={!writable || !covered || !state.redo || entryDirty} title={state.redo ? `Redo: ${state.redo}` : 'Nothing to redo'} aria-label="Redo"><Icon name="redo" /></button>
+          <span className="gap" />
+          <button onClick={() => setAdding(true)} disabled={!writable} title="Ctrl+N"><Icon name="plus" />New entry</button>
+          {several ? <button onClick={removeMarked} disabled={!writable || !!job} title={`Delete ${entries(many)}`} aria-label={`Delete ${entries(many)}`}><Icon name="trash" /><span>Delete {entries(many)}</span></button>
+            : <button onClick={() => entry && void change(() => api.remove(project, entry.uid))} disabled={!writable || !entry} title="Delete entry" aria-label="Delete entry"><Icon name="trash" /><span>Delete entry</span></button>}
+          <span className="gap" />
+          <select value={profile} onChange={e => setProfile(e.target.value)} aria-label="Build profile">
+            {state.profiles.map(p => <option key={p}>{p}</option>)}
+          </select>
+          <button className="primary" onClick={() => void build()} disabled={!!job} title="Ctrl+Shift+B"><Icon name="build" />Build</button>
+          <button onClick={() => setPublishing(true)} disabled={!!job} title="Check, build, and put the finished files in a folder"><Icon name="publish" />Publish…</button>
+          <span className="gap" />
+          <button onClick={() => setSnapshots(true)} title="Snapshots: go back to the project as it was" aria-label="Snapshots…"><Icon name="clock" /><span>Snapshots…</span></button>
+          <button onClick={() => void importInto()} disabled={!writable || !!job} title="Import into project: a newer version of the dictionary, another one, or changes made elsewhere" aria-label="Import into project…"><Icon name="into" /><span>Import into project…</span></button>
+        </div>, commands)}
+      {bottom && createPortal(
+        <div className="says" hidden={!active}>
+          {job ? <JobBar job={job} /> : built && <span className="built" title={built.odix}><Icon name="check" size={14} />Built {built.entries.toLocaleString()} entries: <code>{built.odix}</code></span>}
+        </div>, bottom)}
       {!writable && <div className="notice">Another window or program has this project open. You can read it here, but not change it.</div>}
       {recovered.length > 0 && (
         <div className="notice recovered" role="status">
@@ -673,8 +686,8 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
           </span>
         </div>
       )}
-      {problem && <div className="notice error" role="alert">{problem}<button onClick={() => setProblem(null)} aria-label="Close">✕</button></div>}
-      {note && <div className="notice" role="status">{note}<button onClick={() => setNote(null)} aria-label="Close">✕</button></div>}
+      {problem && <div className="notice error" role="alert">{problem}<button onClick={() => setProblem(null)} aria-label="Close"><Icon name="close" /></button></div>}
+      {note && <div className="notice" role="status">{note}<button onClick={() => setNote(null)} aria-label="Close"><Icon name="close" /></button></div>}
       {left.map(l => (
         <div key={l.from} className="notice recovered" role="status">
           <span>
@@ -684,13 +697,10 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
           </span>
         </div>
       ))}
-      {built && (
-        <div className="notice good" role="status">
-          <span>
-            Built {built.entries.toLocaleString()} entries: <code>{built.odix}</code>
-            {built.left_out.length > 0 && ` ${built.left_out.length.toLocaleString()} redirects lead to no entry and were left out: ${built.left_out.slice(0, 5).join(', ')}${built.left_out.length > 5 ? '…' : ''}`}
-          </span>
-          <button onClick={() => setBuilt(null)} aria-label="Close">✕</button>
+      {built && built.left_out.length > 0 && !leftSeen && (
+        <div className="notice" role="status">
+          <span>Built {built.entries.toLocaleString()} entries: <code>{built.odix}</code> {built.left_out.length.toLocaleString()} redirects lead to no entry and were left out: {built.left_out.slice(0, 5).join(', ')}{built.left_out.length > 5 && '…'}</span>
+          <button onClick={() => setLeftSeen(true)} aria-label="Close"><Icon name="close" /></button>
         </div>
       )}
       {ready && <NotYet check={ready.check} busy={!!job} onShow={() => show('check')} onPublish={() => void put(ready.check, ready.to)} onLeave={() => setReady(null)} />}
@@ -699,21 +709,23 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
           <span>Published in <code>{published.folder}</code>. {published.remarks}</span>
           <span className="does">
             <button className="plain" onClick={() => void act(() => api.openPublished(project))}>Open the folder</button>
-            <button onClick={() => setPublished(null)} aria-label="Close">✕</button>
+            <button onClick={() => setPublished(null)} aria-label="Close"><Icon name="close" /></button>
           </span>
         </div>
       )}
-      {job && <JobBar job={job} />}
       <main>
         <aside hidden={tab === 'compare'}>
           <div className="filter">
-            <input ref={filterRef} type="search" value={query} onChange={e => filter(e.target.value, match, status)} placeholder="Filter headwords" aria-label="Filter headwords" aria-invalid={!!filterProblem} title="Ctrl+P" spellCheck={false}
+            <label className="search">
+              <Icon name="search" />
+              <input ref={filterRef} type="search" value={query} onChange={e => filter(e.target.value, match, status)} placeholder="Filter headwords" aria-label="Filter headwords" aria-invalid={!!filterProblem} title="Ctrl+P" spellCheck={false}
               onKeyDown={e => {
                 if (e.key === 'ArrowDown') {
                   e.preventDefault();
                   listRef.current?.focus();
                 }
               }} />
+            </label>
             <select value={match} onChange={e => filter(query, e.target.value as Match, status)} aria-label="How headwords match" title={match === 'regex' ? 'Fits any part of a headword as it is written; ^ and $ are its start and end' : 'Upper and lower case and the like count as in the dictionary’s settings'}>
               {(Object.keys(MATCHES) as Match[]).map(m => <option key={m} value={m}>{MATCHES[m]}</option>)}
             </select>
@@ -753,7 +765,7 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
           {(Object.keys(TABS) as Tab[]).filter(t => t !== 'compare' || comparison).map(t => (
             <button key={t} role="tab" aria-selected={tab === t} onClick={() => openTab(t)}>
               {TABS[t]}
-              {(t === 'entry' ? entryDirty : t === 'templates' ? partsDirty.length > 0 : t === 'settings' && settingsDirty) && <span title="Not saved"> •</span>}
+              {(t === 'entry' ? entryDirty : t === 'templates' ? partsDirty.length > 0 : t === 'settings' && settingsDirty) && <span className="dot" role="img" aria-label="Not saved" title="Not saved" />}
             </button>
           ))}
         </div>
@@ -766,6 +778,9 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
               <option value="none">No status</option>
               {(['draft', 'needs-review', 'done'] as const).map(s => <option key={s} value={s}>{STATUS[s]}</option>)}
             </select>
+          </div>
+          <div className="state" hidden={!draft}>
+            <span className={entryDirty ? 'unsaved' : undefined}>{!writable ? 'Only to read' : entryDirty ? 'Not saved' : 'Saved'}</span>
             {entry && entry.siblings.length > 1 && (
               <span className="order">
                 {place + 1} of {entry.siblings.length}
@@ -773,12 +788,7 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
                 <button onClick={() => move(1)} disabled={!writable || place === entry.siblings.length - 1} title="Show later among the entries of this headword" aria-label="Move down">↓</button>
               </span>
             )}
-            {entryDirty && (
-              <>
-                <span className="unsaved">Not saved</span>
-                <button onClick={() => showEntry(entry, picked?.position ?? null)}>Revert</button>
-              </>
-            )}
+            <button className="revert" onClick={() => entry && showEntry(entry, picked?.position ?? null)} disabled={!entryDirty}><Icon name="undo" />Revert</button>
           </div>
           <div className="text" hidden={!draft}>
             <TextEditor doc={doc} content={state.content} readOnly={!writable} onChange={(text, of) => of === docRef.current && edit({text})} />

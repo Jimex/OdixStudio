@@ -15,9 +15,36 @@ const PLAIN_ABOVE = 500_000;
 
 const LANGUAGE: Record<string, string> = {html: 'html', 'html-compact': 'html', markdown: 'markdown', text: 'plaintext'};
 const dark = matchMedia('(prefers-color-scheme: dark)');
-const followTheme = () => monaco.editor.setTheme(dark.matches ? 'vs-dark' : 'vs');
+/** The colours of `styles.css`; Monaco takes no variables. */
+const theme = (name: string, base: 'vs' | 'vs-dark', c: Record<'back' | 'text' | 'quiet' | 'line' | 'at' | 'accent' | 'tag' | 'name' | 'value', string>) => {
+  const both = (token: string, foreground: string) => ['', '.html'].map(l => ({token: token + l, foreground}));
+  monaco.editor.defineTheme(name, {
+    base,
+    inherit: true,
+    rules: [{token: '', foreground: c.text}, ...both('tag', c.tag), ...both('delimiter', c.tag), ...both('attribute.name', c.name), ...both('attribute.value', c.value), ...both('comment', c.quiet)],
+    colors: {
+      'editor.background': `#${c.back}`,
+      'editor.foreground': `#${c.text}`,
+      'editorGutter.background': `#${c.back}`,
+      'editorLineNumber.foreground': `#${c.quiet}`,
+      'editorLineNumber.activeForeground': `#${c.text}`,
+      'editor.lineHighlightBackground': `#${c.at}`,
+      'editor.lineHighlightBorder': '#00000000',
+      'editor.selectionBackground': `#${c.accent}55`,
+      'editor.inactiveSelectionBackground': `#${c.accent}33`,
+      'editorWidget.background': `#${c.back}`,
+      'editorWidget.border': `#${c.line}`,
+      'focusBorder': `#${c.accent}`,
+    },
+  });
+};
+theme('light', 'vs', {back: 'fcfdfe', text: '1b232c', quiet: '53606d', line: 'd3dbe4', at: 'd9e7f499', accent: '1d5c94', tag: '8c2f55', name: '7a4b00', value: '1d6640'});
+theme('dark', 'vs-dark', {back: '20272f', text: 'e3e8ed', quiet: 'a3aeb9', line: '333d48', at: '29425b99', accent: '7db6e8', tag: 'f0a3b5', name: 'e6c07b', value: '9bd0a5'});
+const followTheme = () => monaco.editor.setTheme(dark.matches ? 'dark' : 'light');
 followTheme();
 dark.addEventListener('change', followTheme);
+
+const LOOK = {guides: {indentation: false}, bracketPairColorization: {enabled: false}, fontFamily: "'Cascadia Code', Consolas, monospace", fontSize: 13, lineHeight: 22};
 
 /** A text to edit. A new object replaces what is in the editor, together with its undo steps. */
 export interface Doc {
@@ -40,7 +67,7 @@ export function TextDiff({mine, theirs}: {mine: string; theirs: string}) {
       wordWrap: 'on',
       diffWordWrap: 'on',
       minimap: {enabled: false},
-      fontSize: 13,
+      ...LOOK,
       scrollBeyondLastLine: false,
       lineNumbersMinChars: 3,
       unicodeHighlight: {ambiguousCharacters: false, invisibleCharacters: true},
@@ -76,10 +103,14 @@ export function TextEditor({doc, content, readOnly, onChange}: {doc: Doc; conten
   useLayoutEffect(() => {
     const e = monaco.editor.create(host.current!, {
       model: null,
+      padding: {top: 10},
+      renderLineHighlight: 'all',
+      overviewRulerBorder: false,
+      hideCursorInOverviewRuler: true,
       automaticLayout: true,
       wordWrap: 'on',
       minimap: {enabled: false},
-      fontSize: 13,
+      ...LOOK,
       scrollBeyondLastLine: false,
       lineNumbersMinChars: 3,
       // Phonetic letters look like others by nature; invisible characters are worth a warning.

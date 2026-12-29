@@ -73,6 +73,14 @@ Speex sounds are decoded to WAV on the way (`speex.rs`), because no browser play
 
 The list lives in memory (`list.rs`), not in SQL queries, and is drawn by a virtualizer of our own (`VirtualList.tsx`, which the redirects, the comparison and the search results use too; several rows can be selected by `selection.ts`): browsers cap the height of an element, lower on scaled screens, so with an ordinary one the last rows of a long list can't be reached.
 
+## The look
+
+- **The colours are variables at the top of `styles.css`,** each for light and dark. Two places can't use them and have to follow by hand: Monaco's themes in `TextEditor.tsx` and the title bar in `src-tauri/src/main.rs` (`colour_title_bar`), which stays the system's own.
+- **The project in view puts its commands and what it does last into the window's two bars** through portals (`Places` in `App.tsx`), because every open project keeps its pane. Whatever a pane puts there must be hidden unless it is `active`.
+- **Progress and finished builds are in the bar at the bottom,** where they move nothing. A `notice` above the panels is for errors, questions and what the author has to read.
+- **A button that shows only a sign has an `aria-label`;** the window test finds it by that. Signs are in `Icon.tsx`.
+- **Drop-down lists are the page's own** (`appearance: base-select`), so `main.tsx` closes them when the window loses the focus to the preview.
+
 ## Style
 
 Follow the ODIX repository: hand-formatted Rust with long lines, no `cargo fmt`, no new clippy warnings. No names or content of real dictionaries anywhere, and no local paths or personal details.
