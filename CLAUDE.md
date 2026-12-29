@@ -58,6 +58,17 @@ Run `node tests/window/run.mjs` after touching any of this, or after updating Ta
 
 Speex sounds are decoded to WAV on the way (`speex.rs`), because no browser plays them. The decoder was compared with the original library on 168 files of every rate, quality and channel count; compare again before updating it, as it is a young crate.
 
+## The preview on a phone
+
+`phone.rs` is a small web server that runs only while the author wants it; `Phone.tsx` is its dialog. Two parties are kept out: others in the network, who don't know the keys in the addresses, and the dictionary's page itself.
+
+- **Two pages, two keys.** The outer page (`SHELL`) is Studio's: it hears of new pages and asks for the entries behind links. The dictionary's page is in a sandboxed frame in it and knows only the key of its own files. It must never learn the outer key or get a way to ask for another entry, because in a browser nothing keeps it from sending out what it knows (WebRTC).
+- **A link is followed only after a real tap,** and at most three times before that tap has worn off.
+- **Every refusal is the same 404.** The server answers only `GET`, and only when it was addressed by number or as `localhost`.
+- **It follows the project in view,** which the interface names (`follow_phone`). This is the one exception to "no current project". It holds no project open.
+- **The page is made when a phone asks,** from what the preview showed last (`shown` in `project.rs`). `BASIC_STYLE` and `DARK_STYLE` are copies from the DictTango app and have to follow it.
+- **Tests use the address for a cable.** Listening on another one makes Windows Firewall ask, which nobody answers in a test.
+
 ## The list
 
 The list lives in memory (`list.rs`), not in SQL queries, and is drawn by a virtualizer of our own (`VirtualList.tsx`, which the redirects, the comparison and the search results use too; several rows can be selected by `selection.ts`): browsers cap the height of an element, lower on scaled screens, so with an ordinary one the last rows of a long list can't be reached.

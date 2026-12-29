@@ -15,6 +15,7 @@ use serde::Serialize;
 use ts_rs::TS;
 
 use crate::media::{copy_files, Listing, MediaFiles, MediaSource};
+use crate::phone::Phone;
 use crate::preview::Preview;
 use crate::project::{Generation, OpenProject, SnapshotInfo};
 use crate::{locked, Result};
@@ -135,6 +136,8 @@ pub struct Studio {
     opening: Mutex<()>,
     /// What was in the libraries when somebody last looked at their pages.
     libraries: Mutex<HashMap<Uuid, Listing>>,
+    /// The preview on a phone, while it is on.
+    pub(crate) phone: Mutex<Option<Phone>>,
 }
 
 impl Studio {
@@ -456,7 +459,7 @@ impl Studio {
         drop(old);
     }
 
-    fn opened(&self, id: Uuid) -> Option<Arc<OpenProject>> {
+    pub(crate) fn opened(&self, id: Uuid) -> Option<Arc<OpenProject>> {
         locked(&self.opened).projects.get(&id).cloned()
     }
 

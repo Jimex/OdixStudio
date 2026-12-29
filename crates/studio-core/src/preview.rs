@@ -90,11 +90,11 @@ pub(crate) fn base_path(project: Uuid) -> String {
     format!("/{project}/")
 }
 
-pub(crate) fn host_page(project: Uuid) -> HostPage {
-    let base = base_path(project);
+/// What Studio adds to a page that is served under `base`, a path that ends with a slash.
+pub(crate) fn host_page(base: &str) -> HostPage {
     HostPage {
         links: LinkMap { resource: Some(format!("{base}res/")), sound: Some(format!("{base}sound/")), entry: Some(format!("{base}entry/")) },
-        extensions: vec![Extension { name: "studio".into(), body_end: SCRIPT.replace("{path}", &base), ..Default::default() }],
+        extensions: vec![Extension { name: "studio".into(), body_end: SCRIPT.replace("{path}", base), ..Default::default() }],
         ..Default::default()
     }
 }

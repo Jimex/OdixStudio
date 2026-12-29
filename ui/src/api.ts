@@ -1,7 +1,7 @@
 // The backend's commands. Every one about a project names it: the backend has no current project.
 import {Channel, invoke} from '@tauri-apps/api/core';
 import type {
-  BuildStep, BulkDone, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, FoundRow, FoundTexts, FoundView, Generation, Group, Imported, ImportResult, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, ProjectState, PublishCheck, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Row, Rows, Search, Settings, SnapshotInfo,
+  BuildStep, BulkDone, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, FoundRow, FoundTexts, FoundView, Generation, Group, Imported, ImportResult, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, PhoneAddress, PhoneView, ProjectState, PublishCheck, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Row, Rows, Search, Settings, SnapshotInfo,
   SolutionView, SourceLook, SourceRelation, Status, TemplateText, Unsaved,
 } from './types';
 
@@ -144,6 +144,16 @@ export const api = {
   compared: (project: string, redirects: boolean, group: Group, query: string, how: Match) => invoke<ComparedList>('compared', {project, redirects, group, query, how}),
   comparedRows: (project: string, gen: number, start: number, count: number) => invoke<ComparedRow[] | null>('compared_rows', {project, gen, start, count}),
   comparedTexts: (project: string, gen: number, row: number) => invoke<ComparedTexts | null>('compared_texts', {project, gen, row}),
+  // The preview on a phone.
+  /** Where a phone in the same network might reach this computer, the likeliest first. */
+  phoneAddresses: () => invoke<PhoneAddress[]>('phone_addresses'),
+  /** `ip` is null for a phone on a cable. If the preview is on, it starts anew with other keys. */
+  startPhone: (ip: string | null, dark: boolean, inView: string | null) => invoke<PhoneView>('start_phone', {ip, dark, inView}),
+  stopPhone: () => invoke<void>('stop_phone'),
+  phone: () => invoke<PhoneView | null>('phone'),
+  followPhone: (inView: string | null) => invoke<void>('follow_phone', {inView}),
+  setPhoneDark: (dark: boolean) => invoke<void>('set_phone_dark', {dark}),
+
   comparedPreview: (project: string, gen: number, row: number) => invoke<string | null>('compared_preview', {project, gen, row}),
   /** `ranges` are the first and last rows of what is chosen for. Null when the list is an older one. */
   choose: (project: string, gen: number, ranges: [number, number][], choice: Choice) => invoke<Chosen | null>('choose', {project, gen, ranges, choice}),

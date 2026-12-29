@@ -109,6 +109,12 @@
     "allow-compared-preview",
     "allow-choose",
     "allow-import-compared",
-    "allow-end-comparison"
+    "allow-end-comparison",
+    "allow-phone-addresses",
+    "allow-start-phone",
+    "allow-stop-phone",
+    "allow-phone",
+    "allow-follow-phone",
+    "allow-set-phone-dark"
   ]
 }

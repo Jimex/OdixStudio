@@ -25,6 +25,8 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .toolbar { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--line); flex: none; }
 .toolbar .gap { width: 10px; }
 .toolbar button { white-space: nowrap; }
+.toolbar .phone { margin-left: auto; }
+.toolbar .phone.on { border-color: var(--accent); background: var(--picked); }
 .notice { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid var(--line); background: light-dark(#fff6da, #433a1d); max-height: 30vh; overflow: auto; flex: none; user-select: text; }
 .notice.error { background: light-dark(#fbe3e0, #502824); }
 .notice.good { background: light-dark(#e2f1e3, #213d25); }
@@ -187,4 +189,8 @@ dialog .choices { height: 40vh; border-top: 1px solid var(--line); padding-top: 
 .choice button { border: 0; background: none; padding: 0; }
 dialog .choice label.check { display: flex; margin: 0; padding: 2px 0; overflow-wrap: anywhere; }
 dialog .files span { display: block; overflow-wrap: anywhere; }
+dialog p { margin: 10px 0; }
+dialog .qr { display: block; width: 220px; margin: 0 auto; }
+dialog .copy { display: flex; gap: 8px; align-items: center; }
+dialog .copy code { flex: 1; padding: 4px 8px; background: var(--field); border: 1px solid var(--line); border-radius: 4px; overflow-wrap: anywhere; user-select: text; }
 dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }

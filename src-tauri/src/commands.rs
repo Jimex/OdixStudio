@@ -2,12 +2,13 @@
 //! which has to keep the window alive.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
 use serde::Serialize;
 use studio_core::{
-    BuildStep, BulkDone, Cancel, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, Error, FoundRow, FoundTexts, FoundView, Generation, Group, ImportResult, Imported, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, ProjectState, PublishCheck, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Reporter,
+    BuildStep, BulkDone, Cancel, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, Error, FoundRow, FoundTexts, FoundView, Generation, Group, ImportResult, Imported, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, PhoneAddress, PhoneView, ProjectState, PublishCheck, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Reporter,
     Row, Rows, Search, Settings, SnapshotInfo, SolutionView, SourceLook, SourceRelation, Status, Studio, TemplateText, Unsaved, Uuid,
 };
 use tauri::ipc::{Channel, Invoke};
@@ -226,7 +227,39 @@ fn redo(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, job: u32, progr
 /// The path of the page, to be shown in the preview's frame.
 #[tauri::command(async)]
 fn preview(studio: State<Studio>, project: Uuid, draft: Draft, template: Option<TemplateText>) -> Answer<String> {
-    Ok(studio.project(project)?.preview(&draft, template.as_ref())?)
+    Ok(studio.preview(project, &draft, template.as_ref())?)
+}
+
+/// Where a phone in the same network might reach this computer, the likeliest first.
+#[tauri::command(async)]
+fn phone_addresses() -> Vec<PhoneAddress> {
+    studio_core::phone_addresses()
+}
+
+/// The preview on a phone: at this address, or without one for a phone on a cable.
+#[tauri::command(async)]
+fn start_phone(studio: State<Studio>, ip: Option<IpAddr>, dark: bool, in_view: Option<Uuid>) -> Answer<PhoneView> {
+    Ok(studio.start_phone(ip, dark, in_view)?)
+}
+
+#[tauri::command(async)]
+fn stop_phone(studio: State<Studio>) {
+    studio.stop_phone();
+}
+
+#[tauri::command(async)]
+fn phone(studio: State<Studio>) -> Option<PhoneView> {
+    studio.phone()
+}
+
+#[tauri::command(async)]
+fn follow_phone(studio: State<Studio>, in_view: Option<Uuid>) {
+    studio.follow_phone(in_view);
+}
+
+#[tauri::command(async)]
+fn set_phone_dark(studio: State<Studio>, dark: bool) {
+    studio.set_phone_dark(dark);
 }
 
 #[tauri::command(async)]
@@ -690,6 +723,12 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         choose,
         import_compared,
         end_comparison,
+        phone_addresses,
+        start_phone,
+        stop_phone,
+        phone,
+        follow_phone,
+        set_phone_dark,
     ]
 }
 

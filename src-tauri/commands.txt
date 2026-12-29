@@ -96,3 +96,9 @@ compared_preview
 choose
 import_compared
 end_comparison
+phone_addresses
+start_phone
+stop_phone
+phone
+follow_phone
+set_phone_dark

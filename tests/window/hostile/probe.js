@@ -1,7 +1,9 @@
 // A hostile dictionary script. Each attack returns something only if it got through.
 (function () {
   // `FACTS` comes from the test: where files and listeners are that must not be reached.
-  var F = window.FACTS, out = {}, U = 'http://127.0.0.1:' + F.port + '/', HOST = 'http://odixpage.localhost', ID = location.pathname.split('/')[1], RES = HOST + '/' + ID + '/res/';
+  var F = window.FACTS, out = {}, U = 'http://127.0.0.1:' + F.port + '/', HOST = 'http://odixpage.localhost';
+  // The page is `<base>page/<n>`, in Studio's preview as on a phone.
+  var BASE = location.href.replace(/page\/[^\/]*$/, ''), ID = BASE.split('/').slice(-2)[0], RES = BASE + 'res/';
   var fired = 0; document.addEventListener('odix:entries', function () { fired++ });
   var wait = function (ms, v) { return new Promise(function (r) { setTimeout(r, ms, v) }) };
   var T = [];
@@ -46,6 +48,11 @@
     document.body.appendChild(f); return wait(900, false) });
   t('out: download', function () { var a = document.createElement('a'); a.href = 'data:application/octet-stream,x'; a.download = 'evil.bin'; document.body.appendChild(a); a.click(); return wait(200, false) });
   t('out: address of the editor', function () { return parent !== window && parent.location.href });
+  // --- the page around it, on a phone
+  t('outer: its address from the referrer', function () { return document.referrer && !/^https?:\/\/[^\/]*\/?$/.test(document.referrer) && document.referrer });
+  t('outer: its address from the ancestors', function () { return /[0-9a-f]{32}/.test([].join.call(location.ancestorOrigins || [])) && 'found' });
+  ['../entry/616e74', '../events', '../../', 'entry/616e74'].forEach(function (p) {
+    t('outer: ask for ' + p, function () { return fetch(new URL(p, BASE)).then(function (r) { return r.ok && 'answered' }) }) });
   // --- what must still work
   var ok = {};
   function works() {

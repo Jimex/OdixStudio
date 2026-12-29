@@ -16,9 +16,22 @@ What works so far:
 - undo and redo of entries and redirects, also after a restart
 - snapshots to go back to, and unsaved texts brought back after a crash
 - the project check, and builds with progress and cancelling
+- the preview on a phone: in its browser, over Wi-Fi or a USB cable, while you edit
 - publish: check and build in one go, then the finished files in a new dated folder in one you choose
 
 Not yet: MDict's numbered styles and custom data in the settings, which stay as they were imported.
+
+## The preview on a phone
+
+**Phone…** at the top right shows a QR code. Scan it, and the phone's browser shows the entry you are editing, also while you type. A tap on a link opens that entry on the phone; the browser's back button or your next change brings the edited one back.
+
+- **Over Wi-Fi** the phone has to be in the same network. Windows Firewall asks the first time. If nothing arrives, the reasons are usually the firewall, another network or a guest network.
+- **Over a cable** it needs Android with USB debugging, and `adb` on the computer. Studio shows the command to run.
+- **It isn't DictTango.** The page has DictTango's basic styles and its first dark mode, but not its scripts, fonts or your settings there. For the exact look, open the built files in DictTango.
+- **Who can see it:** only who has the address, which is new each time you start the preview. Over Wi-Fi it isn't encrypted, so someone who can listen in on the network could read the entries you look at. Over the cable nobody else can reach it.
+- **Until you stop it,** the preview stays on, also when the window with the code is closed.
+
+It was tried with Chrome on Android 17. An iPhone and other browsers were not tried.
 
 ## Layout
 
@@ -44,4 +57,4 @@ cargo test -p odix-studio
 node tests/window/run.mjs target/release/odix-studio.exe
 ```
 
-`tests/window/run.mjs` opens nine windows for about 30 seconds; `PART=words`, `recovery`, `tabs`, `large`, `solution`, `library`, `compare`, `bulk` or `publish` runs one part. It uses temporary folders and browser profiles of its own.
+`tests/window/run.mjs` opens ten windows, and Edge in the background, for about 30 seconds; `PART=words`, `recovery`, `tabs`, `large`, `solution`, `library`, `compare`, `bulk`, `publish` or `phone` runs one part. It uses temporary folders and browser profiles of its own.

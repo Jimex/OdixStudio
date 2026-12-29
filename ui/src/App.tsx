@@ -8,6 +8,7 @@ import {Explorer, type ExplorerActions, type Status} from './Explorer';
 import {JobBar, useJob} from './jobs';
 import {LibraryPage} from './Library';
 import {useLive} from './live';
+import {connected, PhoneDialog, usePhone} from './Phone';
 import {type ProjectHandle, ProjectPane} from './ProjectPane';
 import {Recover} from './Snapshots';
 import type {ListView, ProjectState, SnapshotInfo, SolutionView} from './types';
@@ -80,6 +81,8 @@ export function App() {
   const [damaged, setDamaged] = useState<{path: string; problem: string; snapshots: SnapshotInfo[]; retry: () => Promise<void>} | null>(null);
   // Goes up when files of a library were changed, for the projects that show them.
   const [shared, setShared] = useState(0);
+  const [phone, setPhone] = usePhone(current);
+  const [phoneAsked, setPhoneAsked] = useState(false);
   const {job, run} = useJob();
   // Build All goes on beside everything else.
   const all = useJob();
@@ -409,6 +412,7 @@ export function App() {
         <button onClick={() => void chooseSources()} disabled={!!job}>Import…</button>
         <span className="gap" />
         <button onClick={() => void newSolution()} disabled={!!job} title={solution && !solution.path ? 'A Solution holds several projects. The open project is the first one in it.' : 'A Solution holds several projects.'}>New Solution…</button>
+        {(solution || phone) && <button className={phone ? 'phone on' : 'phone'} onClick={() => setPhoneAsked(true)} title="Shows the preview in a phone’s browser">{phone ? `Phone: ${connected(phone.phones)}` : 'Phone…'}</button>}
       </header>
       {problem && <div className="notice error" role="alert">{problem}<button onClick={() => setProblem(null)} aria-label="Close">✕</button></div>}
       {notes.length > 0 && <div className="notice" role="status"><span>{notes.map(n => <div key={n}>{n}</div>)}</span><button onClick={() => setNotes([])} aria-label="Close">✕</button></div>}
@@ -435,6 +439,7 @@ export function App() {
       )}
       {built && <BuildAllPanel run={built} job={all.job} onOpen={does.open} onClose={() => setBuilt(null)} />}
       {dialog()}
+      {phoneAsked && <PhoneDialog phone={phone} current={current} onChange={setPhone} onClose={() => setPhoneAsked(false)} />}
       {damaged && <Recover problem={damaged.problem} snapshots={damaged.snapshots} onRecover={name => void recover(damaged, name)} onClose={() => {
         setDamaged(null);
         setProblem(damaged.problem);

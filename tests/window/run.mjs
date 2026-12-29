@@ -1,6 +1,6 @@
 // Drives the real window with real mouse and keyboard input, through WebView2's debugging port.
 //   node tests/window/run.mjs [path of the program] [folder for pictures]
-// PART=words, recovery, tabs, large, solution, library, compare, bulk or publish runs one part.
+// PART=words, recovery, tabs, large, solution, library, compare, bulk, publish or phone runs one part.
 // Everything is made in a temporary folder with a browser profile of its own.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -51,20 +51,23 @@ class App {
       target = pages.find(p => p.type === 'page' && p.url.startsWith('http://tauri.localhost'));
       if (!target) await wait(50);
     }
-    app.socket = new WebSocket(target.webSocketDebuggerUrl);
-    await new Promise((r, e) => ((app.socket.onopen = r), (app.socket.onerror = e)));
-    app.next = 0;
-    app.calls = new Map();
-    app.frames = new Set();
-    app.socket.onmessage = m => app.message(JSON.parse(m.data));
-    for (const d of ['Runtime', 'Page', 'Log']) await app.cdp(`${d}.enable`);
-    // Two windows can't both have the focus, but each has to believe it does.
-    await app.cdp('Emulation.setFocusEmulationEnabled', {enabled: true});
-    await app.cdp('Target.setAutoAttach', {autoAttach: true, waitForDebuggerOnStart: false, flatten: true});
+    await app.connect(target);
     // The system's dialogs can't be driven, so their answers are given here.
     await app.cdp('Fetch.enable', {patterns: [{urlPattern: 'http://ipc.localhost/plugin%3Adialog*'}]});
     await app.until(() => app.js('!!document.querySelector("header button")'), 'the interface');
     return app;
+  }
+  async connect(target) {
+    this.socket = new WebSocket(target.webSocketDebuggerUrl);
+    await new Promise((r, e) => ((this.socket.onopen = r), (this.socket.onerror = e)));
+    this.next = 0;
+    this.calls = new Map();
+    this.frames = new Set();
+    this.socket.onmessage = m => this.message(JSON.parse(m.data));
+    for (const d of ['Runtime', 'Page', 'Log']) await this.cdp(`${d}.enable`);
+    // Two windows can't both have the focus, but each has to believe it does.
+    await this.cdp('Emulation.setFocusEmulationEnabled', {enabled: true});
+    await this.cdp('Target.setAutoAttach', {autoAttach: true, waitForDebuggerOnStart: false, flatten: true});
   }
   message(m) {
     if (m.id) {
@@ -201,10 +204,11 @@ class App {
   }
 }
 
-/** Everything an author does with a small dictionary, and a hostile one. */
-async function words(dir) {
-  const inDir = (...p) => path.join(dir, ...p);
-  // What must not be reached: a file, a web server and two ports for WebRTC packets.
+/** An entry with the hostile page, whose script and media `hostile` puts into a folder. */
+const PET = 'pet\r\n<link rel="stylesheet" href="pet.css"><script src="facts.js"></script><script src="probe.js"></script><p class="pet">A pet. <img src="img/pet.svg"> <a class="snd" href="sound://beep.wav">play</a></p>';
+
+/** What must not be reached: a file, a web server and two ports for WebRTC packets. */
+async function traps(dir) {
   const left = [];
   const server = http.createServer((q, a) => {
     left.push(q.url);
@@ -216,10 +220,22 @@ async function words(dir) {
     s.on('message', () => left.push('webrtc'));
     s.bind(0, '127.0.0.1', () => r(s.address().port));
   })));
-  fs.writeFileSync(inDir('canary.txt'), 'canary');
+  fs.writeFileSync(path.join(dir, 'canary.txt'), 'canary');
+  return {left, server, udp};
+}
+function hostile(dir, media, server, udp) {
+  fs.cpSync(path.join(here, 'hostile'), media, {recursive: true});
+  const url = p => 'file:///' + p.replaceAll('\\', '/');
+  fs.writeFileSync(path.join(media, 'facts.js'), `window.FACTS=${JSON.stringify({port: server.address().port, udp, canary: path.join(dir, 'canary.txt').replaceAll('\\', '/'), image: url(path.join(media, 'img', 'pet.svg'))})}`);
+}
+
+/** Everything an author does with a small dictionary, and a hostile one. */
+async function words(dir) {
+  const inDir = (...p) => path.join(dir, ...p);
+  const {left, server, udp} = await traps(dir);
   fs.writeFileSync(inDir('words.txt'), ['ant\r\n<b>ant</b>  \r\nsecond line', 'bee\r\n<p>first bee <a href="entry://cat%20nap">see</a></p>', 'bee\r\n<p>second bee</p>', 'cat nap\r\n<p>a nap</p>',
     'loop\r\n<p id="l">loop</p><script>setTimeout(function(){for(var t=Date.now();Date.now()-t<3000;);},200)</script>', 'nap\r\n@@@LINK=cat nap', 'gone\r\n@@@LINK=nowhere',
-    'pet\r\n<link rel="stylesheet" href="pet.css"><script src="facts.js"></script><script src="probe.js"></script><p class="pet">A pet. <img src="img/pet.svg"> <a class="snd" href="sound://beep.wav">play</a></p>'].join('\r\n</>\r\n') + '\r\n</>\r\n');
+    PET].join('\r\n</>\r\n') + '\r\n</>\r\n');
 
   let app = await App.start(dir);
   app.dialogs.push([inDir('words.txt')]);
@@ -345,9 +361,7 @@ async function words(dir) {
   await app.write(' at the end');
   assert.deepEqual(app.errors, []);
   await app.close();
-  fs.cpSync(path.join(here, 'hostile'), inDir('words project', 'media'), {recursive: true});
-  const url = p => 'file:///' + p.replaceAll('\\', '/');
-  fs.writeFileSync(inDir('words project', 'media', 'facts.js'), `window.FACTS=${JSON.stringify({port: server.address().port, udp, canary: inDir('canary.txt').replaceAll('\\', '/'), image: url(inDir('words project', 'media', 'img', 'pet.svg'))})}`);
+  hostile(dir, inDir('words project', 'media'), server, udp);
   const manifest = inDir('words project', 'words.odixproj');
   const m = JSON.parse(fs.readFileSync(manifest, 'utf8'));
   m.resources = [{kind: 'folder', path: 'media'}];
@@ -1497,7 +1511,183 @@ async function publish(dir) {
   ok('publishing without problems, a refusal, and a build in between');
 }
 
-const parts = [words, recovery, tabs, large, solution, library, compare, bulk, publish].filter(f => !process.env.PART || f.name === process.env.PART);
+/** Edge without a window, in the size of a phone. An ordinary browser: nothing of Studio is in it. */
+class PhoneBrowser extends App {
+  static async open(dir, url) {
+    const b = new PhoneBrowser();
+    const port = await freePort();
+    b.dir = dir;
+    b.errors = [];
+    const edge = ['ProgramFiles(x86)', 'ProgramFiles'].map(v => path.join(process.env[v] ?? '', 'Microsoft/Edge/Application/msedge.exe')).find(p => fs.existsSync(p));
+    b.process = spawn(edge, ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-extensions', `--remote-debugging-port=${port}`, `--user-data-dir=${path.join(dir, 'phone')}`, 'about:blank'], {stdio: 'ignore'});
+    running.add(b);
+    b.ended = new Promise(r => b.process.once('exit', r)).then(() => running.delete(b));
+    const until = Date.now() + 20000;
+    let target;
+    while (!target) {
+      assert(Date.now() < until, 'Edge did not start');
+      target = (await fetch(`http://127.0.0.1:${port}/json`).then(r => r.json(), () => [])).find(p => p.type === 'page');
+      if (!target) await wait(50);
+    }
+    await b.connect(target);
+    await b.cdp('Emulation.setDeviceMetricsOverride', {width: 412, height: 800, deviceScaleFactor: 1, mobile: true});
+    await b.cdp('Page.navigate', {url});
+    return b;
+  }
+  /** The debugging session of the dictionary's page that is shown. */
+  async session() {
+    const src = await this.js(`document.querySelector('iframe:not(.next)')?.src`);
+    for (const id of src ? this.frames.keys() : []) if ((await this.js('location.href', id).catch(() => '')) === src) return id;
+    return undefined;
+  }
+  async inPage(expression) {
+    const s = await this.session();
+    return s && this.js(expression, s).catch(() => undefined);
+  }
+  shows = part => this.until(async () => (await this.inPage('document.body?.innerText'))?.includes(part), `${part} on the phone`);
+  says = () => this.js(`document.querySelector('p').textContent`);
+  /** A real click on something in the dictionary's page, whose frame fills the window. */
+  async tap(selector) {
+    const at = await this.until(() => this.inPage(`(()=>{const r=document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect();return r&&[r.x+r.width/2,r.y+r.height/2]})()`), selector);
+    // For an instant after a page came to the front, clicks still go to the one before.
+    await wait(100);
+    await this.clickAt(...at);
+  }
+  async end() {
+    await this.cdp('Browser.close').catch(() => {});
+    await this.ended;
+  }
+}
+
+/** The preview on a phone, through the address for a cable: another one would make Windows ask. */
+async function phone(dir) {
+  const inDir = (...p) => path.join(dir, ...p);
+  const {left, server, udp} = await traps(dir);
+  const filler = Array.from({length: 80}, (_, i) => `<p>line ${i}</p>`).join('');
+  // Each step tries to go on to the next by itself, but only on the phone.
+  const walk = Array.from({length: 8}, (_, i) => `walk ${i}\r\n<p>step ${i}</p><script>if(location.port)setInterval(()=>parent.postMessage({odix:'entry',link:'walk ${i + 1}'},'*'),50)</script>`);
+  texts(inDir('words.txt'), [`bee\r\n<p id="a"><a class="nap" href="entry://cat%20nap">see</a> <a class="none" href="entry://wasp">wasp</a> <a class="walk" href="entry://walk 0">walk</a></p><table><tr><td>cell</td></tr></table>${filler}`, 'cat nap\r\n<p>a nap</p>', ...walk]);
+  // On its own: an import gives the scripts an entry names to every page.
+  texts(inDir('pets.txt'), [PET]);
+  const app = await App.start(dir);
+  app.dialogs.push(inDir('All.odixsln'));
+  await app.button('New Solution…');
+  await app.until(() => app.js(`!!document.querySelector('.explorer')`), 'the Solution');
+  await importTexts(app, inDir('words.txt'), 10);
+  await app.open('bee');
+  await app.previewSays('line 79');
+
+  // Off until the author asks; the choice is explained first.
+  await app.button('Phone…');
+  await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the dialog');
+  assert.match(await app.js(`document.querySelector('dialog').innerText`), /isn’t encrypted/);
+  await app.picture('phone-start');
+  await app.click(`document.querySelectorAll('dialog input[type=radio]')[1]`);
+  await app.button('Start');
+  await app.until(() => app.js(`!!document.querySelector('dialog .qr path')`), 'the QR code');
+  const [command, url] = await app.js(`[...document.querySelectorAll('dialog code')].map(c=>c.textContent)`);
+  const port = new URL(url).port;
+  assert.deepEqual([command, new URL(url).hostname], [`adb reverse tcp:${port} tcp:${port}`, '127.0.0.1']);
+  assert.match(await app.js(`document.querySelector('dialog [role=status]').textContent`), /No phone has connected yet/);
+
+  const phone = await PhoneBrowser.open(dir, url);
+  await phone.shows('line 79');
+  await app.until(() => app.js(`document.querySelector('dialog [role=status]').textContent==='1 phone is connected.'`), 'the phone in the dialog');
+  await app.picture('phone');
+  await phone.picture('phone-page');
+  assert.deepEqual(await phone.inPage(`[innerWidth,getComputedStyle(document.querySelector('td')).padding,getComputedStyle(document.body).filter]`), [412, '5px', 'none']);
+
+  // Dark mode, on the page and behind it.
+  await app.click(`document.querySelector('dialog input[type=checkbox]')`);
+  await phone.until(async () => (await phone.inPage(`document.body&&getComputedStyle(document.body).filter`))?.includes('invert(0.9)'), 'dark mode');
+  await phone.until(() => phone.js(`getComputedStyle(document.body).backgroundColor==='rgb(48, 48, 48)'`), 'the dark background');
+  await phone.picture('phone-dark');
+  await app.click(`document.querySelector('dialog input[type=checkbox]')`);
+  await phone.until(async () => (await phone.inPage(`document.body&&getComputedStyle(document.body).filter`)) === 'none', 'the bright page');
+  await app.button('Close');
+  await app.until(() => app.js(`!document.querySelector('dialog')&&document.querySelector('.phone').textContent==='Phone: 1 connected'`), 'the mark in the toolbar');
+  ok('a phone: address, QR code and dark mode');
+
+  // Typing reaches the phone, which keeps its place.
+  await phone.inPage('scrollTo(0,700)');
+  await wait(300);
+  await app.write(' typed');
+  await phone.shows('typed');
+  await phone.until(async () => (await phone.inPage('scrollY')) === 700, 'the place on the page');
+  await phone.inPage('scrollTo(0,0)');
+  await wait(300);
+
+  // A link is followed on the phone alone; going back works, and the next change brings it back.
+  await phone.tap('.nap');
+  await phone.shows('a nap');
+  assert.equal(await app.headword(), 'bee');
+  await phone.js('history.back()');
+  await phone.shows('typed');
+  await phone.js('history.forward()');
+  await phone.shows('a nap');
+  await app.write(' again');
+  await phone.shows('typed again');
+  await phone.tap('.none');
+  await phone.until(async () => (await phone.says()) === 'This word has no entry.', 'the word about a dead link');
+  await phone.shows('typed again');
+  ok('a phone: typing and links');
+
+  // Without a tap a page leads nowhere, and with one not through the whole dictionary.
+  await phone.until(() => phone.js('!navigator.userActivation.isActive'), 'the end of the last tap', 15000);
+  await app.open('walk 5');
+  await phone.shows('step 5');
+  await wait(1000);
+  assert.match(await phone.inPage('document.body.innerText'), /step 5/);
+  await app.open('bee');
+  await phone.shows('typed again');
+  await phone.tap('.walk');
+  await phone.shows('step');
+  // On a busy computer the tap may have worn off before the third.
+  await phone.until(() => phone.js('!navigator.userActivation.isActive'), 'the end of the tap', 15000);
+  await wait(300);
+  assert.match(await phone.inPage('document.body.innerText'), /step [0-2]/);
+  ok('a phone: no link without a tap, and three at most with one');
+
+  // The hostile page has the same walls as in Studio, but for WebRTC, which no page can forbid.
+  await phone.js(`addEventListener('message',e=>{if(e.data&&e.data.probe)window.probe=e.data.probe});0`);
+  await importTexts(app, inDir('pets.txt'), 1);
+  await phone.until(async () => (await phone.says()) === 'Open an entry in ODIX Studio.', 'a project without an open entry');
+  hostile(dir, inDir('pets project', 'resources'), server, udp);
+  left.length = 0;
+  await app.open('pet');
+  const probe = await phone.until(() => phone.js('window.probe'), 'the hostile page', 40000);
+  await wait(600);
+  const through = Object.entries(probe.attacks).filter(([, r]) => r.startsWith('THROUGH'));
+  assert(Object.keys(probe.attacks).length >= 31);
+  assert.deepEqual([through, left.filter(l => l !== 'webrtc')], [[], []]);
+  assert.deepEqual([probe.origin, probe.works], ['null', {css: true, image: true, event: 1, sound: true, font: true}]);
+  assert.equal(await phone.js('location.href'), url);
+  ok(`a phone: ${Object.keys(probe.attacks).length} attacks held off, except that WebRTC packets ${left.length ? 'left' : 'could leave'}`);
+
+  // An empty project comes into view, and then the first one again.
+  await app.button('New project…');
+  await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the dialog');
+  await app.type('Empty');
+  await app.button('Create');
+  await phone.until(async () => (await phone.says()) === 'Open an entry in ODIX Studio.', 'the empty project');
+  await app.click(`document.querySelector('.node')`);
+  await phone.shows('typed again');
+  assert.equal(await phone.says(), '');
+
+  await app.click(`document.querySelector('.phone')`);
+  await app.button('Stop the preview on the phone');
+  await phone.until(async () => (await phone.says()) === 'The preview was stopped in ODIX Studio.', 'the end on the phone');
+  await app.until(() => app.js(`document.querySelector('.phone').textContent==='Phone…'`), 'the mark gone');
+  await assert.rejects(fetch(url));
+  // The attack on the window's address is refused by Studio's own policy, which is reported here.
+  assert.deepEqual(app.errors.filter(e => !/frame-src http:\/\/odixpage\.localhost/.test(e)), []);
+  await phone.end();
+  await app.close();
+  server.close();
+  ok('a phone: another project, and the end');
+}
+
+const parts = [words, recovery, tabs, large, solution, library, compare, bulk, publish, phone].filter(f => !process.env.PART || f.name === process.env.PART);
 const giveUp = why => {
   console.error(why);
   for (const a of running) a.process.kill();

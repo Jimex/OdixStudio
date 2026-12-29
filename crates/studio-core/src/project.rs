@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime};
 
+use odix_core::HostPage;
 use odix_project::build::{self, BuildOptions, Built};
 use odix_project::bulk::{link_words, links_to, Links};
 use odix_project::library::LibraryFile;
@@ -307,6 +308,15 @@ pub struct OpenProject {
     /// The newest pages with their numbers. The one before may still be loading.
     pages: Mutex<Vec<(u64, String)>>,
     page_count: AtomicU64,
+    /// What the newest page of the entry in the editor was made from.
+    shown: Mutex<Option<Arc<Shown>>>,
+}
+
+/// Entries as the preview shows them, with a template part that isn't saved yet.
+struct Shown {
+    uid: Uuid,
+    entries: Vec<(u32, String, String)>,
+    template: Option<TemplateText>,
 }
 
 impl OpenProject {
@@ -344,6 +354,7 @@ impl OpenProject {
             view: Mutex::new(View { gen: 1, query: Query::all(), status: None, rows }),
             views: AtomicU64::new(1),
             pages: Mutex::default(),
+            shown: Mutex::default(),
             page_count: AtomicU64::new(0),
             project: Mutex::new(project),
         })
@@ -625,12 +636,45 @@ impl OpenProject {
                 entries.push((number(d.uid, &d.headword), d.headword.clone(), d.text.clone()));
             }
         }
-        Ok(self.show_page(&entries, template))
+        let path = self.show_page(&entries, template);
+        *locked(&self.shown) = Some(Arc::new(Shown { uid: d.uid, entries, template: template.cloned() }));
+        Ok(path)
+    }
+
+    fn render(&self, entries: &[(u32, String, String)], template: Option<&TemplateText>, host: &HostPage) -> String {
+        self.renderer.read().unwrap_or_else(|e| e.into_inner()).page(entries, template.map(|t| (t.part.as_str(), t.text.as_str())), host)
+    }
+
+    /// The entry the preview shows.
+    pub(crate) fn shown(&self) -> Option<Uuid> {
+        locked(&self.shown).as_ref().map(|s| s.uid)
+    }
+
+    /// The page the preview shows, as another place would show it.
+    pub(crate) fn shown_page(&self, host: &HostPage) -> Option<String> {
+        let shown = locked(&self.shown).clone()?;
+        Some(self.render(&shown.entries, shown.template.as_ref(), host))
+    }
+
+    /// The entry a link leads to and its page, from what is saved.
+    pub(crate) fn linked_page(&self, link: &str, host: &HostPage) -> Result<Option<(Uuid, String)>> {
+        let Some(uid) = self.find_link(link)? else { return Ok(None) };
+        let mut entries = Vec::new();
+        {
+            let project = locked(&self.project);
+            let index = self.index.read().unwrap_or_else(|e| e.into_inner());
+            let db = project.db();
+            let Some(e) = db.entry(uid)? else { return Ok(None) };
+            for e in db.entries_of(&e.headword)? {
+                entries.push((index.number(e.uid, &e.headword).unwrap_or(index.len()) as u32, e.headword, db.text(e.uid)?.unwrap_or_default()));
+            }
+        }
+        Ok(Some((uid, self.render(&entries, None, host))))
     }
 
     /// Makes a page and returns the path it is served under.
     fn show_page(&self, entries: &[(u32, String, String)], template: Option<&TemplateText>) -> String {
-        let page = self.renderer.read().unwrap_or_else(|e| e.into_inner()).page(entries, template.map(|t| (t.part.as_str(), t.text.as_str())), &host_page(self.id));
+        let page = self.render(entries, template, &host_page(&base_path(self.id)));
         let n = self.page_count.fetch_add(1, Ordering::SeqCst) + 1;
         let mut pages = locked(&self.pages);
         pages.push((n, page));
@@ -648,6 +692,11 @@ impl OpenProject {
                 None => Preview::missing(),
             };
         }
+        self.serve_media(path)
+    }
+
+    /// Answers a request for `res/<path>` or `sound/<path>`.
+    pub(crate) fn serve_media(&self, path: &str) -> Preview {
         let media = self.media.read().unwrap_or_else(|e| e.into_inner()).clone();
         match path.strip_prefix("res/").or_else(|| path.strip_prefix("sound/")).and_then(|p| media.read(&format!("res://{p}"))) {
             Some((path, body)) => {

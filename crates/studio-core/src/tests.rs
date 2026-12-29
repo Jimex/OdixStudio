@@ -212,7 +212,7 @@ fn the_preview_is_the_page_of_the_built_file() {
     let odix = Odix::open(Path::new(&built.odix)).unwrap();
     let ids: Vec<u32> = odix.lookup("Bee").unwrap().iter().map(|h| h.entry_id).filter(|&i| odix.headword(i).unwrap() == "Bee").collect();
     assert_eq!(ids.len(), 2);
-    assert_eq!(got, odix.page_content(&ids).unwrap().assemble(&crate::preview::host_page(p.id())));
+    assert_eq!(got, odix.page_content(&ids).unwrap().assemble(&crate::preview::host_page(&crate::preview::base_path(p.id()))));
     for part in [&format!("href=\"{base}res/a.css\""), &format!("src=\"{base}res/b.png\""), &format!("href=\"{base}entry/ant\""), &format!("href=\"{base}sound/b.mp3\""), "Bee in Ex &lt;1&gt;"] {
         assert!(got.contains(part), "{part} is not in {got}");
     }
@@ -1195,4 +1195,250 @@ fn large_changes_read_the_list_again() {
     p.undo(&NoJob).unwrap();
     p.undo(&NoJob).unwrap();
     assert!(p.list().first[0].1 == "w0000" && p.index_is_right());
+}
+
+/// What the phone preview's server answers to a request sent just as it is: the head and the body.
+fn ask(port: u16, request: &str) -> (String, Vec<u8>) {
+    use std::io::Read;
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
+    s.write_all(request.as_bytes()).unwrap();
+    let mut all = Vec::new();
+    let _ = s.read_to_end(&mut all);
+    let end = all.windows(4).position(|w| w == b"\r\n\r\n").map_or(all.len(), |i| i + 4);
+    let body = all.split_off(end);
+    (String::from_utf8(all).unwrap(), body)
+}
+
+fn get(port: u16, path: &str, more: &str) -> (String, String) {
+    let (head, body) = ask(port, &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n{more}\r\n"));
+    (head, String::from_utf8(body).unwrap())
+}
+
+/// The open connection over which a phone hears of new pages.
+struct Events(std::io::BufReader<std::net::TcpStream>);
+
+impl Events {
+    fn open(port: u16, shell: &str) -> Events {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
+        s.write_all(format!("GET {shell}events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes()).unwrap();
+        Events(std::io::BufReader::new(s))
+    }
+    /// The next page it is told of, or nothing when it is told that the preview was stopped.
+    fn next(&mut self) -> Option<serde_json::Value> {
+        use std::io::BufRead;
+        loop {
+            let mut line = String::new();
+            assert!(self.0.read_line(&mut line).unwrap() > 0, "the connection ended without a word");
+            if line == "event: stop\n" {
+                return None;
+            }
+            if let Some(d) = line.strip_prefix("data: ") {
+                return Some(serde_json::from_str(d).unwrap());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_phone_is_shown_the_entry_in_the_editor_and_nothing_else() {
+    let dir = Dir::new();
+    let studio = Studio::default();
+    studio.new_solution(&dir.join("all.odixsln")).unwrap();
+    let id = studio.create_project(&dir.join("first"), "Example", true).unwrap().project;
+    let other_id = studio.create_project(&dir.join("other"), "Other", true).unwrap().project;
+    let (p, other) = (studio.project(id).unwrap(), studio.project(other_id).unwrap());
+    let new = |p: &OpenProject, headword: &str, text: &str| {
+        let d = Draft { text: text.into(), ..draft(p, p.add(headword).unwrap().entry.unwrap().uid) };
+        p.save(&d).unwrap();
+        d.uid
+    };
+    let ant = new(&p, "ant", "<img src=\"/a.png\"> <a href=\"entry://bee\">x</a>");
+    let bee = new(&p, "bee", "a saved bee");
+    new(&p, "bee", "another bee");
+    p.add_redirect("Biene \u{e9}", RedirectTarget::Headword("bee".into())).unwrap();
+    let cat = new(&other, "cat", "secret cat");
+    dir.write("first/resources/a.css", "0123456789");
+    p.media();
+    let show = |text: &str| studio.preview(id, &Draft { text: text.into(), ..draft(&p, ant) }, None).unwrap();
+
+    // Before it is on, a preview tells nobody.
+    show("nobody looks");
+    assert_eq!(studio.phone(), None);
+    let view = studio.start_phone(None, false, None).unwrap();
+    assert_eq!(studio.phone().as_ref(), Some(&view));
+    assert_eq!((view.ip, view.dark, view.phones), (None, false, 0));
+    let (port, url) = (view.port, view.url);
+    let shell = url.strip_prefix(&format!("http://127.0.0.1:{port}")).unwrap().to_owned();
+    assert_eq!(shell.len(), 34);
+
+    // The outer page, before anything is shown.
+    let (head, body) = get(port, &shell, "");
+    assert!(head.starts_with("HTTP/1.1 200 OK\r\n") && head.contains("frame-ancestors 'none'") && head.contains("Referrer-Policy: no-referrer"), "{head}");
+    let nonce = head.split("'nonce-").nth(1).unwrap().split('\'').next().unwrap();
+    assert!(body.contains(&format!("<script nonce=\"{nonce}\">")) && !body.contains("{nonce}"));
+    assert_ne!(get(port, &shell, "").0, head, "the nonce is new each time");
+    let mut events = Events::open(port, &shell);
+    assert_eq!(events.next().unwrap(), serde_json::json!({"n": 0, "path": null, "entry": null, "dark": false}));
+    assert_eq!(studio.phone().unwrap().phones, 1);
+
+    // A project that comes into view shows the entry in its editor. An unsaved text reaches the
+    // phone, with links to the phone's own address.
+    studio.follow_phone(Some(id));
+    let told = events.next().unwrap();
+    assert_eq!((told["n"].as_u64(), told["entry"].as_str()), (Some(1), Some(ant.to_string().as_str())));
+    assert!(get(port, told["path"].as_str().unwrap(), "").1.contains("nobody looks"));
+    let path = show("<b>new</b> <img src=\"/a.css\">");
+    let studios = String::from_utf8(studio.serve(&path).body).unwrap();
+    let told = events.next().unwrap();
+    let path = told["path"].as_str().unwrap().to_owned();
+    let base = path.strip_suffix("page/2").unwrap();
+    let (head, body) = get(port, &path, "");
+    assert!(head.contains(&format!("Content-Security-Policy: sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' http://127.0.0.1:{port}{base};")), "{head}");
+    assert!(body.contains("<b>new</b>") && body.contains(&format!("src=\"{base}res/a.css\"")) && body.contains("border-collapse:collapse"), "{body}");
+    // Apart from the address and the basic styles it is the page of Studio's preview.
+    assert_eq!(body.replace(base, &format!("/{id}/")).replace(crate::phone::BASIC_STYLE, ""), studios);
+    // The dictionary's page never learns the outer key.
+    assert!(!body.contains(shell.trim_matches('/')) && !head.contains(shell.trim_matches('/')));
+
+    // Media, whole and in parts.
+    let media = format!("{base}res/a.css");
+    let (head, body) = get(port, &media, "");
+    assert!(head.contains("Content-Type: text/css") && head.contains("Access-Control-Allow-Origin: *") && body == "0123456789", "{head}");
+    for (range, status, part, got) in [("0-3", "206", "bytes 0-3/10", "0123"), ("8-", "206", "bytes 8-9/10", "89"), ("-2", "206", "bytes 8-9/10", "89"), ("5-99", "206", "bytes 5-9/10", "56789"), ("10-", "416", "bytes */10", "")] {
+        let (head, body) = get(port, &media, &format!("Range: bytes={range}\r\n"));
+        assert!(head.starts_with(&format!("HTTP/1.1 {status} ")) && head.contains(&format!("Content-Range: {part}\r\n")) && body == got, "{range}: {head}{body}");
+    }
+    for range in ["bytes=0-1,3-4", "bytes=4-2", "bytes=x-", "lines=0-1", "bytes=-0"] {
+        assert_eq!(get(port, &media, &format!("Range: {range}\r\n")).1, "0123456789", "{range}");
+    }
+
+    // Everything else gets one and the same answer.
+    studio.preview(other_id, &draft(&other, cat), None).unwrap();
+    let nothing = get(port, "/", "");
+    assert!(nothing.0.starts_with("HTTP/1.1 404"));
+    let wrong = "0".repeat(32);
+    let inner = base.split('/').nth(1).unwrap();
+    let outer = shell.trim_matches('/');
+    let mut paths = vec![
+        format!("/{outer}"), format!("/{wrong}/"), format!("/{outer}/x"), format!("/{outer}/../"), format!("/{outer}/{id}/page/1"), format!("/{inner}/"), format!("/{inner}/events"), format!("/{inner}/{id}/"),
+        format!("{base}page/0"), format!("{base}page/3"), format!("{base}page/x"), format!("{base}page/l1"), format!("{base}res/../../example.odixproj"), format!("{base}res/..%2f..%2fexample.odixproj"), format!("{base}entry/bee"), format!("{base}entry/626565"), format!("/{inner}/entry/626565"), format!("/{outer}/entry/bee"), format!("/{outer}/entry/62656"),
+        // Another open project, and Studio's own address for this one.
+        format!("/{inner}/{other_id}/page/1"), format!("/{id}/page/1"), format!("/{id}/res/a.css"),
+    ];
+    paths.extend((0..32).map(|i| format!("/{}/", outer.char_indices().map(|(n, c)| if n == i { if c == '0' { '1' } else { '0' } } else { c }).collect::<String>())));
+    for path in paths {
+        assert_eq!(get(port, &path, ""), nothing, "{path}");
+    }
+    // Neither do other methods, nor other names for this address.
+    for method in ["POST", "HEAD", "PUT", "OPTIONS", "DELETE"] {
+        assert!(ask(port, &format!("{method} {shell} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")).0.starts_with("HTTP/1.1 404"), "{method}");
+    }
+    for (host, right) in [("localhost", true), ("192.168.0.9:80", true), ("[::1]:80", true), ("example.com", false), ("localhost.example.com", false), ("localhost:1;x", false), ("127.0.0.1.example.com:80", false), ("", false)] {
+        assert_eq!(ask(port, &format!("GET {shell} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")).0.starts_with("HTTP/1.1 200"), right, "{host}");
+    }
+    // What isn't HTTP, or never ends, gets no answer at all, and the server goes on.
+    for bad in ["\0\u{1}\u{2}\r\n\r\n".to_owned(), "GET\r\n\r\n".into(), format!("GET /{} HTTP/1.1\r\n", "a".repeat(20_000))] {
+        assert_eq!(ask(port, &bad).0, "");
+    }
+    // A body isn't taken for a second request.
+    let hidden = format!("GET {shell} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let (_, body) = ask(port, &format!("POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{hidden}", hidden.len()));
+    assert_eq!(body, b"not found");
+    // Two requests over one connection.
+    let (_, both) = ask(port, &format!("GET {media} HTTP/1.1\r\nHost: localhost\r\n\r\nGET {media} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"));
+    assert_eq!(String::from_utf8(both).unwrap().matches("0123456789").count(), 2);
+
+    // Links: all entries of the headword as they are saved, also behind a redirect.
+    let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    let follow = |link: &str| serde_json::from_str::<serde_json::Value>(&get(port, &format!("{shell}entry/{}", hex(link)), "").1).unwrap();
+    for link in ["bee", "bee#part", "Biene%20%C3%A9", "Biene \u{e9}/"] {
+        let to = follow(link);
+        assert_eq!(to["entry"], bee.to_string(), "{link}");
+        let (head, body) = get(port, to["path"].as_str().unwrap(), "");
+        assert!(head.contains("sandbox allow-scripts") && body.contains("a saved bee") && body.contains("another bee") && body.contains(base), "{link}: {body}");
+    }
+    for link in ["wasp", "", "cat"] {
+        assert_eq!(follow(link), serde_json::Value::Null, "{link}");
+    }
+    // The page of the editor is still there, and Studio's own preview knows nothing of it.
+    assert!(get(port, &path, "").1.contains("<b>new</b>"));
+
+    // A phone that was busy hears only of the newest page; one that comes later does too.
+    for i in 0..5 {
+        show(&format!("text {i}"));
+    }
+    assert_eq!(Events::open(port, &shell).next().unwrap()["n"], 7);
+    while events.next().unwrap()["n"] != 7 {}
+    for n in [7, 4] {
+        assert!(get(port, &format!("{base}page/{n}"), "").1.contains("text 4"), "{n}: a page that came too late is the newest one");
+    }
+
+    // Dark mode makes the same page anew, with the colours turned.
+    assert!(!get(port, &format!("{base}page/7"), "").1.contains("invert("));
+    studio.set_phone_dark(true);
+    studio.set_phone_dark(true);
+    let told = events.next().unwrap();
+    assert_eq!((told["n"].as_u64(), told["dark"].as_bool()), (Some(8), Some(true)));
+    let dark = get(port, told["path"].as_str().unwrap(), "").1;
+    assert!(dark.contains("text 4") && dark.find("invert(").unwrap() > dark.find("border-collapse").unwrap());
+    let to = follow("bee");
+    assert!(to["dark"] == true && get(port, to["path"].as_str().unwrap(), "").1.contains("invert("));
+
+    // Another project comes into view: the first one's files are gone, its changes aren't told, and
+    // its pages can't be had under the other's address.
+    studio.follow_phone(Some(other_id));
+    let told = events.next().unwrap();
+    let others = told["path"].as_str().unwrap().strip_suffix("page/9").unwrap().to_owned();
+    assert!(others.contains(&other_id.to_string()) && get(port, &format!("{others}page/9"), "").1.contains("secret cat"));
+    assert_eq!((get(port, &media, ""), get(port, &format!("{others}page/l5"), "")), (nothing.clone(), nothing.clone()));
+    assert_eq!(follow("bee"), serde_json::Value::Null);
+    show("typed in the background");
+    assert_eq!(Events::open(port, &shell).next().unwrap()["n"], 9);
+    // A closed project isn't kept open for the phone.
+    let weak = Arc::downgrade(&other);
+    drop(other);
+    studio.close_project(other_id).unwrap();
+    assert!(weak.upgrade().is_none());
+    assert_eq!(Events::open(port, &shell).next().unwrap()["path"], serde_json::Value::Null);
+    studio.follow_phone(None);
+    assert_eq!(events.next().unwrap()["path"], serde_json::Value::Null);
+
+    // Stopping ends the connections, and nothing listens any more.
+    let at = std::time::Instant::now();
+    studio.stop_phone();
+    assert!(events.next().is_none() && at.elapsed() < std::time::Duration::from_secs(3));
+    assert!(std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), std::time::Duration::from_secs(3)).is_err());
+    // The next time all keys are others.
+    let again = studio.start_phone(None, true, Some(id)).unwrap();
+    assert!(again.dark && !again.url.contains(outer) && studio.phone().is_some());
+}
+
+/// Read back as a phone's camera would, though without its difficulties.
+#[test]
+fn the_qr_code_is_drawn_as_it_was_made() {
+    let studio = Studio::default();
+    let view = studio.start_phone(None, false, None).unwrap();
+    let code = qrcodegen::QrCode::encode_text(&view.url, qrcodegen::QrCodeEcc::Medium).unwrap();
+    let mut drawn = vec![vec![false; code.size() as usize]; code.size() as usize];
+    for run in view.qr.path.split('M').skip(1) {
+        let numbers: Vec<usize> = run.split(|c: char| !c.is_ascii_digit()).filter(|n| !n.is_empty()).map(|n| n.parse().unwrap()).collect();
+        let [x, y, width, 1, back] = numbers[..] else { panic!("{run}") };
+        assert_eq!(back, x);
+        drawn[y][x..x + width].fill(true);
+    }
+    assert_eq!(view.qr.size, code.size());
+    for (y, row) in drawn.iter().enumerate() {
+        for (x, &dark) in row.iter().enumerate() {
+            assert_eq!(dark, code.get_module(x as i32, y as i32), "{x} {y}");
+        }
+    }
+}
+
+#[test]
+fn addresses_for_a_phone_are_in_a_network() {
+    for a in crate::phone_addresses() {
+        assert!(a.ip.is_ipv4() && !a.ip.is_loopback() && !a.name.is_empty());
+    }
 }

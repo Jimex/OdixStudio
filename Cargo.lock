@@ -1539,6 +1539,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "if-addrs"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66e27d2dfde140aa27f47efd755d684f7149e8144084b1ccca0c09870b1fca05"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "indexmap"
 version = "1.9.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2553,6 +2563,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae"
 
 [[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
+
+[[package]]
 name = "quick-xml"
 version = "0.42.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3139,6 +3155,9 @@ name = "studio-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "getrandom 0.3.4",
+ "httparse",
+ "if-addrs",
  "memchr",
  "odix-core",
  "odix-project",
@@ -3146,6 +3165,7 @@ dependencies = [
  "odix-workspace",
  "ogg",
  "oxideav-speex",
+ "qrcodegen",
  "rayon",
  "regex",
  "serde",

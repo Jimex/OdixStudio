@@ -261,6 +261,28 @@ draft: number, needs_review: number,
  */
 no_full_text: boolean, };
 
+export type PhoneAddress = { ip: string, name: string, };
+
+export type QrCode = { 
+/**
+ * Its width in squares, without the margin.
+ */
+size: number, 
+/**
+ * The dark squares as the path of an SVG image.
+ */
+path: string, };
+
+export type PhoneView = { 
+/**
+ * This computer's address, or `null` for a phone on a cable.
+ */
+ip: string | null, port: number, url: string, qr: QrCode, dark: boolean, 
+/**
+ * How many are connected.
+ */
+phones: number, };
+
 export type ProjectItem = { id: string, 
 /**
  * Whether it is a shared library and not a project. It can't be opened or built.
