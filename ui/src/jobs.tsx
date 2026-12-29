@@ -14,7 +14,7 @@ const PHASES: Record<string, string> = {
   verify: 'Checking the result',
 };
 
-interface Running {
+export interface Running {
   id: number;
   title: string;
   progress: JobProgress | null;

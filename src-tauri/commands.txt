@@ -12,6 +12,8 @@ remove_group
 add_project
 move_project
 locate_project
+set_build_all
+build_all
 remove_project
 close_project
 open_member

@@ -6,13 +6,14 @@ What works so far:
 
 - create, open and import projects
 - Solutions (`.odixsln`): several projects open side by side, in groups and in an order of your own; a project can also be opened alone
+- Build All: the projects of a Solution one after another, while you go on editing
 - browse and filter the entries; edit headword, text, status and order with a live preview, which also plays Speex sounds
 - redirects, the shared templates, media sources and the dictionary's settings
 - undo and redo of entries and redirects, also after a restart
 - snapshots to go back to, and unsaved texts brought back after a crash
 - the project check, and builds with progress and cancelling
 
-Not yet: building all projects of a Solution at once; MDict's numbered styles and custom data in the settings, which stay as they were imported.
+Not yet: MDict's numbered styles and custom data in the settings, which stay as they were imported.
 
 ## Layout
 

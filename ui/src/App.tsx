@@ -2,6 +2,7 @@ import {getCurrentWindow} from '@tauri-apps/api/window';
 import {ask, open, save as chooseFile} from '@tauri-apps/plugin-dialog';
 import {memo, type RefObject, useEffect, useRef, useState} from 'react';
 import {api, failure} from './api';
+import {BuildAllPanel, BuildAllSettings, type BuildRun} from './BuildAll';
 import {ChooseGroup, fileName, ImportProject, NameDialog, NewProject, parent} from './dialogs';
 import {Explorer, type ExplorerActions, type Status} from './Explorer';
 import {JobBar, useJob} from './jobs';
@@ -44,7 +45,8 @@ type Asked =
   | {kind: 'new-group'; parent: string | null}
   | {kind: 'rename-group'; id: string; name: string}
   | {kind: 'rename-solution'; name: string}
-  | {kind: 'choose-group'; project: string};
+  | {kind: 'choose-group'; project: string}
+  | {kind: 'build-all'};
 
 interface Hooks {
   handles: Map<string, ProjectHandle>;
@@ -75,6 +77,10 @@ export function App() {
   const [asked, setAsked] = useState<Asked | null>(null);
   const [damaged, setDamaged] = useState<{path: string; problem: string; snapshots: SnapshotInfo[]; retry: () => Promise<void>} | null>(null);
   const {job, run} = useJob();
+  // Build All goes on beside everything else.
+  const all = useJob();
+  const building = useRef(false);
+  const [built, setBuilt] = useState<BuildRun | null>(null);
   const hooks = useRef<Hooks>({handles: new Map(), renamed: () => {}, status: () => {}});
   hooks.current.renamed = () => void refresh();
   hooks.current.status = (id, s) => setStatus({...statusRef.current, [id]: s});
@@ -114,6 +120,14 @@ export function App() {
     }
     return true;
   };
+  /** The same for everything that is open. */
+  const leaveAll = async () => {
+    if (building.current) {
+      setProblem('Build All is still running. Wait for it or cancel it first.');
+      return false;
+    }
+    return leave(panesRef.current.map(p => p.id));
+  };
   const drop = (id: string) => {
     const rest = panesRef.current.filter(p => p.id !== id);
     setPanes(rest);
@@ -146,9 +160,10 @@ export function App() {
   /** Opens another Solution, or a project alone, after saving everything that is open. */
   const enter = async (f: () => Promise<{solution: SolutionView; project?: string}>, path?: string, retried = false) => {
     if (!retried) clear();
-    if (!(await leave(panesRef.current.map(p => p.id)))) return;
+    if (!(await leaveAll())) return;
     try {
       const r = await f();
+      setBuilt(null);
       setPanes([]);
       setStatus({});
       setCurrent(null);
@@ -285,6 +300,27 @@ export function App() {
     }
   };
 
+  /** Builds the marked projects, with what was typed until now. */
+  const buildAll = async () => {
+    if (building.current) return;
+    building.current = true;
+    setProblem(null);
+    try {
+      if (!(await leave(panesRef.current.map(p => p.id)))) return;
+      await refresh();
+      const {projects, build_all: {profile}} = solutionRef.current!;
+      const waiting = projects.filter(p => p.build_all).map(p => ({project: p.id, title: p.title, path: p.path, state: 'waiting' as const, built: null, problem: null}));
+      setBuilt({profile, steps: waiting, running: true});
+      const steps = await all.run('Build All', progress => api.buildAll(s => setBuilt(b => b?.running ? {...b, steps: b.steps.map(x => (x.project === s.project ? s : x))} : b), progress));
+      setBuilt({profile, steps, running: false});
+    } catch (e) {
+      setBuilt(null);
+      fail(e);
+    } finally {
+      building.current = false;
+    }
+  };
+
   const does: ExplorerActions = {
     open: id => {
       if (!job || panesRef.current.some(p => p.id === id)) void show(id);
@@ -305,10 +341,13 @@ export function App() {
     newGroup: parent => setAsked({kind: 'new-group', parent}),
     renameGroup: id => setAsked({kind: 'rename-group', id, name: solutionRef.current!.groups.find(g => g.id === id)!.name}),
     chooseGroup: project => setAsked({kind: 'choose-group', project}),
+    buildAll: () => void buildAll(),
+    buildAllSettings: () => setAsked({kind: 'build-all'}),
     renameSolution: () => setAsked({kind: 'rename-solution', name: solutionRef.current!.name}),
     closeSolution: async () => {
       clear();
-      if (!(await leave(panesRef.current.map(p => p.id)))) return;
+      if (!(await leaveAll())) return;
+      setBuilt(null);
       setPanes([]);
       setStatus({});
       setCurrent(null);
@@ -345,6 +384,8 @@ export function App() {
         return <NameDialog title="Rename the group" action="Rename" name={asked.name} onClose={onClose} onName={name => answer(() => api.renameGroup(asked.id, name))} />;
       case 'rename-solution':
         return <NameDialog title="Rename the Solution" hint="Its file keeps its name." action="Rename" name={asked.name} onClose={onClose} onName={name => answer(() => api.renameSolution(name))} />;
+      case 'build-all':
+        return <BuildAllSettings solution={solution!} onClose={onClose} onSave={(profile, stop, marks) => answer(() => api.setBuildAll(profile, stop, marks))} />;
       case 'choose-group':
         return <ChooseGroup solution={solution!} project={asked.project} onClose={onClose} onChoose={group => answer(() => api.moveProject(asked.project, group, null))} />;
     }
@@ -363,7 +404,7 @@ export function App() {
       {job && <JobBar job={job} />}
       {solution ? (
         <div className="workspace">
-          {solution.path && <Explorer key={solution.path} solution={solution} current={current} status={status} busy={!!job} does={does} />}
+          {solution.path && <Explorer key={solution.path} solution={solution} current={current} status={status} busy={!!job} building={!!all.job} does={does} />}
           {panes.map(p => <Held key={p.key} pane={p} active={p.id === current} hooks={hooks} />)}
           {!current && !job && <p className="empty">{solution.projects.length ? 'Choose a project from the Solution.' : 'This Solution has no projects yet.'}</p>}
         </div>
@@ -380,6 +421,7 @@ export function App() {
           ))}
         </div>
       )}
+      {built && <BuildAllPanel run={built} job={all.job} onOpen={does.open} onClose={() => setBuilt(null)} />}
       {dialog()}
       {damaged && <Recover problem={damaged.problem} snapshots={damaged.snapshots} onRecover={name => void recover(damaged, name)} onClose={() => {
         setDamaged(null);

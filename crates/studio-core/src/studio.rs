@@ -7,13 +7,13 @@ use std::sync::{Arc, Mutex};
 use odix_project::import::{import, ImportOptions};
 use odix_project::{snapshot, Error, Manifest, Project, Uuid};
 use odix_tools::job::Job;
-use odix_workspace::solution::EXTENSION;
-use odix_workspace::{State, Workspace};
+use odix_workspace::solution::{Item, OnError, EXTENSION};
+use odix_workspace::{Outcome, State, Workspace};
 use serde::Serialize;
 use ts_rs::TS;
 
 use crate::preview::Preview;
-use crate::project::{OpenProject, SnapshotInfo};
+use crate::project::{Generation, OpenProject, SnapshotInfo};
 use crate::{locked, Result};
 
 #[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
@@ -30,6 +30,41 @@ pub struct ProjectItem {
     /// Whether it isn't where the Solution says.
     pub missing: bool,
     pub open: bool,
+    /// Whether Build All builds it.
+    pub build_all: bool,
+    /// The names of its build profiles, as far as it can be read.
+    pub profiles: Vec<String>,
+}
+
+/// How Build All builds.
+#[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
+pub struct BuildAllSettings {
+    pub profile: String,
+    /// Whether the rest is left alone after a project that can't be built.
+    pub stop_on_error: bool,
+}
+
+#[derive(Serialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum StepState {
+    Building,
+    Built,
+    Failed,
+    /// Not tried or not finished, because an earlier one failed or Build All was cancelled.
+    Skipped,
+}
+
+/// How far Build All is with a project.
+#[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
+pub struct BuildStep {
+    #[ts(type = "string")]
+    pub project: Uuid,
+    pub title: String,
+    pub path: String,
+    pub state: StepState,
+    pub built: Option<Generation>,
+    /// Why it failed.
+    pub problem: Option<String>,
 }
 
 #[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
@@ -48,6 +83,7 @@ pub struct SolutionView {
     pub path: Option<String>,
     pub groups: Vec<GroupItem>,
     pub projects: Vec<ProjectItem>,
+    pub build_all: BuildAllSettings,
 }
 
 /// A new project, which is open now.
@@ -179,6 +215,41 @@ impl Studio {
     /// Says where a project is now, after its folder was moved.
     pub fn locate_project(&self, id: Uuid, manifest: &Path) -> Result<SolutionView> {
         self.change(|w| w.locate(id, manifest))
+    }
+
+    /// Sets how Build All builds, and for some projects whether it builds them.
+    pub fn set_build_all(&self, profile: &str, stop_on_error: bool, marks: &[(Uuid, bool)]) -> Result<SolutionView> {
+        let profile = named(profile)?;
+        self.change(|w| {
+            w.edit(|s| {
+                s.build_all.profile = profile.into();
+                s.build_all.on_error = if stop_on_error { OnError::Stop } else { OnError::Continue };
+                for (id, build) in marks {
+                    s.projects.iter_mut().filter(|p| p.id == *id).for_each(|p| p.build_all = *build);
+                }
+            })
+        })
+    }
+
+    /// Builds the marked projects of the Solution as they are saved, open or not, one after another.
+    /// `seen` hears when a project's turn comes and what became of it. The Solution and its projects
+    /// can be changed meanwhile. Cancelling is no error: what was built before stays.
+    pub fn build_all(&self, job: &dyn Job, seen: &dyn Fn(BuildStep)) -> Result<Vec<BuildStep>> {
+        // Another program may have changed the list.
+        self.solution();
+        let w = saved(&locked(&self.opened))?.clone();
+        if !w.solution().projects.iter().any(|p| p.build_all) {
+            return Err(Error::Invalid("no project is marked for Build All".into()));
+        }
+        let mut steps = Vec::new();
+        w.build_all(None, job, &mut |item, outcome| {
+            let step = step(&w, item, outcome);
+            if outcome.is_some() {
+                steps.push(step.clone());
+            }
+            seen(step);
+        });
+        Ok(steps)
     }
 
     /// Takes a project off the list and closes it. Its files stay as they are.
@@ -337,13 +408,46 @@ impl Studio {
         drop(o);
         let projects = w.solution().projects.iter().map(|p| {
             let (path, state) = (w.manifest_path(p), w.state(p));
-            let title = if let State::Available(m) = &state { m.dictionary.title.clone() } else { stem(&path) };
-            let path = path.display().to_string();
-            ProjectItem { id: p.id, title, path, group: p.group.clone(), problem: problem(&state, &p.kind), missing: matches!(state, State::Missing | State::Other(_)), open: open.contains(&p.id) }
+            let profiles = if let State::Available(m) = &state { m.profiles.keys().cloned().collect() } else { Vec::new() };
+            ProjectItem {
+                id: p.id,
+                title: title(&state, &path),
+                path: path.display().to_string(),
+                group: p.group.clone(),
+                problem: problem(&state, &p.kind),
+                missing: matches!(state, State::Missing | State::Other(_)),
+                open: open.contains(&p.id),
+                build_all: p.build_all,
+                profiles,
+            }
         });
         let groups = w.solution().groups.iter().map(|g| GroupItem { id: g.id.clone(), name: g.name.clone(), parent: g.parent.clone() });
-        Ok(SolutionView { name: w.solution().name.clone(), path: w.path().map(|p| p.display().to_string()), groups: groups.collect(), projects: projects.collect() })
+        let b = &w.solution().build_all;
+        Ok(SolutionView {
+            name: w.solution().name.clone(),
+            path: w.path().map(|p| p.display().to_string()),
+            groups: groups.collect(),
+            projects: projects.collect(),
+            build_all: BuildAllSettings { profile: b.profile.clone(), stop_on_error: b.on_error == OnError::Stop },
+        })
     }
+}
+
+/// The dictionary's title, or the file's name when the project can't be read.
+fn title(state: &State, path: &Path) -> String {
+    if let State::Available(m) = state { m.dictionary.title.clone() } else { stem(path) }
+}
+
+fn step(w: &Workspace, item: &Item, outcome: Option<&Outcome>) -> BuildStep {
+    let (state, built, why) = match outcome {
+        None => (StepState::Building, None, None),
+        Some(Outcome::Built(b)) => (StepState::Built, Some(Generation::from(&**b)), None),
+        Some(Outcome::Skipped | Outcome::Failed(Error::Cancelled(_))) => (StepState::Skipped, None, None),
+        // For a project that can't be used, in the words the explorer has for it.
+        Some(Outcome::Failed(e)) => (StepState::Failed, None, Some(problem(&w.state(item), &item.kind).unwrap_or_else(|| e.to_string()))),
+    };
+    let path = w.manifest_path(item);
+    BuildStep { project: item.id, title: title(&w.state(item), &path), path: path.display().to_string(), state, built, problem: why }
 }
 
 fn none_open() -> Error {

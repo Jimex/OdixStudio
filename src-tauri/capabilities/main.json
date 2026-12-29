@@ -26,6 +26,8 @@
     "allow-add-project",
     "allow-move-project",
     "allow-locate-project",
+    "allow-set-build-all",
+    "allow-build-all",
     "allow-remove-project",
     "allow-close-project",
     "allow-open-member",

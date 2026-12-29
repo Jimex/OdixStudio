@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime};
 
-use odix_project::build::{self, BuildOptions};
+use odix_project::build::{self, BuildOptions, Built};
 use odix_project::manifest::{Resource, ResourceKind};
 use odix_project::snapshot::{self, Snapshot};
 use odix_project::{check, Database, Edit, EntryStatus, Error, Manifest, Mode, Project, Target, Uuid};
@@ -117,6 +117,14 @@ pub struct Generation {
     pub entries: usize,
     /// Redirects that led to no entry or in a circle and were left out.
     pub left_out: Vec<String>,
+}
+
+impl From<&Built> for Generation {
+    fn from(b: &Built) -> Generation {
+        let left_out = b.report.dangling_redirects.iter().chain(&b.report.redirect_loops).cloned().collect();
+        let text = |p: &Path| p.display().to_string();
+        Generation { profile: b.profile.clone(), number: b.generation.number, odix: text(&b.generation.odix), zip: b.generation.zip.as_deref().map(text), entries: b.report.entries, left_out }
+    }
 }
 
 #[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
@@ -525,9 +533,7 @@ impl OpenProject {
     pub fn build(&self, profile: Option<String>, job: &dyn Job) -> Result<Generation> {
         // Not while holding the project: a build opens it itself.
         let b = build::build(&self.manifest, &BuildOptions { profile, out: None }, job)?;
-        let left_out = b.report.dangling_redirects.iter().chain(&b.report.redirect_loops).cloned().collect();
-        let text = |p: &Path| p.display().to_string();
-        Ok(Generation { profile: b.profile, number: b.generation.number, odix: text(&b.generation.odix), zip: b.generation.zip.as_deref().map(text), entries: b.report.entries, left_out })
+        Ok(Generation::from(&b))
     }
 
     // Redirects

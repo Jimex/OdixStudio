@@ -17,6 +17,7 @@ ODIX Studio is the desktop editor for dictionary projects. [README.md](README.md
 - **Every change of a Solution is saved at once** (`change` in `studio.rs`). If another program changed the file, the change is made again on top of that one. So a change has to be one call to `odix-workspace` that can be repeated, never a whole list from the interface.
 - **A Solution without a file holds one project**, the one that was opened alone. What would need a list asks for a file first; there is never an unsaved Solution to lose.
 - **Removing a project closes it and leaves its files.**
+- **Build All works on a copy of the list and on saved projects**, so everything but leaving the Solution can go on meanwhile (`build_all` in `studio.rs`, `BuildAll.tsx`). What is typed is saved first; a text that can't be saved stops it. A failed or cancelled project is a step's state, never an error of the command.
 - **Dragging in the explorer uses pointer events.** The system's drag and drop would let the preview and other programs take part.
 
 ## Recovery

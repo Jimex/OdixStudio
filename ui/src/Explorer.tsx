@@ -25,6 +25,8 @@ export interface ExplorerActions {
   chooseGroup: (project: string) => void;
   renameSolution: () => void;
   closeSolution: () => void;
+  buildAll: () => void;
+  buildAllSettings: () => void;
 }
 
 type Kind = 'project' | 'group';
@@ -68,7 +70,7 @@ function isIn(s: SolutionView, inner: string | null, outer: string): boolean {
   return false;
 }
 
-export function Explorer({solution, current, status, busy, does}: {solution: SolutionView; current: string | null; status: Record<string, Status>; busy: boolean; does: ExplorerActions}) {
+export function Explorer({solution, current, status, busy, building, does}: {solution: SolutionView; current: string | null; status: Record<string, Status>; busy: boolean; building: boolean; does: ExplorerActions}) {
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const [focused, setFocused] = useState<string | null>(null);
   const [menu, setMenu] = useState<MenuAt | null>(null);
@@ -206,6 +208,7 @@ export function Explorer({solution, current, status, busy, does}: {solution: Sol
       </>
     ));
   };
+  const marked = solution.projects.filter(p => p.build_all).length;
   const inside = (parent: string | null, depth: number): ReactNode => (
     <>
       {solution.groups.filter(g => g.parent === parent).map(g => (
@@ -229,6 +232,10 @@ export function Explorer({solution, current, status, busy, does}: {solution: Sol
       <div className="adding">
         <button onClick={() => does.addProjects(null)} disabled={busy}>Add project…</button>
         <button onClick={() => does.newGroup(null)} disabled={busy}>New group…</button>
+      </div>
+      <div className="adding">
+        <button className="primary" onClick={does.buildAll} disabled={busy || building || !marked} title={`Builds ${marked} of ${solution.projects.length} projects with the profile “${solution.build_all.profile}”`}>Build All</button>
+        <button onClick={does.buildAllSettings} disabled={busy || !solution.projects.length} aria-label="Settings of Build All">Settings…</button>
       </div>
       <div className={`tree${drag ? ' dragging' : ''}${drag?.drop && !drag.drop.at ? ' drop-into' : ''}`} role="tree" aria-label="Projects" ref={tree} onPointerMove={moved} onPointerUp={up} onPointerCancel={cancelDrag}>
         {inside(null, 0)}

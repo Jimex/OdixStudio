@@ -9,7 +9,7 @@ use odix_project::{Edit, EntryStatus, Manifest, Project, Target, Uuid};
 use odix_tools::job::NoJob;
 use odix_workspace::Workspace;
 
-use crate::{Cancel, Changed, Draft, Error, Match, OpenProject, RedirectTarget, Reporter, Status, Studio, Unsaved};
+use crate::{BuildStep, Cancel, Changed, Draft, Error, Match, OpenProject, RedirectTarget, Reporter, Status, StepState, Studio, Unsaved};
 
 /// A folder under the system temp folder, deleted on drop.
 struct Dir(PathBuf);
@@ -306,6 +306,72 @@ fn a_project_opened_alone_gets_a_solution() {
 fn listed(v: &crate::SolutionView) -> Vec<String> {
     let group = |id: &Option<String>| v.groups.iter().find(|g| Some(&g.id) == id.as_ref()).map_or("", |g| &g.name).to_owned();
     v.projects.iter().map(|p| format!("{}/{}{}", group(&p.group), p.title, if p.open { "*" } else { "" })).collect()
+}
+
+/// Build All builds what is marked and saved, open or not, and says what became of each.
+#[test]
+fn build_all_goes_on_beside_the_editor() {
+    let dir = Dir::new();
+    let studio = Studio::default();
+    assert_eq!(studio.build_all(&NoJob, &|_| ()).unwrap_err().code(), "invalid");
+    studio.new_solution(&dir.join("s.odixsln")).unwrap();
+    let [a, b, c, d] = ["a", "b", "c", "d"].map(|n| {
+        let id = studio.create_project(&dir.join(n), &n.to_uppercase(), true).unwrap().project;
+        studio.project(id).unwrap().add(n).unwrap();
+        id
+    });
+    studio.close_project(b).unwrap();
+    let v = studio.set_build_all("draft", false, &[(c, false)]).unwrap();
+    assert_eq!((v.build_all.profile.as_str(), v.build_all.stop_on_error), ("draft", false));
+    assert_eq!(v.projects.iter().map(|p| p.build_all).collect::<Vec<_>>(), [true, true, false, true]);
+    assert_eq!(v.projects[0].profiles, ["draft", "release"]);
+    assert_eq!(studio.set_build_all(" ", false, &[]).unwrap_err().code(), "invalid");
+
+    let short = |s: &BuildStep| {
+        let state = match s.state { StepState::Building => '>', StepState::Built => 'b', StepState::Failed => 'f', StepState::Skipped => 's' };
+        assert_eq!((s.built.is_some(), s.problem.is_some()), (state == 'b', state == 'f'));
+        format!("{}{state}", s.title)
+    };
+    let run = |job: &dyn odix_tools::job::Job, at: &dyn Fn(&BuildStep)| {
+        let heard = std::cell::RefCell::new(Vec::new());
+        let end = studio.build_all(job, &|s| {
+            at(&s);
+            heard.borrow_mut().push(short(&s));
+        });
+        (heard.into_inner().join(" "), end.unwrap())
+    };
+    // While A is built, D is edited and the Solution changed: D's build has the new entry.
+    let (heard, end) = run(&NoJob, &|s| {
+        if s.project == a && s.state == StepState::Building {
+            studio.project(d).unwrap().add("late").unwrap();
+            studio.add_group("g", None).unwrap();
+        }
+    });
+    assert_eq!(heard, "A> Ab B> Bb D> Db");
+    assert_eq!(end.iter().map(|s| s.built.as_ref().unwrap().entries).collect::<Vec<_>>(), [1, 1, 2]);
+    let built = end[2].built.as_ref().unwrap();
+    assert_eq!((built.profile.as_str(), built.number), ("draft", Some(1)));
+    assert!(Odix::open(&built.odix).is_ok() && !dir.join("c/build").exists());
+
+    // One that is gone, and one without the profile.
+    std::fs::rename(dir.join("b"), dir.join("away")).unwrap();
+    let m = std::fs::read_to_string(dir.join("d/d.odixproj")).unwrap();
+    std::fs::write(dir.join("d/d.odixproj"), m.replace("\"draft\"", "\"quick\"")).unwrap();
+    let (heard, end) = run(&NoJob, &|_| ());
+    assert_eq!(heard, "A> Ab b> bf D> Df");
+    assert_eq!(end[1].problem.as_deref(), Some("The project file is missing."));
+    assert!(end[2].problem.as_ref().unwrap().contains("quick, release"), "{:?}", end[2].problem);
+    studio.set_build_all("draft", true, &[]).unwrap();
+    assert_eq!(run(&NoJob, &|_| ()).0, "A> Ab b> bf Ds");
+
+    // Cancelled in the middle of the first: it leaves the older build, and nothing else is tried.
+    let cancel = Cancel::default();
+    let stop = cancel.clone();
+    let (heard, _) = run(&Reporter::new(cancel, move |_| stop.cancel()), &|_| ());
+    assert_eq!(heard, "A> As bs Ds");
+    assert!(dir.join("a/build/draft/3/a.odix").is_file() && !dir.join("a/build/draft/4").exists());
+    studio.set_build_all("draft", true, &[(a, false), (b, false), (d, false)]).unwrap();
+    assert_eq!(studio.build_all(&NoJob, &|_| ()).unwrap_err().code(), "invalid");
 }
 
 #[test]

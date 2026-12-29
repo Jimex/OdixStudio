@@ -652,6 +652,20 @@ async function large(dir) {
   assert(!(await app.js(`!!document.querySelector('.notice.error,.notice.good')`)));
   assert(!fs.existsSync(inDir('many project', 'build', 'draft', '1')));
   ok('editing during a build, and cancelling it');
+
+  // The same with Build All, which also keeps the Solution open.
+  await app.button('Build All');
+  await app.until(() => app.js(`/^Building “many” \\(1 of 2\\): /.test(document.querySelector('.build-all .job')?.innerText??'')`), 'the progress of Build All', 30000);
+  await app.write('y');
+  await app.key('s', 83, {ctrl: true});
+  await app.until(async () => !(await app.unsaved()), 'saving during Build All');
+  await app.click(app.field('Menu of the Solution'));
+  await app.button('Close Solution');
+  await app.until(async () => (await app.notice()).includes('Build All is still running'), 'the refusal');
+  await app.button('Cancel');
+  await app.until(() => app.js(`[...document.querySelectorAll('.build-all .state')].map(s=>s.textContent).join()==='Not built,Not built'`), 'the cancelled Build All', 20000);
+  assert(!fs.existsSync(inDir('many project', 'build', 'release', '1')));
+  ok('editing during Build All, and cancelling it');
   assert.deepEqual(app.errors, []);
   await app.close();
 }
@@ -819,6 +833,59 @@ async function solution(dir) {
   await shows(['▾ Main', '  words <', 'Second'], 'both again');
   ok('changes of another program are taken over');
 
+  // Build All takes what is typed, also in a project out of view, and tells what became of each.
+  const steps = () => app.js(`[...document.querySelectorAll('.build-all .line')].map(l=>l.querySelector('button').textContent+': '+l.querySelector('.state').textContent)`);
+  const ends = (lines, what) => app.until(async () => (await app.js(`!!document.querySelector('.build-all > .notice')`)) && JSON.stringify(await steps()) === JSON.stringify(lines), what, 30000).catch(async e => assert.fail(`${e.message}; the steps: ${JSON.stringify(await steps())}`));
+  const settings = async f => {
+    await app.click(app.field('Settings of Build All'));
+    await app.until(() => app.js(`!!document.querySelector('dialog .marks')`), 'the settings');
+    await f();
+    await app.button('Save');
+    await app.until(() => app.js(`!document.querySelector('dialog')`), 'the closed dialog');
+  };
+  const mark = title => app.click(`[...document.querySelectorAll('dialog .marks label')].find(l=>l.textContent===${JSON.stringify(title)}).querySelector('input')`);
+  await app.click(node('Second'));
+  await app.until(async () => (await app.rows()).join() === 'zoo', 'the second project');
+  await app.open('zoo');
+  await app.write(' and all');
+  await app.click(node('words'));
+  await shows(['▾ Main', '  words <', 'Second •'], 'the unsaved project out of view');
+  await app.button('Build All');
+  await ends(['words: Built', 'Second: Built'], 'both builds');
+  await shows(['▾ Main', '  words <', 'Second'], 'the saved project');
+  assert.match(await app.js(`document.querySelector('.build-all').innerText`), /profile “release”: 2 built\.[^]*200 entries: [^]*words\.odix[^]*1 entries: /);
+  assert(fs.existsSync(inDir('words project', 'build', 'release', '1', 'words.odix')) && fs.existsSync(inDir('Second', 'build', 'release', '1', 'Second.odix')));
+  await app.picture('build-all');
+  // Only one of them, with another profile.
+  await settings(async () => {
+    await app.choose(app.field('Profile of Build All'), 'draft');
+    await mark('words');
+    await app.picture('build-all-settings');
+  });
+  await app.until(() => saved().build_all.profile === 'draft', 'the saved settings');
+  assert.deepEqual(saved().projects.map(p => p.build_all), [false, true]);
+  await app.button('Build All');
+  await ends(['Second: Built'], 'the only one');
+  assert.match(await app.js(`document.querySelector('.build-all').innerText`), /profile “draft”/);
+  // One that is gone stops it, as was chosen.
+  const more = saved();
+  more.projects.splice(1, 0, {...more.projects[1], id: '0197b000-0000-7000-8000-00000000000a', path: 'gone/Gone.odixproj'});
+  fs.writeFileSync(file, JSON.stringify(more));
+  await settings(async () => {
+    await app.click(`document.querySelector('dialog .check input')`);
+  });
+  await shows(['▾ Main', '  words <', 'Gone unavailable', 'Second'], 'the one that is gone');
+  assert.equal(saved().build_all.on_error, 'stop');
+  await app.button('Build All');
+  await ends(['Gone: Failed', 'Second: Not built'], 'the end after the first');
+  assert.match(await app.js(`document.querySelector('.build-all').innerText`), /1 failed, 1 not built[^]*The project file is missing\./);
+  await app.picture('build-all-failed');
+  await menu('Gone', 'Remove from Solution');
+  await shows(['▾ Main', '  words <', 'Second'], 'the list without it');
+  await app.click(`document.querySelector('.build-all .notice button')`);
+  await app.until(() => app.js(`!document.querySelector('.build-all')`), 'the closed list');
+  ok('Build All: what is typed, settings and failures');
+
   // Closing the window saves every project, also those out of view.
   await app.click(node('Second'));
   await app.until(async () => (await app.rows()).join() === 'zoo', 'the second project');
@@ -851,7 +918,7 @@ async function solution(dir) {
   await app.click(node('Second'));
   await app.until(async () => (await app.rows()).join() === 'zoo', 'the second project');
   await app.open('zoo');
-  await app.until(async () => (await app.text()) === 'second text and more last', 'the saved text');
+  await app.until(async () => (await app.text()) === 'second text and more and all last', 'the saved text');
   ok('closing saves all projects, and a moved one is found again');
 
   await menu('Second', 'Close');

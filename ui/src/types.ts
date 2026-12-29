@@ -203,7 +203,15 @@ problem: string | null,
 /**
  * Whether it isn't where the Solution says.
  */
-missing: boolean, open: boolean, };
+missing: boolean, open: boolean, 
+/**
+ * Whether Build All builds it.
+ */
+build_all: boolean, 
+/**
+ * The names of its build profiles, as far as it can be read.
+ */
+profiles: Array<string>, };
 
 export type GroupItem = { id: string, name: string, 
 /**
@@ -211,11 +219,25 @@ export type GroupItem = { id: string, name: string,
  */
 parent: string | null, };
 
+export type BuildAllSettings = { profile: string, 
+/**
+ * Whether the rest is left alone after a project that can't be built.
+ */
+stop_on_error: boolean, };
+
 export type SolutionView = { name: string, 
 /**
  * Its file; missing for the one around a project that was opened alone.
  */
-path: string | null, groups: Array<GroupItem>, projects: Array<ProjectItem>, };
+path: string | null, groups: Array<GroupItem>, projects: Array<ProjectItem>, build_all: BuildAllSettings, };
+
+export type StepState = "building" | "built" | "failed" | "skipped";
+
+export type BuildStep = { project: string, title: string, path: string, state: StepState, built: Generation | null, 
+/**
+ * Why it failed.
+ */
+problem: string | null, };
 
 export type NewProject = { solution: SolutionView, project: string, };
 

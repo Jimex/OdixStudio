@@ -1,7 +1,7 @@
 // The backend's commands. Every one about a project names it: the backend has no current project.
 import {Channel, invoke} from '@tauri-apps/api/core';
 import type {
-  Changed, CheckResult, Draft, EntryDetail, Generation, ImportResult, JobProgress, ListView, Match, MediaFiles, MediaSource, NewProject, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Row, Settings, SnapshotInfo,
+  BuildStep, Changed, CheckResult, Draft, EntryDetail, Generation, ImportResult, JobProgress, ListView, Match, MediaFiles, MediaSource, NewProject, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Row, Settings, SnapshotInfo,
   SolutionView, Status, TemplateText, Unsaved,
 } from './types';
 
@@ -46,6 +46,10 @@ export const api = {
   addProject: (path: string, group: string | null) => invoke<SolutionView>('add_project', {path, group}),
   moveProject: (project: string, group: string | null, before: string | null) => invoke<SolutionView>('move_project', {project, group, before}),
   locateProject: (project: string, path: string) => invoke<SolutionView>('locate_project', {project, path}),
+  /** `marks`: for some projects, whether Build All builds them. */
+  setBuildAll: (profile: string, stopOnError: boolean, marks: [string, boolean][]) => invoke<SolutionView>('set_build_all', {profile, stopOnError, marks}),
+  /** `step` hears when a project's turn comes and what became of it. The result has every project, also after cancelling. */
+  buildAll: (step: (s: BuildStep) => void, progress: (p: JobProgress) => void) => start<BuildStep[]>('build_all', {steps: new Channel<BuildStep>(step)}, progress),
   /** Its files stay. */
   removeProject: (project: string) => invoke<SolutionView>('remove_project', {project}),
   openMember: (project: string, progress: (p: JobProgress) => void) => start<SolutionView>('open_member', {project}, progress),

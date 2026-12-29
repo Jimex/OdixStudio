@@ -80,6 +80,13 @@ aside { border-right: 1px solid var(--line); }
 .solution button, .node button { border: 0; background: none; padding: 0 6px; }
 .adding { display: flex; gap: 6px; padding: 0 8px 8px; }
 .adding button { flex: 1; padding-inline: 4px; white-space: nowrap; }
+.build-all { flex: none; display: flex; flex-direction: column; max-height: 35vh; border-top: 1px solid var(--line); }
+.build-all .table { margin: 0; border: 0; padding: 0 6px; overflow: auto; user-select: text; }
+.build-all .line { padding-block: 3px; }
+.build-all .line button { flex: 0 0 200px; border: 0; background: none; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.build-all .line button:hover { text-decoration: underline; }
+.build-all .state { flex: 0 0 70px; }
+.build-all [data-state='waiting'], .build-all [data-state='skipped'] { color: var(--quiet); }
 .tree { position: relative; flex: 1; min-height: 0; overflow: auto; padding: 0 4px 24px; }
 .tree.dragging { cursor: grabbing; }
 .node { position: relative; display: flex; align-items: center; gap: 6px; height: 26px; border-radius: 4px; cursor: default; touch-action: none; }
@@ -139,5 +146,7 @@ dialog label select, dialog label input:not([type='checkbox'], [type='radio']) {
 dialog .field { display: flex; gap: 6px; }
 dialog .field button { margin-top: 4px; white-space: nowrap; }
 dialog .files { max-height: 120px; overflow: auto; color: var(--quiet); }
+dialog .marks { max-height: 40vh; overflow: auto; }
+dialog .marks label { margin-bottom: 4px; }
 dialog .files span { display: block; overflow-wrap: anywhere; }
 dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }

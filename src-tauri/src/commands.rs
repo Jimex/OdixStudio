@@ -7,7 +7,7 @@ use std::sync::{Mutex, PoisonError};
 
 use serde::Serialize;
 use studio_core::{
-    Cancel, Changed, CheckResult, Draft, EntryDetail, Error, Generation, ImportResult, JobProgress, ListView, Match, MediaFiles, MediaSource, NewProject, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Reporter,
+    BuildStep, Cancel, Changed, CheckResult, Draft, EntryDetail, Error, Generation, ImportResult, JobProgress, ListView, Match, MediaFiles, MediaSource, NewProject, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Reporter,
     Row, Settings, SnapshotInfo, SolutionView, Status, Studio, TemplateText, Unsaved, Uuid,
 };
 use tauri::ipc::{Channel, Invoke};
@@ -112,6 +112,16 @@ fn move_project(studio: State<Studio>, project: Uuid, group: Option<String>, bef
 #[tauri::command(async)]
 fn locate_project(studio: State<Studio>, project: Uuid, path: PathBuf) -> Answer<SolutionView> {
     Ok(studio.locate_project(project, &path)?)
+}
+
+#[tauri::command(async)]
+fn set_build_all(studio: State<Studio>, profile: String, stop_on_error: bool, marks: Vec<(Uuid, bool)>) -> Answer<SolutionView> {
+    Ok(studio.set_build_all(&profile, stop_on_error, &marks)?)
+}
+
+#[tauri::command(async)]
+fn build_all(studio: State<Studio>, jobs: State<Jobs>, job: u32, progress: Channel<JobProgress>, steps: Channel<BuildStep>) -> Answer<Vec<BuildStep>> {
+    jobs.run(job, progress, |j| studio.build_all(j, &|s| _ = steps.send(s)))
 }
 
 #[tauri::command(async)]
@@ -397,6 +407,8 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         add_project,
         move_project,
         locate_project,
+        set_build_all,
+        build_all,
         remove_project,
         close_project,
         open_member,

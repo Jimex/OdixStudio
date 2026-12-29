@@ -24,7 +24,7 @@ pub use preview::{Preview, PREVIEW_CSP};
 pub use project::{Changed, CheckResult, Draft, EntryDetail, Generation, OpenProject, MissingFile, ProjectState, SnapshotInfo, Status, TemplateText};
 pub use redirects::{RedirectRow, RedirectTarget, RedirectView};
 pub use settings::{BuildProfile, Settings};
-pub use studio::{GroupItem, ImportResult, NewProject, ProjectItem, SolutionView, Studio};
+pub use studio::{BuildAllSettings, BuildStep, GroupItem, ImportResult, NewProject, ProjectItem, SolutionView, StepState, Studio};
 
 pub use odix_project::{EntryStatus, Error, Uuid};
 
@@ -73,7 +73,10 @@ mod bindings {
         add(crate::CheckResult::decl());
         add(crate::ProjectItem::decl());
         add(crate::GroupItem::decl());
+        add(crate::BuildAllSettings::decl());
         add(crate::SolutionView::decl());
+        add(crate::StepState::decl());
+        add(crate::BuildStep::decl());
         add(crate::NewProject::decl());
         add(crate::ImportResult::decl());
         add(crate::JobProgress::decl());
