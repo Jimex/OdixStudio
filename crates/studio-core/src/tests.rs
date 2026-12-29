@@ -1,0 +1,554 @@
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use odix_core::Odix;
+use odix_project::manifest::{Resource, ResourceKind};
+use odix_project::{Edit, EntryStatus, Manifest, Project, Target, Uuid};
+use odix_tools::job::NoJob;
+
+use crate::{Cancel, Changed, Draft, Error, OpenProject, RedirectTarget, Reporter, Status, Studio, Unsaved};
+
+/// A folder under the system temp folder, deleted on drop.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new() -> Dir {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let p = std::env::temp_dir().join(format!("odix-studio-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        Dir(p)
+    }
+    fn write(&self, name: &str, data: impl AsRef<[u8]>) -> PathBuf {
+        let p = self.0.join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, data).unwrap();
+        p
+    }
+}
+
+impl std::ops::Deref for Dir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn add(headword: &str, text: &str) -> (Uuid, Edit) {
+    let uid = Uuid::now_v7();
+    (uid, Edit::AddEntry { uid, headword: headword.into(), text: text.into(), status: EntryStatus::None })
+}
+
+/// An open project with these entries, and their ids.
+fn project<const N: usize>(dir: &Dir, entries: [(&str, &str); N]) -> (OpenProject, [Uuid; N]) {
+    let mut p = Project::create(&dir.join("p"), Manifest::new("example", "Example")).unwrap();
+    let made = entries.map(|(h, t)| add(h, t));
+    p.db_mut().apply("add", &made.each_ref().map(|x| x.1.clone())).unwrap();
+    (OpenProject::new(p).unwrap(), made.map(|x| x.0))
+}
+
+fn draft(p: &OpenProject, uid: Uuid) -> Draft {
+    let e = p.entry(uid).unwrap().unwrap();
+    Draft { uid, headword: e.headword, status: e.status, text: e.text }
+}
+
+fn heads(c: &[crate::Row]) -> Vec<&str> {
+    c.iter().map(|r| r.1.as_str()).collect()
+}
+
+fn page(p: &OpenProject, d: &Draft) -> String {
+    let path = p.preview(d, None).unwrap();
+    let r = p.serve(path.strip_prefix(&format!("/{}/", p.id())).unwrap());
+    assert!(r.status == 200 && r.is_page);
+    String::from_utf8(r.body).unwrap()
+}
+
+#[test]
+fn every_change_keeps_the_list_right() {
+    let dir = Dir::new();
+    let (p, [a, b, c, d]) = project(&dir, [("Cat", "1"), ("ant", "2"), ("bee", "3"), ("cat", "4")]);
+    assert_eq!(heads(&p.list().first), ["ant", "bee", "Cat", "cat"]);
+    let check = |c: &Changed, list: &[&str], shown: Option<(Uuid, Option<usize>)>| {
+        assert!(p.index_is_right());
+        assert_eq!((heads(&c.list.first), c.list.total, c.state.entries), (list.to_vec(), list.len(), list.len() as u64));
+        assert_eq!(c.entry.as_ref().map(|e| (e.uid, c.position)), shown);
+    };
+
+    // Text, headword and status together are one step.
+    let edited = Draft { headword: "zebu".into(), status: Status::Done, text: "changed".into(), ..draft(&p, a) };
+    let r = p.save(&edited).unwrap();
+    check(&r, &["ant", "bee", "cat", "zebu"], Some((a, Some(3))));
+    assert_eq!((draft(&p, a), r.state.undo.as_deref()), (edited.clone(), Some("Edit \u{201c}zebu\u{201d}")));
+    let r = p.undo().unwrap();
+    check(&r, &["ant", "bee", "Cat", "cat"], Some((a, Some(2))));
+    assert_eq!((draft(&p, a).text.as_str(), r.state.redo.is_some()), ("1", true));
+    check(&p.redo().unwrap(), &["ant", "bee", "cat", "zebu"], Some((a, Some(3))));
+    assert_eq!(draft(&p, a), edited);
+
+    // Saving what didn't change makes no step.
+    let before = p.state().unwrap();
+    assert_eq!(p.save(&draft(&p, b)).unwrap().state, before);
+
+    let r = p.add("bee").unwrap();
+    let new = r.entry.as_ref().unwrap().clone();
+    check(&r, &["ant", "bee", "bee", "cat", "zebu"], Some((new.uid, Some(2))));
+    assert_eq!((new.siblings.clone(), new.status), (vec![c, new.uid], Status::Draft));
+    check(&p.reorder("bee", &[new.uid, c], new.uid).unwrap(), &["ant", "bee", "bee", "cat", "zebu"], Some((new.uid, Some(1))));
+
+    // After a deletion the next entry is shown, after the last one the one before it.
+    check(&p.delete(new.uid).unwrap(), &["ant", "bee", "cat", "zebu"], Some((c, Some(1))));
+    check(&p.delete(a).unwrap(), &["ant", "bee", "cat"], Some((d, Some(2))));
+    check(&p.undo().unwrap(), &["ant", "bee", "cat", "zebu"], Some((a, Some(3))));
+    while p.state().unwrap().undo.is_some() {
+        p.undo().unwrap();
+        assert!(p.index_is_right());
+    }
+    assert_eq!(p.list().total, 0);
+
+    // A refused change leaves everything as it was.
+    while p.state().unwrap().redo.is_some() {
+        p.redo().unwrap();
+        assert!(p.index_is_right());
+    }
+    let before = (p.state().unwrap(), p.list());
+    assert_eq!(p.save(&Draft { headword: " ".into(), ..draft(&p, b) }).unwrap_err().code(), "invalid");
+    assert_eq!(p.add("a\nb").unwrap_err().code(), "invalid");
+    assert_eq!(p.delete(Uuid::now_v7()).unwrap_err().code(), "not-found");
+    assert_eq!((p.state().unwrap(), p.list()), before);
+}
+
+#[test]
+fn filters_find_what_a_slow_search_finds() {
+    let dir = Dir::new();
+    let mut p = Project::create(&dir.join("p"), Manifest::new("example", "Example")).unwrap();
+    // More entries than one search task has, so that the borders between tasks are crossed.
+    let words = ["ka", "Mi", "sto", "\u{4e2d}", "\u{e9}t", "a", "u "];
+    let edits: Vec<Edit> = (0..70_000usize).map(|i| add(&format!("{}{}{}{}", words[i % 7], words[i / 7 % 7], words[i / 49 % 7], i % 1000), "").1).collect();
+    p.db_mut().apply("add", &edits).unwrap();
+    let rules = p.manifest().dictionary.key_rules();
+    let p = OpenProject::new(p).unwrap();
+    let all: Vec<_> = (0..70).flat_map(|i| p.rows(p.list().gen, i * 1000, 1000).unwrap()).collect();
+    assert_eq!(all.len(), 70_000);
+    for query in ["", "a", "KAMI", "\u{4e2d}a", "\u{c9}T", "999", "u sto", "nothing"] {
+        let want: Vec<_> = all.iter().filter(|r| rules.normalize(&r.1).contains(&rules.normalize(query))).cloned().collect();
+        let v = p.filter(query, None).unwrap();
+        let got: Vec<_> = (0..v.total.div_ceil(1000)).flat_map(|i| p.rows(v.gen, i * 1000, 1000).unwrap()).collect();
+        assert!(got == want && v.first == want[..want.len().min(200)], "{query:?}: {} instead of {}", got.len(), want.len());
+        for i in [0, want.len() / 2, want.len().saturating_sub(1)] {
+            if let Some(r) = want.get(i) {
+                assert_eq!(p.position(r.0).unwrap(), Some(i), "{query:?}");
+            }
+        }
+    }
+    // Rows of an older view are refused, so that they are never shown in a newer one.
+    let old = p.filter("a", None).unwrap().gen;
+    let v = p.filter("", Some(Status::Draft)).unwrap();
+    assert_eq!((v.total, p.rows(old, 0, 10)), (0, None));
+    // A change keeps the filter, and says when the entry isn't in it.
+    p.filter("kami", Some(Status::None)).unwrap();
+    let r = p.add("kamikami").unwrap();
+    assert!(r.entry.is_some() && r.position.is_none());
+    let r = p.save(&Draft { status: Status::None, ..draft(&p, r.entry.unwrap().uid) }).unwrap();
+    assert_eq!(p.rows(r.list.gen, r.position.unwrap(), 1).unwrap()[0].1, "kamikami");
+}
+
+#[test]
+fn links_find_entries_as_a_reader_does() {
+    let dir = Dir::new();
+    let mut p = Project::create(&dir.join("p"), Manifest::new("example", "Example")).unwrap();
+    let [(a, e1), (b, e2), (c, e3), (d, e4)] = [add("Polish", ""), add("polish", ""), add("two words", ""), add("c#", "")];
+    let redirect = |key: &str, target| Edit::AddRedirect { uid: Uuid::now_v7(), key: key.into(), target };
+    let to = |h: &str| Target::Headword(h.into());
+    p.db_mut().apply("add", &[e1, e2, e3, e4, redirect("pol", to("POLISH")), redirect("p", to("pol")), redirect("one", Target::Entry(c)), redirect("x", to("y")), redirect("y", to("x"))]).unwrap();
+    let p = OpenProject::new(p).unwrap();
+    for (link, want) in [("polish", Some(b)), ("Polish", Some(a)), ("POLISH", Some(a)), ("two%20words", Some(c)), ("two words#sense2", Some(c)), ("c%23", Some(d)), ("pol", Some(a)), ("p", Some(a)), ("ONE", Some(c)), ("polish/", Some(b)), ("x", None), ("gone", None), ("", None), ("%ff", None)] {
+        assert_eq!(p.find_link(link).unwrap(), want, "{link}");
+    }
+}
+
+#[test]
+fn the_preview_is_the_page_of_the_built_file() {
+    let dir = Dir::new();
+    let mut m = Manifest::new("example", "Ex <1>");
+    m.resources = vec![Resource { kind: ResourceKind::Folder, path: "media".into(), unknown: Default::default() }];
+    let mut p = Project::create(&dir.join("p"), m).unwrap();
+    dir.write("p/templates/page_head.html", "<link rel=\"stylesheet\" href=\"a.css\">\n");
+    dir.write("p/templates/entry_header.html", "<h1 id=\"e{{entry_id}}\">{{headword}} in {{dict_title}}</h1>");
+    dir.write("p/media/a.css", "b{}");
+    let made = [add("ant", "0"), add("Bee", "<img src=\"/b.png\"> <a href=\"entry://ant\">x</a>"), add("bee", "other spelling"), add("Bee", "<a href=\"sound://b.mp3\">2</a>")];
+    p.db_mut().apply("add", &made.each_ref().map(|x| x.1.clone())).unwrap();
+    let p = OpenProject::new(p).unwrap();
+    let base = format!("/{}/", p.id());
+
+    let got = page(&p, &draft(&p, made[1].0));
+    let built = p.build(None, &NoJob).unwrap();
+    let odix = Odix::open(Path::new(&built.odix)).unwrap();
+    let ids: Vec<u32> = odix.lookup("Bee").unwrap().iter().map(|h| h.entry_id).filter(|&i| odix.headword(i).unwrap() == "Bee").collect();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(got, odix.page_content(&ids).unwrap().assemble(&crate::preview::host_page(p.id())));
+    for part in [&format!("href=\"{base}res/a.css\""), &format!("src=\"{base}res/b.png\""), &format!("href=\"{base}entry/ant\""), &format!("href=\"{base}sound/b.mp3\""), "Bee in Ex &lt;1&gt;"] {
+        assert!(got.contains(part), "{part} is not in {got}");
+    }
+
+    // Unsaved text and an unsaved headword are shown, and nothing is stored.
+    let before = p.state().unwrap();
+    let unsaved = page(&p, &Draft { text: "<i>new</i>".into(), ..draft(&p, made[1].0) });
+    assert!(unsaved.contains("<i>new</i>") && unsaved.contains("sound/b.mp3") && !unsaved.contains("b.png"));
+    let renamed = page(&p, &Draft { headword: "wasp".into(), ..draft(&p, made[1].0) });
+    assert!(renamed.contains("wasp in") && renamed.contains("b.png") && !renamed.contains("b.mp3"));
+    assert_eq!(p.state().unwrap(), before);
+}
+
+#[test]
+fn only_media_of_the_project_are_served() {
+    let dir = Dir::new();
+    dir.write("secret.txt", "secret");
+    dir.write("p2/secret.txt", "secret");
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, data) in [("img\\a.png", "zip a"), ("b.css", "zip b"), ("../secret.txt", "zip secret")] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(data.as_bytes()).unwrap();
+    }
+    let mut m = Manifest::new("example", "Example");
+    let source = |kind, path: &str| Resource { kind, path: path.into(), unknown: Default::default() };
+    m.resources = vec![source(ResourceKind::Folder, "media"), source(ResourceKind::Zip, "media.zip"), source(ResourceKind::Zip, "missing.zip"), source(ResourceKind::Folder, "missing")];
+    let p = Project::create(&dir.join("p"), m).unwrap();
+    dir.write("p/media/b.css", "folder b");
+    dir.write("p/media/bad.spx", "not Speex");
+    dir.write("p/media/sub/\u{e9} 1.mp3", "sound");
+    dir.write("p/media.zip", zip.finish().unwrap().into_inner());
+    let (studio, id) = (Studio::default(), p.manifest().project_id);
+    drop(p);
+    studio.open_project(&dir.join("p/example.odixproj"), &NoJob).unwrap();
+    let get = |path: &str| {
+        let r = studio.serve(path);
+        (r.status == 200).then(|| (r.content_type, String::from_utf8(r.body).unwrap()))
+    };
+    let ok = |t, b: &str| Some((t, b.to_owned()));
+    assert_eq!(get(&format!("/{id}/res/b.css")), ok("text/css; charset=utf-8", "folder b"));
+    assert_eq!(get(&format!("/{id}/res/img/a.png")), ok("image/png", "zip a"));
+    assert_eq!(get(&format!("/{id}/sound/sub/e%CC%81%201.mp3")), ok("audio/mpeg", "sound"));
+    assert_eq!(get(&format!("/{id}/sound/bad.spx")), ok("application/octet-stream", "not Speex"));
+    let outside = dir.join("secret.txt").display().to_string();
+    let absolute = format!("res/{outside}");
+    for path in ["res/B.css", "res/../secret.txt", "res/..%2fsecret.txt", "res/..%5csecret.txt", "res/%2e%2e/%2e%2e/secret.txt", "res/sub/../../../secret.txt", "res/..%2f..%2fp2%2fsecret.txt", "res/b.css:x", "res/b.css.", "res/b.css%20", "res/sub", "res/", "res", "", "page/1", "page/x", absolute.as_str(), "p/example.odixproj"] {
+        assert_eq!(get(&format!("/{id}/{path}")), None, "{path}");
+    }
+    assert_eq!((get("/"), get(&format!("/{}/res/b.css", Uuid::now_v7())), get(&format!("//{id}/res/b.css"))), (None, None, None));
+}
+
+#[test]
+fn a_project_opened_alone_gets_a_solution() {
+    let dir = Dir::new();
+    let studio = Studio::default();
+    assert_eq!(studio.solution(), None);
+    let v = studio.create_project(&dir.join("first"), " First ").unwrap();
+    assert_eq!((v.name.as_str(), v.path.as_ref(), v.projects.len(), v.projects[0].title.as_str()), ("First", None, 1, "First"));
+    let first = v.projects[0].id;
+    let manifest = PathBuf::from(&v.projects[0].path);
+    assert!(manifest.is_file() && studio.project(first).unwrap().state().unwrap().writable);
+
+    // The same project again keeps it open; a failed attempt keeps what was open.
+    let held: Arc<OpenProject> = studio.project(first).unwrap();
+    assert_eq!(studio.open_project(&manifest, &NoJob).unwrap(), v);
+    assert!(Arc::ptr_eq(&held, &studio.project(first).unwrap()));
+    assert!(studio.open_project(&dir.join("nothing.odixproj"), &NoJob).is_err());
+    assert_eq!(studio.create_project(&dir.join("first"), "Again").unwrap_err().code(), "exists");
+    assert_eq!(studio.create_project(&dir.join("none"), " ").unwrap_err().code(), "invalid");
+    assert_eq!(studio.solution(), Some(v));
+
+    // Someone else has it open: this window may only read.
+    let other = Studio::default();
+    other.open_project(&manifest, &NoJob).unwrap();
+    let p = other.project(first).unwrap();
+    assert!(!p.state().unwrap().writable);
+    assert_eq!(p.add("x").unwrap_err().code(), "read-only");
+    drop((held, p));
+
+    // Importing opens the new project and closes the old one, which is then free again.
+    let src = dir.write("words.txt", "ant\n1\n</>\nbee\n@@@LINK=ant\n</>\n");
+    let r = studio.import(&[src], &dir.join("second"), false, &NoJob).unwrap();
+    assert_eq!((r.entries, r.redirects, r.solution.projects.len()), (1, 1, 1));
+    assert!(studio.project(first).is_err());
+    let again = Studio::default();
+    again.open_project(&manifest, &NoJob).unwrap();
+    assert!(again.project(first).unwrap().state().unwrap().writable);
+}
+
+#[test]
+fn a_build_runs_beside_the_editor_and_can_be_cancelled() {
+    let dir = Dir::new();
+    let (p, [a]) = project(&dir, [("ant", "1")]);
+    let seen = std::sync::Mutex::new(Vec::new());
+    // The editor saves while the build is running: the build keeps what it started with.
+    let once = std::sync::Once::new();
+    let job = Reporter::new(Cancel::default(), |x: crate::JobProgress| {
+        seen.lock().unwrap().push(x.phase);
+        if x.phase == "keys" {
+            once.call_once(|| _ = p.save(&Draft { text: "2".into(), ..draft(&p, a) }).unwrap());
+        }
+    });
+    let g = p.build(Some("draft".into()), &job).unwrap();
+    assert!(once.is_completed(), "{seen:?}");
+    let odix = Odix::open(Path::new(&g.odix)).unwrap();
+    assert_eq!((g.number, g.entries, String::from_utf8(odix.entry_raw(0).unwrap()).unwrap().as_str(), draft(&p, a).text.as_str()), (Some(1), 1, "1", "2"));
+
+    let cancel = Cancel::default();
+    let stop = cancel.clone();
+    let e = p.build(None, &Reporter::new(cancel, move |_| stop.cancel())).unwrap_err();
+    assert!(matches!(e, Error::Cancelled(_)));
+    assert_eq!(p.build(Some("nothing".into()), &NoJob).unwrap_err().code(), "invalid");
+}
+
+#[test]
+fn unsaved_texts_survive_and_are_offered_once() {
+    let dir = Dir::new();
+    let (p, [a, b, c]) = project(&dir, [("ant", "1"), ("bee", "2"), ("cat", "3")]);
+    let manifest = dir.join("p/example.odixproj");
+    let entry = |p: &OpenProject, uid, text: &str| Unsaved::Entry { draft: Draft { text: text.into(), ..draft(p, uid) } };
+    let head = Unsaved::Template { part: "page_head".into(), text: "<b>\n".into() };
+
+    // Nothing is left behind after a day on which everything was saved.
+    p.keep_draft(&entry(&p, a, "x")).unwrap();
+    p.keep_draft(&head).unwrap();
+    p.forget_draft(&entry(&p, a, "anything")).unwrap();
+    p.forget_draft(&head).unwrap();
+    assert_eq!(p.recovered().unwrap(), []);
+    drop(p);
+    assert!(!std::fs::read_dir(dir.join("p/.work")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("session-")));
+
+    // What is still kept when the program ends is offered next time: the newest version of each.
+    let p = OpenProject::open(&manifest, &NoJob).unwrap();
+    let (saved, gone) = (entry(&p, b, "saved after all"), entry(&p, c, "its entry is deleted"));
+    for item in [&entry(&p, a, "old"), &entry(&p, a, "new \u{1f41c}\r\n"), &head, &saved, &gone] {
+        p.keep_draft(item).unwrap();
+    }
+    assert_eq!(p.recovered().unwrap(), []);
+    p.save(&Draft { text: "saved after all".into(), ..draft(&p, b) }).unwrap();
+    p.delete(c).unwrap();
+    // As a crash while writing leaves it.
+    let session = std::fs::read_dir(dir.join("p/.work")).unwrap().map(|e| e.unwrap().path()).find(|p| p.is_dir()).unwrap();
+    std::fs::write(session.join("template-body_header.json"), "{\"at\":1,\"it").unwrap();
+    drop(p);
+
+    let p = OpenProject::open(&manifest, &NoJob).unwrap();
+    let mut r = p.recovered().unwrap();
+    r.sort_by_key(|r| !matches!(r.item, Unsaved::Entry { .. }));
+    let got: Vec<_> = r.iter().map(|r| (r.item.clone(), r.exists)).collect();
+    assert_eq!(got.len(), 3);
+    for want in [(entry(&p, a, "new \u{1f41c}\r\n"), true), (head.clone(), true), (gone, false)] {
+        assert!(got.contains(&want), "{want:?} is not in {got:?}");
+    }
+    for bad in ["", "x", "session-x/entry-1.json", &format!("{}/../../data/project.db", r[0].id.split_once('/').unwrap().0)] {
+        p.forget_recovered(bad).unwrap();
+    }
+    assert!(dir.join("p/data/project.db").is_file());
+    p.forget_recovered(&r[0].id).unwrap();
+    assert_eq!(p.recovered().unwrap().len(), 2);
+    for x in &r {
+        p.forget_recovered(&x.id).unwrap();
+    }
+    assert_eq!(p.recovered().unwrap(), []);
+    let bad = Unsaved::Template { part: "../../x".into(), text: String::new() };
+    assert_eq!(p.keep_draft(&bad).unwrap_err().code(), "invalid");
+
+    // Somebody who only reads neither keeps texts nor takes those of the writer.
+    p.keep_draft(&head).unwrap();
+    let reader = OpenProject::open(&manifest, &NoJob).unwrap();
+    assert_eq!((reader.recovered().unwrap(), reader.keep_draft(&head).unwrap_err().code(), reader.take_snapshot(false, None).unwrap_err().code()), (vec![], "read-only", "read-only"));
+}
+
+#[test]
+fn going_back_to_a_snapshot_shows_it_at_once() {
+    let dir = Dir::new();
+    let (p, [a]) = project(&dir, [("ant", "1")]);
+    let first = p.take_snapshot(false, None).unwrap().unwrap();
+    assert_eq!((p.take_snapshot(false, None).unwrap(), p.snapshots().unwrap()), (None, vec![first.clone()]));
+    p.add("bee").unwrap();
+    p.save_template(&crate::TemplateText { part: "body_header".into(), text: "<hr>".into() }, "").unwrap();
+    // The newest one isn't an hour old yet.
+    assert_eq!(p.take_snapshot(false, Some(60)).unwrap(), None);
+    assert!(page(&p, &draft(&p, a)).contains("<hr>"));
+    p.restore_snapshot(&first.name, &NoJob).unwrap();
+    assert!(p.index_is_right() && !page(&p, &draft(&p, a)).contains("<hr>"));
+    assert_eq!((heads(&p.list().first), p.state().unwrap().entries, p.snapshots().unwrap().len()), (vec!["ant"], 1, 2));
+    let manifest = dir.join("p/example.odixproj");
+    drop(p);
+
+    // A damaged project isn't opened, but its snapshots can be seen and used.
+    let studio = Studio::default();
+    std::fs::write(dir.join("p/data/project.db"), "not a database").unwrap();
+    let code = studio.open_project(&manifest, &NoJob).unwrap_err().code();
+    assert!(["not-a-project", "database", "corrupt"].contains(&code), "{code}");
+    let all = studio.snapshots_at(&manifest).unwrap();
+    assert!(Path::new(&studio.recover(&manifest, &all[0].name).unwrap()).join("project.db").is_file());
+    let id = studio.open_project(&manifest, &NoJob).unwrap().projects[0].id;
+    assert_eq!(heads(&studio.project(id).unwrap().list().first), ["ant", "bee"]);
+}
+
+#[test]
+fn redirects_are_listed_changed_and_undone() {
+    let dir = Dir::new();
+    let (p, [a, b]) = project(&dir, [("Ant", "1"), ("bee", "2")]);
+    let to = |h: &str| RedirectTarget::Headword(h.into());
+    let list = |q: &str| p.redirects(q, None).unwrap().first.into_iter().map(|r| (r.key, r.target, r.leads)).collect::<Vec<_>>();
+    let row = |k: &str, t: &str, leads| (k.to_owned(), t.to_owned(), leads);
+    let (one, r) = p.add_redirect("emmet", to("ANT")).unwrap();
+    assert_eq!((r.entries_changed, r.entry, r.state.redirects, r.state.undo.as_deref()), (false, None, 1, Some("Add redirect \u{201c}emmet\u{201d}")));
+    let (two, _) = p.add_redirect("drone", RedirectTarget::Entry(b)).unwrap();
+    p.add_redirect("pismire", to("emmet")).unwrap();
+    p.add_redirect("self", to("Self")).unwrap();
+    p.add_redirect("gone", to("nothing")).unwrap();
+    assert_eq!(list(""), [row("drone", "bee", true), row("emmet", "ANT", true), row("gone", "nothing", false), row("pismire", "emmet", true), row("self", "Self", false)]);
+    // By key and by target.
+    assert_eq!(list("EMM"), [row("emmet", "ANT", true), row("pismire", "emmet", true)]);
+    let v = p.redirects("e", Some(two)).unwrap();
+    assert_eq!((v.position, p.redirect_rows(v.gen, 1, 1).unwrap()[0].uid, p.redirect_rows(v.gen - 1, 0, 9)), (Some(0), one, None));
+
+    // An entry's redirect follows its new headword and shows when it is gone.
+    p.save(&Draft { headword: "wasp".into(), ..draft(&p, b) }).unwrap();
+    assert_eq!(list("drone"), [row("drone", "wasp", true)]);
+    p.delete(b).unwrap();
+    assert_eq!(list("drone"), [row("drone", "", false)]);
+    p.undo().unwrap();
+
+    let r = p.set_redirect(one, "pismire2", to("wasp")).unwrap();
+    assert_eq!((list("pismire2"), list("ant")), (vec![row("pismire2", "wasp", true)], vec![]));
+    assert_eq!(p.set_redirect(one, "pismire2", to("wasp")).unwrap().state, r.state);
+    let r = p.undo().unwrap();
+    assert!(!r.entries_changed && r.entry.is_none() && list("ant") == [row("emmet", "ANT", true)]);
+    p.delete_redirect(two).unwrap();
+    assert_eq!((list("drone"), p.state().unwrap().redirects), (vec![], 4));
+    assert_eq!(p.delete_redirect(two).unwrap_err().code(), "not-found");
+    assert_eq!(p.add_redirect(" ", to("Ant")).unwrap_err().code(), "invalid");
+    assert_eq!(p.find("pismire").unwrap(), Some(a));
+}
+
+#[test]
+fn templates_are_seen_before_they_are_saved() {
+    let dir = Dir::new();
+    let (p, [a]) = project(&dir, [("ant", "1")]);
+    let t = |part: &str, text: &str| crate::TemplateText { part: part.into(), text: text.into() };
+    assert_eq!(p.templates().unwrap(), ["page_head", "body_header", "body_footer", "entry_header", "entry_footer"].map(|x| t(x, "")));
+    let new = t("entry_header", "<h1>{{headword}}<img src=\"/x.png\"></h1>\n");
+    let path = p.preview(&draft(&p, a), Some(&new)).unwrap();
+    let shown = String::from_utf8(p.serve(path.strip_prefix(&format!("/{}/", p.id())).unwrap()).body).unwrap();
+    assert!(shown.contains(&format!("<h1>ant<img src=\"/{}/res/x.png\"></h1>", p.id())) && !page(&p, &draft(&p, a)).contains("<h1>"));
+    assert_eq!(p.save_template(&new, "").unwrap(), new.text.trim_end());
+    assert_eq!(page(&p, &draft(&p, a)), shown);
+    // Somebody else changed the file.
+    let file = dir.write("p/templates/entry_header.html", "<h2>");
+    assert_eq!(p.save_template(&t("entry_header", "mine"), new.text.trim_end()).unwrap_err().code(), "changed-on-disk");
+    assert_eq!((std::fs::read_to_string(&file).unwrap().as_str(), p.templates().unwrap()[3].text.as_str()), ("<h2>", "<h2>"));
+    assert!(page(&p, &draft(&p, a)).contains("<h2>"));
+    p.save_template(&t("entry_header", ""), "<h2>").unwrap();
+    assert!(!file.exists());
+    assert_eq!(p.save_template(&t("../x", "1"), "").unwrap_err().code(), "invalid");
+}
+
+#[test]
+fn media_sources_are_added_ordered_and_removed() {
+    let dir = Dir::new();
+    let (p, [a]) = project(&dir, [("ant", "1")]);
+    let paths = |p: &OpenProject| p.media().iter().map(|s| (s.path.clone(), s.is_zip, s.files, s.problem.is_some())).collect::<Vec<_>>();
+    let s = |path: &str, is_zip, files| (path.to_owned(), is_zip, files, false);
+    let get = |name: &str| {
+        let r = p.serve(&format!("res/{name}"));
+        (r.status == 200).then(|| String::from_utf8(r.body).unwrap())
+    };
+    assert_eq!(paths(&p), [s("resources", false, 0)]);
+    let new = [dir.write("new/a.css", "one"), dir.write("new/b.css", "two")];
+    assert_eq!(p.add_media_files("resources", &new, false).unwrap(), Vec::<String>::new());
+    let other = [dir.write("other/b.css", "three"), dir.write("other/c.css", "four")];
+    assert_eq!((p.add_media_files("resources", &other, false).unwrap(), get("b.css"), get("c.css")), (vec!["b.css".to_owned()], Some("two".into()), None));
+    p.add_media_files("resources", &other, true).unwrap();
+    let own = dir.join("p/resources/a.css");
+    p.add_media_files("resources", &[own], true).unwrap();
+    assert_eq!((get("a.css"), get("b.css"), paths(&p)), (Some("one".into()), Some("three".into()), vec![s("resources", false, 3)]));
+
+    // A folder elsewhere is packed into the project; one inside it is used as it is.
+    p.add_media_source(&dir.join("new"), &NoJob).unwrap();
+    p.add_media_source(&dir.join("new"), &NoJob).unwrap();
+    dir.write("p/extra/sub/d.css", "five");
+    p.add_media_source(&dir.join("p/extra"), &NoJob).unwrap();
+    assert_eq!(paths(&p), [s("resources", false, 3), s("new.zip", true, 2), s("new 2.zip", true, 2), s("extra", false, 1)]);
+    assert_eq!((get("b.css"), get("sub/d.css")), (Some("three".into()), Some("five".into())));
+    let f = p.media_files("B.CSS");
+    assert_eq!((f.total, f.files.iter().map(|f| (f.source, f.hidden)).collect::<Vec<_>>()), (3, vec![(0, false), (1, true), (2, true)]));
+    p.set_media(&["new.zip".into(), "resources".into(), "extra".into()]).unwrap();
+    assert_eq!((get("b.css"), paths(&p).len(), dir.join("p/new 2.zip").is_file()), (Some("two".into()), 3, true));
+    p.add_media_source(&dir.join("p/new 2.zip"), &NoJob).unwrap();
+    assert_eq!(paths(&p).pop().unwrap(), s("new 2.zip", true, 2));
+    for bad in ["p", "p/data", "p/extra", "p/new.zip"] {
+        assert_eq!(p.add_media_source(&dir.join(bad), &NoJob).unwrap_err().code(), "invalid", "{bad}");
+    }
+    assert!(p.add_media_source(&dir.join("new/a.css"), &NoJob).is_err() && p.add_media_source(&dir.join("none"), &NoJob).is_err());
+    assert_eq!(p.set_media(&["../x".into()]).unwrap_err().code(), "invalid");
+    assert_eq!(p.add_media_files("new.zip", &new, true).unwrap_err().code(), "invalid");
+
+    // A damaged ZIP is no reason not to open the project.
+    dir.write("p/new.zip", "damaged");
+    drop(p);
+    let p = OpenProject::open(&dir.join("p/example.odixproj"), &NoJob).unwrap();
+    assert_eq!(p.media().iter().map(|s| s.problem.is_some()).collect::<Vec<_>>(), [true, false, false, false]);
+    assert!(page(&p, &draft(&p, a)).contains('1'));
+}
+
+#[test]
+fn settings_change_the_list_and_the_page() {
+    let dir = Dir::new();
+    let (p, [a, b]) = project(&dir, [("ab", "<b>1</b>"), ("a-b", "2")]);
+    let old = p.settings();
+    assert_eq!((old.title.as_str(), old.author.as_str(), old.profiles.len(), old.default_profile.as_str()), ("Example", "", 2, "draft"));
+    let mut s = old.clone();
+    s.title = " New title ".into();
+    s.languages = vec!["en".into(), " ".into()];
+    s.author = "A".into();
+    s.strip_chars = "-''-".into();
+    s.profiles[0].fts = true;
+    p.save_settings(&s, &NoJob).unwrap();
+    let now = p.settings();
+    assert_eq!((now.title.as_str(), now.languages.len(), now.strip_chars.as_str(), now.profiles[0].fts), ("New title", 1, "-'", true));
+    // Both now have the same key.
+    assert!(p.index_is_right());
+    assert_eq!((heads(&p.list().first), p.find("a'b").unwrap()), (vec!["a-b", "ab"], Some(b)));
+    assert_eq!(p.filter("a-b", None).unwrap().total, 2);
+
+    for bad in [crate::Settings { title: " ".into(), ..old.clone() }, crate::Settings { file_name: "a/b".into(), ..old.clone() }, crate::Settings { default_profile: "x".into(), ..old.clone() }, crate::Settings { content: odix_core::ContentType::HtmlCompact, ..old.clone() }] {
+        assert_eq!(p.save_settings(&bad, &NoJob).unwrap_err().code(), "invalid");
+    }
+    assert_eq!(p.settings(), now);
+
+    p.save_settings(&crate::Settings { content: odix_core::ContentType::Text, ..now.clone() }, &NoJob).unwrap();
+    assert!(page(&p, &draft(&p, a)).contains("&lt;b&gt;1") && p.state().unwrap().content == "text");
+    // Changed by another program: nothing is overwritten, and it can be read again.
+    let file = dir.join("p/example.odixproj");
+    let text = std::fs::read_to_string(&file).unwrap().replace("New title", "Other title");
+    std::fs::write(&file, text).unwrap();
+    assert_eq!(p.save_settings(&now, &NoJob).unwrap_err().code(), "changed-on-disk");
+    p.reload_settings(&NoJob).unwrap();
+    assert_eq!((p.settings().title.as_str(), p.state().unwrap().title.as_str()), ("Other title", "Other title"));
+    p.save_settings(&now, &NoJob).unwrap();
+}
+
+#[test]
+fn the_check_names_what_is_wrong() {
+    let dir = Dir::new();
+    let (p, _) = project(&dir, [("ant", "<img src=\"/no.png\"><img src=\"/yes.png\">"), ("bee", "")]);
+    p.add_media_files("resources", &[dir.write("yes.png", "x")], false).unwrap();
+    let c = p.check(&NoJob).unwrap();
+    assert_eq!((c.problems, c.entries, c.missing_media.iter().map(|m| (m.path.as_str(), m.links, m.first.as_str())).collect::<Vec<_>>()), (1, 2, vec![("no.png", 1, "ant")]));
+    p.add_redirect("x", RedirectTarget::Headword("nothing".into())).unwrap();
+    p.add_redirect("y", RedirectTarget::Headword("z".into())).unwrap();
+    p.add_redirect("z", RedirectTarget::Headword("y".into())).unwrap();
+    let c = p.check(&NoJob).unwrap();
+    assert_eq!((c.problems, c.nowhere, c.nowhere_count, c.circles), (4, vec!["x \u{2192} nothing".to_owned()], 1, vec!["y \u{2192} z".to_owned(), "z \u{2192} y".to_owned()]));
+}

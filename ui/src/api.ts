@@ -1,0 +1,94 @@
+// The backend's commands. Every one about a project names it: the backend has no current project.
+import {Channel, invoke} from '@tauri-apps/api/core';
+import type {
+  Changed, CheckResult, Draft, EntryDetail, Generation, ImportResult, JobProgress, ListView, MediaFiles, MediaSource, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Row, Settings, SnapshotInfo,
+  SolutionView, Status, TemplateText, Unsaved,
+} from './types';
+
+/** An error of the backend: a code that stays the same, and a text. */
+export interface Failure {
+  code: string;
+  message: string;
+}
+
+export function failure(e: unknown): Failure {
+  const {code, message} = typeof e === 'object' && e !== null && 'code' in e && 'message' in e ? (e as Failure) : {code: 'unknown', message: String(e)};
+  return {code, message: message.charAt(0).toUpperCase() + message.slice(1)};
+}
+
+/** Where the backend serves previews. */
+export const PREVIEW = 'http://odixpage.localhost';
+
+let jobs = 0;
+export interface Job<T> {
+  id: number;
+  result: Promise<T>;
+}
+/** Starts a long command. Its number cancels it. */
+function start<T>(command: string, args: Record<string, unknown>, progress: (p: JobProgress) => void): Job<T> {
+  const id = ++jobs;
+  return {id, result: invoke<T>(command, {...args, job: id, progress: new Channel<JobProgress>(progress)})};
+}
+
+export const api = {
+  solution: () => invoke<SolutionView | null>('solution'),
+  createProject: (folder: string, title: string) => invoke<SolutionView>('create_project', {folder, title}),
+  openProject: (path: string, progress: (p: JobProgress) => void) => start<SolutionView>('open_project', {path}, progress),
+  importProject: (sources: string[], folder: string, expandCompact: boolean, progress: (p: JobProgress) => void) =>
+    start<ImportResult>('import_project', {sources, folder, expandCompact}, progress),
+  build: (project: string, profile: string, progress: (p: JobProgress) => void) => start<Generation>('build', {project, profile}, progress),
+  cancel: (job: number) => invoke<void>('cancel_job', {job}),
+
+  state: (project: string) => invoke<ProjectState>('project_state', {project}),
+  list: (project: string) => invoke<ListView>('list', {project}),
+  filter: (project: string, query: string, status: Status | null) => invoke<ListView | null>('filter', {project, query, status}),
+  rows: (project: string, gen: number, start: number, count: number) => invoke<Row[] | null>('rows', {project, gen, start, count}),
+  entry: (project: string, uid: string) => invoke<EntryDetail | null>('entry', {project, uid}),
+  position: (project: string, uid: string) => invoke<number | null>('position', {project, uid}),
+  findLink: (project: string, link: string) => invoke<string | null>('find_link', {project, link}),
+
+  save: (project: string, draft: Draft) => invoke<Changed>('save_entry', {project, draft}),
+  add: (project: string, headword: string) => invoke<Changed>('add_entry', {project, headword}),
+  remove: (project: string, uid: string) => invoke<Changed>('delete_entry', {project, uid}),
+  reorder: (project: string, headword: string, order: string[], show: string) => invoke<Changed>('reorder', {project, headword, order, show}),
+  undo: (project: string) => invoke<Changed>('undo', {project}),
+  redo: (project: string) => invoke<Changed>('redo', {project}),
+  preview: (project: string, draft: Draft, template: TemplateText | null) => invoke<string>('preview', {project, draft, template}),
+
+  redirects: (project: string, query: string, show: string | null) => invoke<RedirectView>('redirects', {project, query, show}),
+  redirectRows: (project: string, gen: number, start: number, count: number) => invoke<RedirectRow[] | null>('redirect_rows', {project, gen, start, count}),
+  addRedirect: (project: string, key: string, target: RedirectTarget) => invoke<[string, Changed]>('add_redirect', {project, key, target}),
+  setRedirect: (project: string, uid: string, key: string, target: RedirectTarget) => invoke<Changed>('set_redirect', {project, uid, key, target}),
+  deleteRedirect: (project: string, uid: string) => invoke<Changed>('delete_redirect', {project, uid}),
+
+  templates: (project: string) => invoke<TemplateText[]>('templates', {project}),
+  /** Refused when the file no longer holds `old`. Gives the text as it was saved. */
+  saveTemplate: (project: string, template: TemplateText, old: string) => invoke<string>('save_template', {project, template, old}),
+
+  media: (project: string) => invoke<MediaSource[]>('media', {project}),
+  mediaFiles: (project: string, query: string) => invoke<MediaFiles>('media_files', {project, query}),
+  setMedia: (project: string, paths: string[]) => invoke<void>('set_media', {project, paths}),
+  addMediaSource: (project: string, path: string, progress: (p: JobProgress) => void) => start<void>('add_media_source', {project, path}, progress),
+  /** Gives the names that are there already; nothing is copied then, unless `replace`. */
+  addMediaFiles: (project: string, source: string, files: string[], replace: boolean) => invoke<string[]>('add_media_files', {project, source, files, replace}),
+  openMediaFolder: (project: string, source: string) => invoke<void>('open_media_folder', {project, source}),
+
+  settings: (project: string) => invoke<Settings>('settings', {project}),
+  saveSettings: (project: string, settings: Settings, progress: (p: JobProgress) => void) => start<void>('save_settings', {project, settings}, progress),
+  reloadSettings: (project: string, progress: (p: JobProgress) => void) => start<void>('reload_settings', {project}, progress),
+  check: (project: string, progress: (p: JobProgress) => void) => start<CheckResult>('check', {project}, progress),
+
+  keepDraft: (project: string, item: Unsaved) => invoke<void>('keep_draft', {project, item}),
+  forgetDraft: (project: string, item: Unsaved) => invoke<void>('forget_draft', {project, item}),
+  recovered: (project: string) => invoke<Recovered[]>('recovered', {project}),
+  forgetRecovered: (project: string, id: string) => invoke<void>('forget_recovered', {project, id}),
+  snapshots: (project: string) => invoke<SnapshotInfo[]>('snapshots', {project}),
+  /** Null when nothing changed since the newest one, or that is newer than `after` minutes. */
+  takeSnapshot: (project: string, keep: boolean, after: number | null) => invoke<SnapshotInfo | null>('take_snapshot', {project, keep, after}),
+  keepSnapshot: (project: string, name: string) => invoke<void>('keep_snapshot', {project, name}),
+  removeSnapshot: (project: string, name: string) => invoke<void>('remove_snapshot', {project, name}),
+  restoreSnapshot: (project: string, name: string, progress: (p: JobProgress) => void) => start<void>('restore_snapshot', {project, name}, progress),
+  /** For a project that can't be opened. */
+  snapshotsAt: (path: string) => invoke<SnapshotInfo[]>('snapshots_at', {path}),
+  recoverProject: (path: string, name: string) => invoke<string>('recover_project', {path, name}),
+};

@@ -1,0 +1,858 @@
+//! A project open in Studio.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, SystemTime};
+
+use odix_project::build::{self, BuildOptions};
+use odix_project::manifest::{Resource, ResourceKind};
+use odix_project::snapshot::{self, Snapshot};
+use odix_project::{check, Database, Edit, EntryStatus, Error, Manifest, Mode, Project, Target, Uuid};
+use odix_tools::job::{Job, NoJob};
+use odix_tools::{resources, templates};
+use percent_encoding::percent_decode_str;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::drafts::{Recovered, Session, Unsaved};
+use crate::list::{Index, ListView, Row};
+use crate::media::{content_type, copy_files, Listing, Media, MediaFiles, MediaSource};
+use crate::preview::{base_path, host_page, Preview, Renderer};
+use crate::redirects::{RedirectRow, RedirectTarget, RedirectView, Redirects};
+use crate::settings::Settings;
+use crate::speex::to_wav;
+use crate::{locked, Result};
+
+/// Rows sent along with a new view of the list.
+const FIRST_ROWS: usize = 200;
+/// The most rows one call gives.
+const MAX_ROWS: usize = 1000;
+
+/// An entry's status under the names the interface uses.
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Status {
+    None,
+    Draft,
+    NeedsReview,
+    Done,
+}
+
+impl From<EntryStatus> for Status {
+    fn from(s: EntryStatus) -> Status {
+        match s {
+            EntryStatus::None => Status::None,
+            EntryStatus::Draft => Status::Draft,
+            EntryStatus::NeedsReview => Status::NeedsReview,
+            EntryStatus::Done => Status::Done,
+        }
+    }
+}
+
+impl From<Status> for EntryStatus {
+    fn from(s: Status) -> EntryStatus {
+        match s {
+            Status::None => EntryStatus::None,
+            Status::Draft => EntryStatus::Draft,
+            Status::NeedsReview => EntryStatus::NeedsReview,
+            Status::Done => EntryStatus::Done,
+        }
+    }
+}
+
+/// An entry with its text.
+#[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
+pub struct EntryDetail {
+    #[ts(type = "string")]
+    pub uid: Uuid,
+    pub headword: String,
+    pub status: Status,
+    pub text: String,
+    /// Unix time, ms.
+    #[ts(type = "number")]
+    pub updated_at: i64,
+    /// All entries with this headword in the author's order, this one included.
+    #[ts(type = "string[]")]
+    pub siblings: Vec<Uuid>,
+}
+
+/// An entry as it is in the editor.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
+pub struct Draft {
+    #[ts(type = "string")]
+    pub uid: Uuid,
+    pub headword: String,
+    pub status: Status,
+    pub text: String,
+}
+
+/// A copy of the entries, templates and settings to go back to.
+#[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
+pub struct SnapshotInfo {
+    pub name: String,
+    /// ISO 8601, UTC.
+    pub at: String,
+    /// It stays until the author removes it.
+    pub kept: bool,
+    #[ts(type = "number")]
+    pub bytes: u64,
+}
+
+impl From<Snapshot> for SnapshotInfo {
+    fn from(s: Snapshot) -> SnapshotInfo {
+        SnapshotInfo { name: s.name, at: s.at, kept: s.kept, bytes: s.bytes }
+    }
+}
+
+/// A build's files.
+#[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
+pub struct Generation {
+    pub profile: String,
+    #[ts(type = "number | null")]
+    pub number: Option<u64>,
+    pub odix: String,
+    pub zip: Option<String>,
+    pub entries: usize,
+    /// Redirects that led to no entry or in a circle and were left out.
+    pub left_out: Vec<String>,
+}
+
+#[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
+pub struct ProjectState {
+    #[ts(type = "string")]
+    pub id: Uuid,
+    pub title: String,
+    pub folder: String,
+    /// False when another window or program has the project open for writing.
+    pub writable: bool,
+    /// `html`, `html-compact`, `markdown` or `text`.
+    pub content: String,
+    #[ts(type = "number")]
+    pub entries: u64,
+    #[ts(type = "number")]
+    pub redirects: u64,
+    /// Goes up with every change to entries and redirects.
+    #[ts(type = "number")]
+    pub revision: u64,
+    /// What undo and redo would undo or make again.
+    pub undo: Option<String>,
+    pub redo: Option<String>,
+    pub profiles: Vec<String>,
+    pub default_profile: String,
+}
+
+/// What a change to a project leads to.
+#[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
+pub struct Changed {
+    pub state: ProjectState,
+    pub list: ListView,
+    /// False when no entry was changed, only redirects.
+    pub entries_changed: bool,
+    /// The entry to show: the one that changed, or none when it is gone.
+    pub entry: Option<EntryDetail>,
+    /// Its place in the list as it is filtered now.
+    pub position: Option<usize>,
+}
+
+/// A shared template part and its text.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
+pub struct TemplateText {
+    pub part: String,
+    pub text: String,
+}
+
+/// A media file that is linked but isn't in the project.
+#[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
+pub struct MissingFile {
+    pub path: String,
+    pub links: usize,
+    /// Where the first link is: a headword, or a template's name.
+    pub first: String,
+}
+
+/// What an author has to repair. Long lists are cut to [`MAX_ROWS`]; the counts are of all.
+#[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
+pub struct CheckResult {
+    pub problems: usize,
+    pub entries: usize,
+    pub redirects: usize,
+    /// Redirects that lead to no entry, as `key → target`.
+    pub nowhere: Vec<String>,
+    pub nowhere_count: usize,
+    /// Redirects that only lead to each other.
+    pub circles: Vec<String>,
+    pub circles_count: usize,
+    /// Entries and redirects no lookup can find, because nothing of their key is left.
+    pub entries_without_key: usize,
+    pub redirects_without_key: usize,
+    /// Headwords and keys with a line break or another control character.
+    pub control_characters: Vec<String>,
+    pub control_characters_count: usize,
+    pub missing_media: Vec<MissingFile>,
+    pub missing_media_count: usize,
+    pub missing_sources: Vec<String>,
+}
+
+struct View {
+    gen: u64,
+    query: String,
+    status: Option<EntryStatus>,
+    rows: Arc<Vec<u32>>,
+}
+
+pub struct OpenProject {
+    id: Uuid,
+    manifest: PathBuf,
+    /// Where unsaved texts are kept; none for a project that is only read.
+    session: Option<Session>,
+    project: Mutex<Project>,
+    index: RwLock<Index>,
+    view: Mutex<View>,
+    /// The number the newest view got or will get.
+    views: AtomicU64,
+    renderer: RwLock<Renderer>,
+    media: RwLock<Arc<Media>>,
+    listing: Mutex<Listing>,
+    redirects: Mutex<Redirects>,
+    /// The newest pages with their numbers. The one before may still be loading.
+    pages: Mutex<Vec<(u64, String)>>,
+    page_count: AtomicU64,
+}
+
+impl OpenProject {
+    /// Opens a project for writing, or for reading when another program has it open.
+    pub(crate) fn open(manifest: &Path, job: &dyn Job) -> Result<OpenProject> {
+        let project = match Project::open_with(manifest, Mode::Write, job) {
+            Err(Error::Locked(_)) => Project::open_with(manifest, Mode::Read, job)?,
+            r => r?,
+        };
+        let p = OpenProject::new(project)?;
+        // SQLite keeps its file whole through a crash, but a disk may not have.
+        if p.session.as_ref().is_some_and(Session::was_interrupted) {
+            locked(&p.project).db().quick_check()?;
+        }
+        Ok(p)
+    }
+
+    pub(crate) fn new(project: Project) -> Result<OpenProject> {
+        let m = project.manifest();
+        let index = Index::load(project.db(), m.dictionary.key_rules())?;
+        let rows = index.filter("", None, &|| false).unwrap_or_default();
+        Ok(OpenProject {
+            id: m.project_id,
+            manifest: project.manifest_path().to_owned(),
+            session: if project.is_writable() { Some(Session::start(project.folder())?) } else { None },
+            renderer: RwLock::new(Renderer::new(m, &build::read_templates(project.folder())?)),
+            media: RwLock::new(Arc::new(Media::open(project.folder(), m))),
+            listing: Mutex::default(),
+            redirects: Mutex::default(),
+            index: RwLock::new(index),
+            view: Mutex::new(View { gen: 1, query: String::new(), status: None, rows }),
+            views: AtomicU64::new(1),
+            pages: Mutex::default(),
+            page_count: AtomicU64::new(0),
+            project: Mutex::new(project),
+        })
+    }
+
+    pub fn id(&self) -> Uuid {
+        self.id
+    }
+
+    pub fn state(&self) -> Result<ProjectState> {
+        state(&locked(&self.project))
+    }
+
+    // The list
+
+    /// The list as it is filtered now.
+    pub fn list(&self) -> ListView {
+        let index = self.index.read().unwrap_or_else(|e| e.into_inner());
+        let v = locked(&self.view);
+        ListView { gen: v.gen, total: v.rows.len(), first: index.rows(&v.rows, 0, FIRST_ROWS) }
+    }
+
+    /// Shows only entries whose headword contains `query` and that have this status. `None` when
+    /// a newer call came in the meantime.
+    pub fn filter(&self, query: &str, status: Option<Status>) -> Option<ListView> {
+        let gen = self.views.fetch_add(1, Ordering::SeqCst) + 1;
+        let status = status.map(EntryStatus::from);
+        let index = self.index.read().unwrap_or_else(|e| e.into_inner());
+        let rows = index.filter(query, status, &|| self.views.load(Ordering::SeqCst) > gen)?;
+        let mut v = locked(&self.view);
+        if v.gen > gen {
+            return None;
+        }
+        *v = View { gen, query: query.to_owned(), status, rows };
+        Some(ListView { gen, total: v.rows.len(), first: index.rows(&v.rows, 0, FIRST_ROWS) })
+    }
+
+    /// Rows of the view `gen`; `None` when it isn't the newest any more.
+    pub fn rows(&self, gen: u64, start: usize, count: usize) -> Option<Vec<Row>> {
+        let index = self.index.read().unwrap_or_else(|e| e.into_inner());
+        let v = locked(&self.view);
+        (v.gen == gen).then(|| index.rows(&v.rows, start, count.min(MAX_ROWS)))
+    }
+
+    // Entries
+
+    pub fn entry(&self, uid: Uuid) -> Result<Option<EntryDetail>> {
+        detail(locked(&self.project).db(), uid)
+    }
+
+    /// Where an entry is in the list as it is filtered now.
+    pub fn position(&self, uid: Uuid) -> Result<Option<usize>> {
+        let project = locked(&self.project);
+        let Some(e) = project.db().entry(uid)? else { return Ok(None) };
+        let index = self.index.read().unwrap_or_else(|e| e.into_inner());
+        let v = locked(&self.view);
+        Ok(index.position(&v.rows, uid, &e.headword))
+    }
+
+    /// The entry a link leads to, as the preview reports it: what follows `entry://`, perhaps
+    /// percent-encoded and with a fragment. Redirects are followed.
+    pub fn find_link(&self, link: &str) -> Result<Option<Uuid>> {
+        let decoded = percent_decode_str(link).decode_utf8_lossy();
+        let no_fragment = decoded.split_once('#').map_or(&*decoded, |x| x.0);
+        for word in [&*decoded, no_fragment, no_fragment.trim_end_matches('/')] {
+            if let Some(uid) = self.find(word)? {
+                return Ok(Some(uid));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The first entry a reader would find under `word`.
+    pub fn find(&self, word: &str) -> Result<Option<Uuid>> {
+        let project = locked(&self.project);
+        let index = self.index.read().unwrap_or_else(|e| e.into_inner());
+        let rules = project.manifest().dictionary.key_rules();
+        let mut word = word.to_owned();
+        // As many steps as a chain of redirects may sensibly have; a circle ends here too.
+        for _ in 0..16 {
+            if let Some(uid) = index.find(&word) {
+                return Ok(Some(uid));
+            }
+            let (key, mut target) = (rules.normalize(&word), None);
+            project.db().for_each_redirect(&mut |r| {
+                if target.is_none() && r.norm_key == key {
+                    target = Some(r.target);
+                }
+                Ok(())
+            })?;
+            match target {
+                Some(Target::Entry(uid)) => return Ok(project.db().entry(uid)?.map(|e| e.uid)),
+                Some(Target::Headword(h)) => word = h,
+                None => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+
+    // Changes. Each is one step for undo.
+
+    /// Saves what differs between the draft and the entry.
+    pub fn save(&self, d: &Draft) -> Result<Changed> {
+        let mut project = locked(&self.project);
+        let old = detail(project.db(), d.uid)?.ok_or(Error::NotFound(d.uid))?;
+        let mut edits = Vec::new();
+        if d.headword != old.headword {
+            edits.push(Edit::Rename { uid: d.uid, headword: d.headword.clone() });
+        }
+        if d.text != old.text {
+            edits.push(Edit::SetText { uid: d.uid, text: d.text.clone() });
+        }
+        if d.status != old.status {
+            edits.push(Edit::SetStatus { uid: d.uid, status: d.status.into() });
+        }
+        let label = match &edits[..] {
+            [Edit::Rename { .. }] => format!("Rename \u{201c}{}\u{201d}", old.headword),
+            [Edit::SetStatus { .. }] => format!("Status of \u{201c}{}\u{201d}", d.headword),
+            _ => format!("Edit \u{201c}{}\u{201d}", d.headword),
+        };
+        self.apply(&mut project, &label, &edits, [old.headword, d.headword.clone()].into(), Some(d.uid))
+    }
+
+    /// Adds an empty entry, the last one of its headword.
+    pub fn add(&self, headword: &str) -> Result<Changed> {
+        let uid = Uuid::now_v7();
+        let edit = Edit::AddEntry { uid, headword: headword.into(), text: String::new(), status: EntryStatus::Draft };
+        self.apply(&mut locked(&self.project), &format!("Add \u{201c}{headword}\u{201d}"), &[edit], [headword.to_owned()].into(), Some(uid))
+    }
+
+    /// Deletes an entry; the one that takes its place in the list is shown next.
+    pub fn delete(&self, uid: Uuid) -> Result<Changed> {
+        let mut project = locked(&self.project);
+        let old = project.db().entry(uid)?.ok_or(Error::NotFound(uid))?;
+        let next = {
+            let index = self.index.read().unwrap_or_else(|e| e.into_inner());
+            let v = locked(&self.view);
+            index.position(&v.rows, uid, &old.headword).and_then(|at| {
+                let near = if at + 1 < v.rows.len() { at + 1 } else { at.checked_sub(1)? };
+                index.rows(&v.rows, near, 1).pop().map(|r| r.0)
+            })
+        };
+        self.apply(&mut project, &format!("Delete \u{201c}{}\u{201d}", old.headword), &[Edit::DeleteEntry { uid }], [old.headword].into(), next)
+    }
+
+    /// Gives the entries of one headword a new order.
+    pub fn reorder(&self, headword: &str, order: &[Uuid], show: Uuid) -> Result<Changed> {
+        let edit = Edit::Reorder { headword: headword.into(), order: order.to_vec() };
+        self.apply(&mut locked(&self.project), &format!("Order of \u{201c}{headword}\u{201d}"), &[edit], [headword.to_owned()].into(), Some(show))
+    }
+
+    fn apply(&self, project: &mut Project, label: &str, edits: &[Edit], headwords: BTreeSet<String>, show: Option<Uuid>) -> Result<Changed> {
+        if !edits.is_empty() {
+            project.db_mut().apply(label, edits)?;
+        }
+        self.changed(project, headwords, show)
+    }
+
+    pub fn undo(&self) -> Result<Changed> {
+        self.step(false)
+    }
+
+    pub fn redo(&self) -> Result<Changed> {
+        self.step(true)
+    }
+
+    fn step(&self, redo: bool) -> Result<Changed> {
+        let mut project = locked(&self.project);
+        let uids = project.db().step_entries(redo)?;
+        let mut headwords = BTreeSet::new();
+        // Before and after: a rename takes an entry from one headword to another.
+        let mut note = |p: &Project| -> Result<Option<Uuid>> {
+            let mut first = None;
+            for &uid in &uids {
+                if let Some(e) = p.db().entry(uid)? {
+                    headwords.insert(e.headword);
+                    first = first.or(Some(uid));
+                }
+            }
+            Ok(first)
+        };
+        note(&project)?;
+        if redo {
+            project.db_mut().redo()?;
+        } else {
+            project.db_mut().undo()?;
+        }
+        let show = note(&project)?;
+        self.changed(&mut project, headwords, show)
+    }
+
+    /// Brings the list up to date after a change to the entries of these headwords.
+    fn changed(&self, project: &mut Project, headwords: BTreeSet<String>, show: Option<Uuid>) -> Result<Changed> {
+        let mut index = self.index.write().unwrap_or_else(|e| e.into_inner());
+        index.refresh(project.db(), &headwords)?;
+        let gen = self.views.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut v = locked(&self.view);
+        let rows = index.filter(&v.query, v.status, &|| false).unwrap_or_default();
+        (v.gen, v.rows) = (gen, rows);
+        let entry = show.map(|uid| detail(project.db(), uid)).transpose()?.flatten();
+        let entries_changed = !headwords.is_empty();
+        let position = entry.as_ref().and_then(|e| index.position(&v.rows, e.uid, &e.headword));
+        let list = ListView { gen, total: v.rows.len(), first: index.rows(&v.rows, 0, FIRST_ROWS) };
+        Ok(Changed { state: state(project)?, list, entries_changed, entry, position })
+    }
+
+    // The preview
+
+    /// Makes the page a reader would show for the draft's headword, with the draft in it, and
+    /// returns the path it is served under.
+    pub fn preview(&self, d: &Draft, template: Option<&TemplateText>) -> Result<String> {
+        let mut entries = Vec::new();
+        {
+            let project = locked(&self.project);
+            let index = self.index.read().unwrap_or_else(|e| e.into_inner());
+            let db = project.db();
+            let number = |uid, headword: &str| index.number(uid, headword).unwrap_or(index.len()) as u32;
+            let mut found = false;
+            for e in db.entries_of(&d.headword)? {
+                let text = if e.uid == d.uid { d.text.clone() } else { db.text(e.uid)?.unwrap_or_default() };
+                found |= e.uid == d.uid;
+                entries.push((number(e.uid, &e.headword), e.headword, text));
+            }
+            // Renamed but not saved: it will be the last of its new headword.
+            if !found {
+                entries.push((number(d.uid, &d.headword), d.headword.clone(), d.text.clone()));
+            }
+        }
+        let page = self.renderer.read().unwrap_or_else(|e| e.into_inner()).page(&entries, template.map(|t| (t.part.as_str(), t.text.as_str())), &host_page(self.id));
+        let n = self.page_count.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut pages = locked(&self.pages);
+        pages.push((n, page));
+        let extra = pages.len().saturating_sub(3);
+        pages.drain(..extra);
+        Ok(format!("{}page/{n}", base_path(self.id)))
+    }
+
+    /// Answers a request from the preview. `path` is what follows the project's id.
+    pub(crate) fn serve(&self, path: &str) -> Preview {
+        if let Some(n) = path.strip_prefix("page/").and_then(|n| n.parse::<u64>().ok()) {
+            let pages = locked(&self.pages);
+            return match pages.iter().find(|p| p.0 == n) {
+                Some((_, page)) => Preview { status: 200, content_type: "text/html; charset=utf-8", body: page.clone().into_bytes(), is_page: true },
+                None => Preview::missing(),
+            };
+        }
+        let media = self.media.read().unwrap_or_else(|e| e.into_inner()).clone();
+        match path.strip_prefix("res/").or_else(|| path.strip_prefix("sound/")).and_then(|p| media.read(&format!("res://{p}"))) {
+            Some((path, body)) => {
+                if path.to_ascii_lowercase().ends_with(".spx") {
+                    if let Some(body) = to_wav(&body) {
+                        return Preview { status: 200, content_type: "audio/wav", body, is_page: false };
+                    }
+                }
+                Preview { status: 200, content_type: content_type(&path), body, is_page: false }
+            }
+            None => Preview::missing(),
+        }
+    }
+
+    // Building
+
+    /// Builds the project as it is saved. The editor can go on meanwhile.
+    pub fn build(&self, profile: Option<String>, job: &dyn Job) -> Result<Generation> {
+        // Not while holding the project: a build opens it itself.
+        let b = build::build(&self.manifest, &BuildOptions { profile, out: None }, job)?;
+        let left_out = b.report.dangling_redirects.iter().chain(&b.report.redirect_loops).cloned().collect();
+        let text = |p: &Path| p.display().to_string();
+        Ok(Generation { profile: b.profile, number: b.generation.number, odix: text(&b.generation.odix), zip: b.generation.zip.as_deref().map(text), entries: b.report.entries, left_out })
+    }
+
+    // Redirects
+
+    /// The redirects whose key or target contains `query`, and where `show` is among them.
+    pub fn redirects(&self, query: &str, show: Option<Uuid>) -> Result<RedirectView> {
+        let project = locked(&self.project);
+        let index = self.index.read().unwrap_or_else(|e| e.into_inner());
+        locked(&self.redirects).view(project.db(), &index, &project.manifest().dictionary.key_rules(), query, show, FIRST_ROWS)
+    }
+
+    /// Rows of the redirects' view `gen`; `None` when it isn't the newest any more.
+    pub fn redirect_rows(&self, gen: u64, start: usize, count: usize) -> Option<Vec<RedirectRow>> {
+        let rules = locked(&self.project).manifest().dictionary.key_rules();
+        let index = self.index.read().unwrap_or_else(|e| e.into_inner());
+        locked(&self.redirects).rows(&index, &rules, gen, start, count.min(MAX_ROWS))
+    }
+
+    /// Adds a redirect and returns its id with the change.
+    pub fn add_redirect(&self, key: &str, target: RedirectTarget) -> Result<(Uuid, Changed)> {
+        let uid = Uuid::now_v7();
+        let edit = Edit::AddRedirect { uid, key: key.into(), target: target.into() };
+        Ok((uid, self.apply(&mut locked(&self.project), &format!("Add redirect \u{201c}{key}\u{201d}"), &[edit], BTreeSet::new(), None)?))
+    }
+
+    pub fn set_redirect(&self, uid: Uuid, key: &str, target: RedirectTarget) -> Result<Changed> {
+        let mut project = locked(&self.project);
+        let (old, target) = (project.db().redirect(uid)?.ok_or(Error::NotFound(uid))?, Target::from(target));
+        let edits = if old.key == key && old.target == target { vec![] } else { vec![Edit::SetRedirect { uid, key: key.into(), target }] };
+        self.apply(&mut project, &format!("Edit redirect \u{201c}{key}\u{201d}"), &edits, BTreeSet::new(), None)
+    }
+
+    pub fn delete_redirect(&self, uid: Uuid) -> Result<Changed> {
+        let mut project = locked(&self.project);
+        let old = project.db().redirect(uid)?.ok_or(Error::NotFound(uid))?;
+        self.apply(&mut project, &format!("Delete redirect \u{201c}{}\u{201d}", old.key), &[Edit::DeleteRedirect { uid }], BTreeSet::new(), None)
+    }
+
+    // Templates. They are files, so undo doesn't cover them.
+
+    /// Every part, also those that are empty, as they are in the files now.
+    pub fn templates(&self) -> Result<Vec<TemplateText>> {
+        let project = locked(&self.project);
+        let t = build::read_templates(project.folder())?;
+        // The preview follows a change made in another program too.
+        *self.renderer.write().unwrap_or_else(|e| e.into_inner()) = Renderer::new(project.manifest(), &t);
+        Ok(templates::PARTS.iter().map(|p| TemplateText { part: p.to_string(), text: templates::part(&t, p).clone() }).collect())
+    }
+
+    /// Saves a part, unless its file isn't `old` any more. Returns the text as it was saved.
+    pub fn save_template(&self, new: &TemplateText, old: &str) -> Result<String> {
+        let project = locked(&self.project);
+        let text = project.save_template(&new.part, old, &new.text)?;
+        let t = build::read_templates(project.folder())?;
+        *self.renderer.write().unwrap_or_else(|e| e.into_inner()) = Renderer::new(project.manifest(), &t);
+        Ok(text)
+    }
+
+    // Media
+
+    /// The media sources, in the order they are searched. Reads what is in them.
+    pub fn media(&self) -> Vec<MediaSource> {
+        let (folder, m) = {
+            let p = locked(&self.project);
+            (p.folder().to_owned(), p.manifest().clone())
+        };
+        let new = Listing::read(&folder, &m);
+        *self.media.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(Media::open(&folder, &m));
+        let mut l = locked(&self.listing);
+        *l = new;
+        l.sources.clone()
+    }
+
+    /// The files whose path contains `query`, as they were when [`OpenProject::media`] was called.
+    pub fn media_files(&self, query: &str) -> MediaFiles {
+        locked(&self.listing).find(query)
+    }
+
+    /// Changes the manifest and makes the preview follow it.
+    fn change_manifest(&self, project: &mut Project, m: Manifest, job: &dyn Job) -> Result<()> {
+        let rules = |m: &Manifest| (m.dictionary.key_rules(), m.dictionary.content);
+        let same = rules(&m) == rules(project.manifest());
+        project.save_manifest(m, job)?;
+        if !same {
+            return self.reload(project);
+        }
+        let m = project.manifest();
+        *self.renderer.write().unwrap_or_else(|e| e.into_inner()) = Renderer::new(m, &build::read_templates(project.folder())?);
+        *self.media.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(Media::open(project.folder(), m));
+        Ok(())
+    }
+
+    /// Keeps only these sources, in this order. The files themselves are never touched.
+    pub fn set_media(&self, paths: &[String]) -> Result<()> {
+        let mut project = locked(&self.project);
+        let mut m = project.manifest().clone();
+        let mut old = std::mem::take(&mut m.resources);
+        for p in paths {
+            let at = old.iter().position(|r| r.path == *p).ok_or_else(|| Error::Invalid(format!("{p:?} is not one of the project's media sources")))?;
+            m.resources.push(old.remove(at));
+        }
+        self.change_manifest(&mut project, m, &NoJob)
+    }
+
+    /// Adds a folder, ZIP or MDD file as the last source. What is outside the project's folder, and
+    /// any MDD, is packed into a new ZIP in it.
+    pub fn add_media_source(&self, from: &Path, job: &dyn Job) -> Result<()> {
+        self.session()?;
+        let io = |e| Error::Io(from.into(), e);
+        let kind = resources::source_kind(from)?;
+        let (real, root) = (from.canonicalize().map_err(io)?, self.folder().canonicalize().map_err(io)?);
+        let inside = real.strip_prefix(&root).ok().and_then(|p| p.to_str()).map(|p| p.replace('\\', "/"));
+        let (path, kind) = match (inside, kind) {
+            (Some(p), _) if p.is_empty() || ["data", "build", "backups", ".work", "templates", "user"].contains(&p.split('/').next().unwrap_or("")) => {
+                return Err(Error::Invalid("this folder of the project has another purpose; choose one that holds only media".into()));
+            }
+            (Some(p), resources::SourceKind::Folder) => (p, ResourceKind::Folder),
+            (Some(p), resources::SourceKind::Zip) => (p, ResourceKind::Zip),
+            _ => {
+                let stem = real.file_stem().map_or("media".into(), |s| s.to_string_lossy().into_owned());
+                let free = |n: usize| if n == 1 { format!("{stem}.zip") } else { format!("{stem} {n}.zip") };
+                let name = (1..).map(free).find(|n| !self.folder().join(n).exists()).expect("some name is free");
+                let uuid = locked(&self.project).manifest().dictionary.uuid.to_string();
+                // Not while holding the project: the editor goes on.
+                resources::pack_with(&[real], &self.folder().join(&name), Some(&uuid), job, |_| {})?;
+                (name, ResourceKind::Zip)
+            }
+        };
+        let mut project = locked(&self.project);
+        let mut m = project.manifest().clone();
+        if m.resources.iter().any(|r| r.path == path) {
+            return Err(Error::Invalid(format!("{path} is one of the media sources already")));
+        }
+        m.resources.push(Resource { kind, path, unknown: Default::default() });
+        self.change_manifest(&mut project, m, &NoJob)
+    }
+
+    /// The folder of a media source that is one.
+    pub fn media_folder(&self, source: &str) -> Result<PathBuf> {
+        let project = locked(&self.project);
+        let found = project.manifest().resources.iter().find(|r| r.path == source && r.kind == ResourceKind::Folder);
+        found.map(|r| project.folder().join(&r.path)).ok_or_else(|| Error::Invalid(format!("{source:?} is not a media folder of the project")))
+    }
+
+    /// Copies files into a media folder. Gives the names that are there already; nothing is copied
+    /// then, unless `replace`.
+    pub fn add_media_files(&self, source: &str, files: &[PathBuf], replace: bool) -> Result<Vec<String>> {
+        self.session()?;
+        copy_files(&self.media_folder(source)?, files, replace)
+    }
+
+    // Settings. Undo doesn't cover them either.
+
+    pub fn settings(&self) -> Settings {
+        Settings::of(locked(&self.project).manifest())
+    }
+
+    /// Other key rules or another content type make the keys and hashes of all entries anew.
+    pub fn save_settings(&self, s: &Settings, job: &dyn Job) -> Result<()> {
+        let mut project = locked(&self.project);
+        let mut m = project.manifest().clone();
+        s.put_into(&mut m)?;
+        self.change_manifest(&mut project, m, job)
+    }
+
+    /// Reads the settings again after another program changed them.
+    pub fn reload_settings(&self, job: &dyn Job) -> Result<()> {
+        let mut project = locked(&self.project);
+        project.reload_manifest(job)?;
+        self.reload(&project)
+    }
+
+    /// Looks for what the author has to repair in the project as it is saved.
+    pub fn check(&self, job: &dyn Job) -> Result<CheckResult> {
+        // Not while holding the project: this takes a while.
+        let mut c = check::check(&self.manifest, job)?;
+        let problems = c.problems();
+        let counts = (c.nowhere.len(), c.circles.len(), c.control_characters.len(), c.missing_media.len());
+        for v in [&mut c.nowhere, &mut c.circles, &mut c.control_characters] {
+            v.truncate(MAX_ROWS);
+        }
+        Ok(CheckResult {
+            problems,
+            entries: c.entries,
+            redirects: c.redirects,
+            nowhere: c.nowhere,
+            nowhere_count: counts.0,
+            circles: c.circles,
+            circles_count: counts.1,
+            entries_without_key: c.without_key.0,
+            redirects_without_key: c.without_key.1,
+            control_characters: c.control_characters,
+            control_characters_count: counts.2,
+            missing_media: c.missing_media.into_iter().take(MAX_ROWS).map(|m| MissingFile { path: m.path, links: m.links, first: m.first }).collect(),
+            missing_media_count: counts.3,
+            missing_sources: c.missing_sources,
+        })
+    }
+
+    // Recovery
+
+    fn session(&self) -> Result<&Session> {
+        self.session.as_ref().ok_or(Error::ReadOnly)
+    }
+
+    /// Keeps an unsaved text, so that a crash doesn't lose it.
+    pub fn keep_draft(&self, item: &Unsaved) -> Result<()> {
+        self.session()?.keep(item)
+    }
+
+    /// The text was saved or isn't wanted any more.
+    pub fn forget_draft(&self, item: &Unsaved) -> Result<()> {
+        self.session()?.forget(item)
+    }
+
+    /// What was being edited when Studio ended without closing the project.
+    pub fn recovered(&self) -> Result<Vec<Recovered>> {
+        let Some(session) = &self.session else { return Ok(Vec::new()) };
+        let project = locked(&self.project);
+        let db = project.db();
+        let templates = build::read_templates(project.folder())?;
+        let exists = |item: &Unsaved| match item {
+            Unsaved::Entry { draft } => Ok(db.entry(draft.uid)?.is_some()),
+            Unsaved::Template { .. } => Ok(true),
+        };
+        let is_saved = |item: &Unsaved| match item {
+            Unsaved::Entry { draft: d } => Ok(detail(db, d.uid)?.is_some_and(|e| (&e.headword, e.status, &e.text) == (&d.headword, d.status, &d.text))),
+            Unsaved::Template { part, text } => Ok(odix_tools::templates::PARTS.contains(&part.as_str()) && odix_tools::templates::part(&templates, part) == text.trim_end_matches(['\r', '\n'])),
+        };
+        session.recovered(exists, is_saved)
+    }
+
+    pub fn forget_recovered(&self, id: &str) -> Result<()> {
+        self.session()?.forget_recovered(id)
+    }
+
+    fn folder(&self) -> &Path {
+        self.manifest.parent().unwrap_or(&self.manifest)
+    }
+
+    pub fn snapshots(&self) -> Result<Vec<SnapshotInfo>> {
+        Ok(snapshot::list(self.folder())?.into_iter().map(Into::into).collect())
+    }
+
+    /// Makes a snapshot of what is saved, if anything changed since the newest one. The editor can
+    /// go on meanwhile. `after` minutes: only when the newest one is at least that old.
+    pub fn take_snapshot(&self, keep: bool, after: Option<u32>) -> Result<Option<SnapshotInfo>> {
+        // A project that is only read isn't ours to keep copies of.
+        self.session()?;
+        if let Some(minutes) = after {
+            let from = odix_tools::iso8601(SystemTime::now() - Duration::from_secs(minutes as u64 * 60));
+            if snapshot::list(self.folder())?.first().is_some_and(|s| s.at > from) {
+                return Ok(None);
+            }
+        }
+        Ok(snapshot::take(&self.manifest, keep)?.map(Into::into))
+    }
+
+    pub fn keep_snapshot(&self, name: &str) -> Result<()> {
+        self.session()?;
+        snapshot::keep(self.folder(), name).map(|_| ())
+    }
+
+    pub fn remove_snapshot(&self, name: &str) -> Result<()> {
+        self.session()?;
+        snapshot::remove(self.folder(), name)
+    }
+
+    /// Goes back to a snapshot. What is saved now becomes one first. The interface has to start
+    /// afresh with the project after this.
+    pub fn restore_snapshot(&self, name: &str, job: &dyn Job) -> Result<()> {
+        let mut project = locked(&self.project);
+        let r = project.restore(name, job);
+        // Also after an error: some of it may have been put back.
+        self.reload(&project)?;
+        r
+    }
+
+    /// Reads the project anew after more than single entries changed.
+    fn reload(&self, project: &Project) -> Result<()> {
+        let m = project.manifest();
+        let new = Index::load(project.db(), m.dictionary.key_rules())?;
+        let renderer = Renderer::new(m, &build::read_templates(project.folder())?);
+        let media = Arc::new(Media::open(project.folder(), m));
+        locked(&self.redirects).reset();
+        let mut index = self.index.write().unwrap_or_else(|e| e.into_inner());
+        *index = new;
+        *self.renderer.write().unwrap_or_else(|e| e.into_inner()) = renderer;
+        *self.media.write().unwrap_or_else(|e| e.into_inner()) = media;
+        let gen = self.views.fetch_add(1, Ordering::SeqCst) + 1;
+        let rows = index.filter("", None, &|| false).unwrap_or_default();
+        *locked(&self.view) = View { gen, query: String::new(), status: None, rows };
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn index_is_right(&self) -> bool {
+        let project = locked(&self.project);
+        let index = self.index.read().unwrap();
+        let anew = Index::load(project.db(), project.manifest().dictionary.key_rules()).unwrap();
+        index.all() == anew.all()
+    }
+}
+
+fn detail(db: &Database, uid: Uuid) -> Result<Option<EntryDetail>> {
+    let Some(e) = db.entry(uid)? else { return Ok(None) };
+    let text = db.text(uid)?.ok_or_else(|| Error::Corrupt(format!("entry {uid} has no text")))?;
+    let siblings = db.entries_of(&e.headword)?.iter().map(|e| e.uid).collect();
+    Ok(Some(EntryDetail { uid, headword: e.headword, status: e.status.into(), text, updated_at: e.updated_at, siblings }))
+}
+
+fn state(p: &Project) -> Result<ProjectState> {
+    let (m, db) = (p.manifest(), p.db());
+    let (entries, redirects) = db.counts()?;
+    let content = match m.dictionary.content {
+        odix_core::ContentType::Html => "html",
+        odix_core::ContentType::HtmlCompact => "html-compact",
+        odix_core::ContentType::Markdown => "markdown",
+        odix_core::ContentType::Text => "text",
+    };
+    Ok(ProjectState {
+        id: m.project_id,
+        title: m.dictionary.title.clone(),
+        folder: p.folder().display().to_string(),
+        writable: p.is_writable(),
+        content: content.into(),
+        entries,
+        redirects,
+        revision: db.revision()?,
+        undo: db.undo_label()?,
+        redo: db.redo_label()?,
+        profiles: m.profiles.keys().cloned().collect(),
+        default_profile: m.default_profile.clone(),
+    })
+}

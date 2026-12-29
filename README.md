@@ -1,0 +1,40 @@
+# ODIX Studio
+
+A desktop editor for dictionaries in the [ODIX format](../odix/README.md). It works on dictionary projects (`.odixproj`), whose contract is `docs/project-format.md` in the ODIX repository. Windows only for now.
+
+What works so far:
+
+- create, open and import projects
+- browse and filter the entries; edit headword, text, status and order with a live preview, which also plays Speex sounds
+- redirects, the shared templates, media sources and the dictionary's settings
+- undo and redo of entries and redirects, also after a restart
+- snapshots to go back to, and unsaved texts brought back after a crash
+- the project check, and builds with progress and cancelling
+
+Not yet: saving Solutions to a file; MDict's numbered styles and custom data in the settings, which stay as they were imported.
+
+## Layout
+
+```
+crates/studio-core   what Studio does, without a window and without Tauri; its tests need neither
+src-tauri            the window: commands, the preview's address, permissions
+ui                   the interface: React, TypeScript, Monaco
+tests/window         a test that drives the real window, with a hostile dictionary
+```
+
+The ODIX repository must be checked out beside this one, in a folder named `odix`.
+
+## Build and test
+
+Needs stable Rust (MSVC), Node 22 and WebView2, which Windows 11 has.
+
+```sh
+npm --prefix ui install
+npm --prefix ui run tauri dev                   # run it, with the interface reloading as you edit
+npm --prefix ui run tauri build -- --no-bundle  # target/release/odix-studio.exe
+cargo test -p studio-core                       # also writes ui/src/types.ts
+cargo test -p odix-studio
+node tests/window/run.mjs target/release/odix-studio.exe
+```
+
+`tests/window/run.mjs` opens four windows for about 20 seconds; `PART=words`, `recovery`, `tabs` or `large` runs one part. It uses temporary folders and browser profiles of its own.

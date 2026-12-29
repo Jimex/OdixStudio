@@ -1,0 +1,216 @@
+// Written by `cargo test -p studio-core`. Don't edit.
+
+export type Status = "none" | "draft" | "needs-review" | "done";
+
+export type Row = [string, string, Status];
+
+export type ListView = { gen: number, total: number, 
+/**
+ * The first rows, so that a new filter needs one call only.
+ */
+first: Array<Row>, };
+
+export type EntryDetail = { uid: string, headword: string, status: Status, text: string, 
+/**
+ * Unix time, ms.
+ */
+updated_at: number, 
+/**
+ * All entries with this headword in the author's order, this one included.
+ */
+siblings: string[], };
+
+export type Draft = { uid: string, headword: string, status: Status, text: string, };
+
+export type Unsaved = { "kind": "entry", draft: Draft, } | { "kind": "template", part: string, text: string, };
+
+export type Recovered = { id: string, 
+/**
+ * Unix time, ms.
+ */
+at: number, item: Unsaved, 
+/**
+ * False when the entry was deleted in the meantime.
+ */
+exists: boolean, };
+
+export type SnapshotInfo = { name: string, 
+/**
+ * ISO 8601, UTC.
+ */
+at: string, 
+/**
+ * It stays until the author removes it.
+ */
+kept: boolean, bytes: number, };
+
+export type Generation = { profile: string, number: number | null, odix: string, zip: string | null, entries: number, 
+/**
+ * Redirects that led to no entry or in a circle and were left out.
+ */
+left_out: Array<string>, };
+
+export type ProjectState = { id: string, title: string, folder: string, 
+/**
+ * False when another window or program has the project open for writing.
+ */
+writable: boolean, 
+/**
+ * `html`, `html-compact`, `markdown` or `text`.
+ */
+content: string, entries: number, redirects: number, 
+/**
+ * Goes up with every change to entries and redirects.
+ */
+revision: number, 
+/**
+ * What undo and redo would undo or make again.
+ */
+undo: string | null, redo: string | null, profiles: Array<string>, default_profile: string, };
+
+export type Changed = { state: ProjectState, list: ListView, 
+/**
+ * False when no entry was changed, only redirects.
+ */
+entries_changed: boolean, 
+/**
+ * The entry to show: the one that changed, or none when it is gone.
+ */
+entry: EntryDetail | null, 
+/**
+ * Its place in the list as it is filtered now.
+ */
+position: number | null, };
+
+export type RedirectTarget = { "kind": "headword", "to": string } | { "kind": "entry", "to": string };
+
+export type RedirectRow = { uid: string, key: string, 
+/**
+ * The target's headword; empty for an entry that was deleted.
+ */
+target: string, 
+/**
+ * The entry, when it leads to one entry only.
+ */
+entry: string | null, 
+/**
+ * Whether an entry or another redirect is there. A longer chain may still lead nowhere, which
+ * the project check finds.
+ */
+leads: boolean, };
+
+export type RedirectView = { gen: number, total: number, first: Array<RedirectRow>, 
+/**
+ * The place of the redirect that was asked for, if it is in the view.
+ */
+position: number | null, };
+
+export type TemplateText = { part: string, text: string, };
+
+export type MediaSource = { 
+/**
+ * In the project's folder, with forward slashes.
+ */
+path: string, is_zip: boolean, files: number, 
+/**
+ * Why it can't be used.
+ */
+problem: string | null, };
+
+export type MediaFile = { path: string, 
+/**
+ * The number of its source.
+ */
+source: number, 
+/**
+ * A source before this one has a file with the same path, which is used instead.
+ */
+hidden: boolean, };
+
+export type MediaFiles = { total: number, 
+/**
+ * The first of them.
+ */
+files: Array<MediaFile>, };
+
+export type BuildProfile = { name: string, 
+/**
+ * How hard to compress, 1 to 22.
+ */
+level: number, 
+/**
+ * Whether the file can be searched by the text of its entries.
+ */
+fts: boolean, 
+/**
+ * Whether the finished file is compared with the project.
+ */
+verify: boolean, };
+
+export type Settings = { title: string, description: string, languages: Array<string>, 
+/**
+ * Empty: not given.
+ */
+author: string, licence: string, content: 'html' | 'html-compact' | 'markdown' | 'text', casefold: 'full' | 'turkic' | 'none', strip_marks: boolean, 
+/**
+ * The characters that are left out of keys, one after the other.
+ */
+strip_chars: string, 
+/**
+ * The name of the built files, without an extension.
+ */
+file_name: string, profiles: Array<BuildProfile>, default_profile: string, };
+
+export type MissingFile = { path: string, links: number, 
+/**
+ * Where the first link is: a headword, or a template's name.
+ */
+first: string, };
+
+export type CheckResult = { problems: number, entries: number, redirects: number, 
+/**
+ * Redirects that lead to no entry, as `key → target`.
+ */
+nowhere: Array<string>, nowhere_count: number, 
+/**
+ * Redirects that only lead to each other.
+ */
+circles: Array<string>, circles_count: number, 
+/**
+ * Entries and redirects no lookup can find, because nothing of their key is left.
+ */
+entries_without_key: number, redirects_without_key: number, 
+/**
+ * Headwords and keys with a line break or another control character.
+ */
+control_characters: Array<string>, control_characters_count: number, missing_media: Array<MissingFile>, missing_media_count: number, missing_sources: Array<string>, };
+
+export type ProjectItem = { id: string, 
+/**
+ * Its dictionary's title, or its path when it can't be read.
+ */
+title: string, path: string, 
+/**
+ * Why it can't be used, if so.
+ */
+problem: string | null, };
+
+export type SolutionView = { name: string, 
+/**
+ * Its file; missing for one that was never saved, such as the one around a project that was
+ * opened alone.
+ */
+path: string | null, projects: Array<ProjectItem>, };
+
+export type ImportResult = { solution: SolutionView, entries: number, redirects: number, warnings: Array<string>, };
+
+export type JobProgress = { 
+/**
+ * `read`, `keys`, `fullText`, `train`, `compress`, `write`, `resources` or `verify`.
+ */
+phase: string, done: number, 
+/**
+ * Missing when it isn't known.
+ */
+total: number | null, };
+

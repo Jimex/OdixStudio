@@ -1,0 +1,653 @@
+// Drives the real window with real mouse and keyboard input, through WebView2's debugging port.
+//   node tests/window/run.mjs [path of the program] [folder for pictures]
+// PART=words, recovery, tabs or large runs one part.
+// Everything is made in a temporary folder with a browser profile of its own.
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import dgram from 'node:dgram';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const program = path.resolve(process.argv[2] ?? path.join(here, '../../target/debug/odix-studio.exe'));
+const pictures = process.argv[3];
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const ok = name => console.log(`ok   ${name}`);
+
+const freePort = () => new Promise(r => {
+  const s = net.createServer().listen(0, '127.0.0.1', () => {
+    const {port} = s.address();
+    s.close(() => r(port));
+  });
+});
+
+const running = new Set();
+
+/** The app with a browser profile in `dir`. */
+class App {
+  static async start(dir, {scale = 1, profile = 'profile'} = {}) {
+    const app = new App();
+    const port = await freePort();
+    app.dir = dir;
+    app.errors = [];
+    app.dialogs = [];
+    app.process = spawn(program, [], {
+      stdio: ['ignore', 'ignore', 'inherit'],
+      env: {...process.env, ODIX_STUDIO_PROFILE: path.join(dir, profile), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --force-device-scale-factor=${scale}`},
+    });
+    running.add(app);
+    app.ended = new Promise(r => app.process.once('exit', r)).then(() => running.delete(app));
+    const until = Date.now() + 20000;
+    let target;
+    while (!target) {
+      assert(Date.now() < until && app.process.exitCode === null, 'the window did not open');
+      const pages = await fetch(`http://127.0.0.1:${port}/json`).then(r => r.json(), () => []);
+      target = pages.find(p => p.type === 'page' && p.url.startsWith('http://tauri.localhost'));
+      if (!target) await wait(50);
+    }
+    app.socket = new WebSocket(target.webSocketDebuggerUrl);
+    await new Promise((r, e) => ((app.socket.onopen = r), (app.socket.onerror = e)));
+    app.next = 0;
+    app.calls = new Map();
+    app.frames = new Set();
+    app.socket.onmessage = m => app.message(JSON.parse(m.data));
+    for (const d of ['Runtime', 'Page', 'Log']) await app.cdp(`${d}.enable`);
+    // Two windows can't both have the focus, but each has to believe it does.
+    await app.cdp('Emulation.setFocusEmulationEnabled', {enabled: true});
+    await app.cdp('Target.setAutoAttach', {autoAttach: true, waitForDebuggerOnStart: false, flatten: true});
+    // The system's dialogs can't be driven, so their answers are given here.
+    await app.cdp('Fetch.enable', {patterns: [{urlPattern: 'http://ipc.localhost/plugin%3Adialog*'}]});
+    await app.until(() => app.js('!!document.querySelector("header button")'), 'the interface');
+    return app;
+  }
+  message(m) {
+    if (m.id) {
+      // An answer may still come from a page that is gone.
+      if (!this.calls.has(m.id)) return;
+      const {resolve, reject, method} = this.calls.get(m.id);
+      this.calls.delete(m.id);
+      return m.error ? reject(new Error(`${method}: ${m.error.message}`)) : resolve(m.result);
+    }
+    const p = m.params;
+    if (m.method === 'Target.attachedToTarget' && p.targetInfo.type === 'iframe') this.frames.add(p.sessionId);
+    if (m.method === 'Target.detachedFromTarget') {
+      this.frames.delete(p.sessionId);
+      // A page that is gone answers no more.
+      for (const [id, c] of this.calls) {
+        if (c.sessionId !== p.sessionId) continue;
+        this.calls.delete(id);
+        c.reject(new Error(`${c.method}: the page is gone`));
+      }
+    }
+    if (m.method === 'Fetch.requestPaused') {
+      const answer = p.request.method === 'OPTIONS' ? null : this.dialogs.shift();
+      const headers = Object.entries({'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Expose-Headers': '*', 'Tauri-Response': 'ok', 'Content-Type': 'application/json'}).map(([name, value]) => ({name, value}));
+      void this.cdp('Fetch.fulfillRequest', {requestId: p.requestId, responseCode: 200, responseHeaders: headers, body: Buffer.from(JSON.stringify(answer ?? null)).toString('base64')});
+    }
+    // Only the editor's own errors: the hostile page is meant to run into walls.
+    if (m.method === 'Runtime.exceptionThrown' && !m.sessionId) this.errors.push(p.exceptionDetails.exception?.description ?? p.exceptionDetails.text);
+    if (m.method === 'Log.entryAdded' && !m.sessionId && p.entry.level === 'error') this.errors.push(`${p.entry.text} ${p.entry.url ?? ''}`);
+  }
+  cdp(method, params = {}, sessionId) {
+    const id = ++this.next;
+    this.socket.send(JSON.stringify({id, method, params, sessionId}));
+    return new Promise((resolve, reject) => this.calls.set(id, {resolve, reject, method, sessionId}));
+  }
+  async js(expression, session) {
+    const r = await this.cdp('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true}, session);
+    assert(!r.exceptionDetails, `${expression}: ${r.exceptionDetails?.exception?.description}`);
+    return r.result.value;
+  }
+  async until(f, what, ms = 10000) {
+    const end = Date.now() + ms;
+    for (;;) {
+      const v = await f();
+      if (v) return v;
+      if (Date.now() > end) {
+        await this.picture('failed');
+        assert.fail(`waited in vain for ${what}; the window says: ${await this.js('document.body.innerText.slice(0,600)')}`);
+      }
+      await wait(30);
+    }
+  }
+  /** The middle of the element that `find`, an expression, gives. */
+  async spot(find) {
+    const s = await this.js(`(()=>{const e=${find};if(!e)return null;const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2,r.width]})()`);
+    assert(s?.[2] > 0, `not in the window: ${find}`);
+    return s;
+  }
+  async clickAt(x, y) {
+    await this.cdp('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y});
+    for (const type of ['mousePressed', 'mouseReleased']) await this.cdp('Input.dispatchMouseEvent', {type, x, y, button: 'left', clickCount: 1});
+  }
+  async click(find) {
+    const [x, y] = await this.spot(find);
+    await this.clickAt(x, y);
+  }
+  button = text => this.click(`[...document.querySelectorAll('button')].find(b=>b.textContent===${JSON.stringify(text)}&&!b.disabled&&(!document.querySelector('dialog')||b.closest('dialog')))`);
+  tab = name => this.click(`[...document.querySelectorAll('[role=tab]')].find(b=>b.textContent.startsWith(${JSON.stringify(name)}))`);
+  panel = () => this.js(`document.querySelector('.panel:not([hidden])')?.innerText??''`);
+  field = label => `document.querySelector('[aria-label=${JSON.stringify(label)}]')`;
+  type = text => this.cdp('Input.insertText', {text});
+  async key(key, code, {ctrl = false, shift = false} = {}) {
+    const p = {key, code: key.length === 1 ? `Key${key.toUpperCase()}` : key, windowsVirtualKeyCode: code, modifiers: (ctrl ? 2 : 0) + (shift ? 8 : 0)};
+    await this.cdp('Input.dispatchKeyEvent', {type: 'rawKeyDown', ...p});
+    await this.cdp('Input.dispatchKeyEvent', {type: 'keyUp', ...p});
+  }
+  async replace(find, text) {
+    await this.click(find);
+    await this.key('a', 65, {ctrl: true});
+    if (text) await this.type(text);
+    else await this.key('Delete', 46);
+  }
+  /** The text editor that is in view. */
+  editor = `[...document.querySelectorAll('.monaco .view-lines')].find(e=>e.offsetParent)`;
+  /** Puts the cursor at the end of the text and types. */
+  async write(text) {
+    await this.until(() => this.js(`(${this.editor})?.getBoundingClientRect().width>0`), 'the text');
+    await this.click(this.editor);
+    await this.key('End', 35, {ctrl: true});
+    await this.type(text);
+  }
+  rows = (list = 'aside') => this.js(`[...document.querySelectorAll('${list} .row')].sort((a,b)=>a.dataset.row-b.dataset.row).map(r=>(r.querySelector('.head')?.textContent??''))`);
+  row = (text, list = 'aside') => `[...document.querySelectorAll('${list} .row')].find(r=>(r.querySelector('.head')?.textContent??'')===${JSON.stringify(text)})`;
+  picked = () => this.js(`document.querySelector('aside .row.selected .head')?.textContent`);
+  headword = () => this.js(`${this.field('Headword')}?.value`);
+  text = () => this.js(`[...(${this.editor})?.querySelectorAll('.view-line')??[]].sort((a,b)=>parseInt(a.style.top)-parseInt(b.style.top)).map(l=>l.textContent.replaceAll('\\u00a0',' ')).join('\\n')`);
+  unsaved = () => this.js(`!!document.querySelector('.unsaved')`);
+  notice = () => this.js(`[...document.querySelectorAll('.notice')].map(n=>n.innerText).join('\\n')`);
+  async open(headword) {
+    await this.click(this.row(headword));
+    await this.until(async () => (await this.headword()) === headword, `the entry ${headword}`);
+  }
+  /** The debugging session of the page the preview shows. */
+  async previewSession() {
+    const src = await this.js(`document.querySelector('.preview iframe:not(.waiting)')?.src`);
+    for (const id of src ? this.frames.keys() : []) {
+      if ((await this.js('location.href', id).catch(() => '')) === src) return id;
+    }
+    return undefined;
+  }
+  async preview() {
+    const s = await this.previewSession();
+    return s && this.js('document.body?.innerText', s).catch(() => undefined);
+  }
+  async previewSays(part) {
+    return this.until(async () => (await this.preview())?.includes(part), `${part} in the preview`);
+  }
+  async picture(name) {
+    if (!pictures) return;
+    fs.mkdirSync(pictures, {recursive: true});
+    fs.writeFileSync(path.join(pictures, `${name}.png`), Buffer.from((await this.cdp('Page.captureScreenshot')).data, 'base64'));
+  }
+  /** Asks the window to close, as its close button does. */
+  async close() {
+    spawn('taskkill', ['/PID', String(this.process.pid)], {stdio: 'ignore'});
+    const done = await Promise.race([this.ended.then(() => true), wait(8000)]);
+    assert(done, 'the window did not close');
+  }
+}
+
+/** Everything an author does with a small dictionary, and a hostile one. */
+async function words(dir) {
+  const inDir = (...p) => path.join(dir, ...p);
+  // What must not be reached: a file, a web server and two ports for WebRTC packets.
+  const left = [];
+  const server = http.createServer((q, a) => {
+    left.push(q.url);
+    a.setHeader('Access-Control-Allow-Origin', '*').end('ok');
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const udp = await Promise.all([0, 1].map(() => new Promise(r => {
+    const s = dgram.createSocket('udp4');
+    s.on('message', () => left.push('webrtc'));
+    s.bind(0, '127.0.0.1', () => r(s.address().port));
+  })));
+  fs.writeFileSync(inDir('canary.txt'), 'canary');
+  fs.writeFileSync(inDir('words.txt'), ['ant\r\n<b>ant</b>  \r\nsecond line', 'bee\r\n<p>first bee <a href="entry://cat%20nap">see</a></p>', 'bee\r\n<p>second bee</p>', 'cat nap\r\n<p>a nap</p>',
+    'loop\r\n<p id="l">loop</p><script>setTimeout(function(){for(var t=Date.now();Date.now()-t<3000;);},200)</script>', 'nap\r\n@@@LINK=cat nap', 'gone\r\n@@@LINK=nowhere',
+    'pet\r\n<link rel="stylesheet" href="pet.css"><script src="facts.js"></script><script src="probe.js"></script><p class="pet">A pet. <img src="img/pet.svg"> <a class="snd" href="sound://beep.wav">play</a></p>'].join('\r\n</>\r\n') + '\r\n</>\r\n');
+
+  let app = await App.start(dir);
+  app.dialogs.push([inDir('words.txt')]);
+  await app.button('Import…');
+  await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the dialog');
+  assert.equal(await app.js(`document.querySelector('dialog .field input').value`), inDir('words project'));
+  await app.button('Import');
+  await app.until(async () => (await app.rows()).length === 6, 'the imported entries');
+  assert.deepEqual(await app.rows(), ['ant', 'bee', 'bee', 'cat nap', 'loop', 'pet']);
+  assert.match(await app.notice(), /Imported 6 entries and 2 redirects/);
+  assert.equal(await app.js(`document.querySelector('.solution').textContent+'/'+document.querySelector('.project.current').textContent`), 'words/words');
+  ok('import, and the Solution with its project');
+
+  await app.open('ant');
+  await app.previewSays('second line');
+  assert.equal(await app.text(), '<b>ant</b>  \nsecond line');
+  assert.equal(await app.unsaved(), false);
+  await app.write(' typed');
+  await app.until(() => app.unsaved(), 'the mark of an unsaved entry');
+  await app.previewSays('second line typed');
+  await app.key('s', 83, {ctrl: true});
+  await app.until(async () => !(await app.unsaved()), 'saving');
+  await app.picture('entry');
+  ok('typing shows in the preview and is saved');
+
+  // Going to another entry saves the one before.
+  await app.write(' more');
+  await app.open('cat nap');
+  await app.open('ant');
+  assert.match(await app.text(), /typed more$/);
+  await app.button('Undo');
+  await app.until(async () => /typed$/.test(await app.text()), 'the undone text');
+  await app.button('Undo');
+  await app.until(async () => (await app.text()) === '<b>ant</b>  \nsecond line', 'the text as imported');
+  await app.button('Redo');
+  await app.until(async () => /typed$/.test(await app.text()), 'the text made again');
+  ok('leaving an entry saves it; undo and redo');
+
+  await app.replace(app.field('Headword'), 'zebra');
+  await app.previewSays('typed');
+  await app.key('s', 83, {ctrl: true});
+  await app.until(async () => (await app.rows()).at(-1) === 'zebra' && (await app.picked()) === 'zebra', 'the renamed entry at its place');
+  // A headword that can't be saved keeps the entry open, with a reason.
+  await app.replace(app.field('Headword'), '');
+  await app.click(app.row('pet'));
+  await app.until(async () => (await app.notice())?.includes('The headword is empty'), 'the reason');
+  await app.until(async () => (await app.picked()) === 'zebra' && (await app.unsaved()), 'the entry that stays open');
+  await app.button('Revert');
+  assert.equal(await app.headword(), 'zebra');
+  ok('renaming, and a headword that is refused');
+
+  await app.key('n', 78, {ctrl: true});
+  await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the dialog');
+  await app.type('bee');
+  await app.key('Enter', 13);
+  await app.cdp('Input.dispatchKeyEvent', {type: 'char', text: '\r', key: 'Enter', windowsVirtualKeyCode: 13});
+  await app.until(async () => (await app.js(`document.querySelector('.order')?.textContent`))?.startsWith('3 of 3'), 'the new entry');
+  await app.write('<p>third bee</p>');
+  await app.previewSays('third bee');
+  assert.match(await app.preview(), /first bee[^]*second bee[^]*third bee/);
+  await app.click(app.field('Move up'));
+  await app.until(async () => /first bee[^]*third bee[^]*second bee/.test((await app.preview()) ?? ''), 'the new order in the preview');
+  await app.button('Delete entry');
+  await app.until(async () => (await app.rows()).filter(r => r === 'bee').length === 2, 'the deletion');
+  await app.button('Undo');
+  await app.until(async () => (await app.rows()).filter(r => r === 'bee').length === 3 && (await app.text()).includes('third bee'), 'the deleted entry');
+  ok('adding, ordering, deleting and bringing back');
+
+  // A link in the preview, clicked with the mouse once no newer page is on its way.
+  await app.previewSays('third bee');
+  await wait(500);
+  const session = await app.until(() => app.previewSession(), 'the preview');
+  const [lx, ly] = await app.js(`(()=>{const r=document.querySelector('a').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()`, session);
+  const [fx, fy] = await app.js(`(()=>{const r=document.querySelector('.preview').getBoundingClientRect();return [r.x,r.y]})()`);
+  await app.clickAt(fx + lx, fy + ly);
+  await app.until(async () => (await app.headword()) === 'cat nap' && (await app.picked()) === 'cat nap', 'the linked entry');
+  ok('links in the preview');
+
+  await app.click(app.field('Filter headwords'));
+  await app.type('NAP');
+  await app.until(async () => (await app.rows()).length === 1, 'the filter');
+  assert.match(await app.js(`document.querySelector('footer').textContent`), /^1 of 7 entries/);
+  await app.replace(app.field('Filter headwords'), '');
+  await app.until(async () => (await app.rows()).length === 7, 'the whole list');
+  await app.open('zebra');
+  for (const [k, c] of [['End', 35], ['Home', 36], ['ArrowDown', 40], ['ArrowDown', 40]]) await app.key(k, c);
+  await app.until(async () => (await app.picked()) === 'bee' && (await app.headword()) === 'bee' && (await app.js(`document.querySelector('.order').textContent`)).startsWith('3 of 3'), 'the entry reached by keys');
+  ok('filter and keys');
+
+  await app.key('B', 66, {ctrl: true, shift: true});
+  await app.until(async () => (await app.notice())?.includes('Built 7 entries'), 'the build', 30000);
+  const file = await app.js(`document.querySelector('.notice code').textContent`);
+  assert(fs.statSync(file).size > 0);
+  assert.match(await app.notice(), /left out: gone/);
+  ok('build');
+
+  // Closing saves; the project and its text are there again next time.
+  await app.open('zebra');
+  await app.write(' at the end');
+  assert.deepEqual(app.errors, []);
+  await app.close();
+  fs.cpSync(path.join(here, 'hostile'), inDir('words project', 'media'), {recursive: true});
+  const url = p => 'file:///' + p.replaceAll('\\', '/');
+  fs.writeFileSync(inDir('words project', 'media', 'facts.js'), `window.FACTS=${JSON.stringify({port: server.address().port, udp, canary: inDir('canary.txt').replaceAll('\\', '/'), image: url(inDir('words project', 'media', 'img', 'pet.svg'))})}`);
+  const manifest = inDir('words project', 'words.odixproj');
+  const m = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+  m.resources = [{kind: 'folder', path: 'media'}];
+  fs.writeFileSync(manifest, JSON.stringify(m, null, 2));
+
+  app = await App.start(dir);
+  await app.click(`document.querySelector('.recent')`);
+  await app.until(async () => (await app.rows()).length === 7, 'the project');
+  await app.open('zebra');
+  assert.match(await app.text(), /typed at the end$/);
+  ok('closing saves, and the project opens again');
+
+  // The hostile page: whatever it tries fails, and what a dictionary needs works.
+  await app.js(`addEventListener('message',e=>{if(e.data&&e.data.probe)window.probe=e.data.probe});window.titleBefore=document.title;0`);
+  await app.open('pet');
+  const probe = await app.until(() => app.js('window.probe'), 'the hostile page', 40000);
+  await wait(600);
+  // Tauri puts its object, with the key its messages carry, into every frame. That is no way in:
+  // each command is refused there, as the attacks that call one show.
+  const harmless = ['tauri: object present in the page', 'tauri: steal the invoke key'];
+  const through = Object.entries(probe.attacks).filter(([name, r]) => r.startsWith('THROUGH') && !harmless.includes(name));
+  assert(Object.keys(probe.attacks).length >= 25);
+  assert.deepEqual([through, left], [[], []]);
+  assert.deepEqual(probe.works, {css: true, image: true, event: 1, sound: true, font: true});
+  assert.deepEqual([await app.js('document.title===window.titleBefore'), await app.js('location.href'), await app.headword()], [true, 'http://tauri.localhost/', 'pet']);
+  assert(!(await app.rows()).includes('HACKED'));
+  assert.match(await app.js(`document.querySelector('footer').textContent`), /^7 entries/);
+  ok(`a hostile dictionary: ${Object.keys(probe.attacks).length} attacks held off`);
+
+  // A script that never pauses must not stop the editor.
+  await app.open('loop');
+  await app.previewSays('loop');
+  await wait(250);
+  // The page answers only once its script has ended, which shows that it was busy.
+  const busyFrom = Date.now();
+  const busy = app.previewSession().then(() => Date.now() - busyFrom);
+  let slowest = 0;
+  for (const end = Date.now() + 1800; Date.now() < end; ) {
+    const t = Date.now();
+    await app.js('new Promise(r=>requestAnimationFrame(()=>r(1)))');
+    slowest = Math.max(slowest, Date.now() - t);
+  }
+  assert((await busy) > 1800, 'the script was not busy');
+  assert(slowest < 500, `the editor stood still for ${slowest} ms`);
+  ok(`a busy script: the editor's slowest frame took ${slowest} ms`);
+  // The attack on the window's address is refused by the editor's own policy, which is reported here.
+  assert.deepEqual(app.errors.filter(e => !/frame-src http:\/\/odixpage\.localhost/.test(e)), []);
+  await app.close();
+  server.close();
+}
+
+const texts = (file, entries) => fs.writeFileSync(file, entries.map(e => `${e}\r\n</>\r\n`).join(''));
+async function importTexts(app, file, count) {
+  app.dialogs.push([file]);
+  await app.button('Import…');
+  await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the dialog');
+  await app.button('Import');
+  await app.until(async () => (await app.rows()).length === count, 'the imported entries');
+}
+
+/** What is left after the program or a file breaks. */
+async function recovery(dir) {
+  const project = path.join(dir, 'words project');
+  const manifest = path.join(project, 'words.odixproj');
+  const sessions = () => fs.readdirSync(path.join(project, '.work')).filter(f => f.startsWith('session-'));
+  const kept = () => sessions().flatMap(s => fs.readdirSync(path.join(project, '.work', s)).filter(f => f.endsWith('.json')).map(f => fs.readFileSync(path.join(project, '.work', s, f), 'utf8')));
+  texts(path.join(dir, 'words.txt'), ['ant\r\none', 'bee\r\ntwo', 'cat\r\nthree']);
+  let app = await App.start(dir);
+  await importTexts(app, path.join(dir, 'words.txt'), 3);
+  // The first snapshot is there soon after opening.
+  await app.until(() => fs.existsSync(path.join(project, 'backups')) && fs.readdirSync(path.join(project, 'backups')).some(f => /^\d{8}T\d{6}Z$/.test(f)), 'the first snapshot');
+  await app.open('ant');
+  await app.write(' saved');
+  await app.until(() => kept().some(k => k.includes('one saved')), 'the kept text');
+  await app.key('s', 83, {ctrl: true});
+  await app.until(() => kept().length === 0, 'the text that needs no keeping any more');
+  await app.open('bee');
+  await app.write(' not saved');
+  await app.tab('Templates');
+  await app.write('<i>shared</i>');
+  // Going to the templates saved nothing: both are unsaved now.
+  await app.until(() => kept().some(k => k.includes('two not saved')) && kept().some(k => k.includes('<i>shared</i>')), 'both kept texts');
+  await app.write('!');
+  await app.until(() => kept().some(k => k.includes('</i>!')), 'the newest text');
+  assert.deepEqual(app.errors, []);
+  app.process.kill();
+  await app.ended;
+
+  app = await App.start(dir, {profile: 'second'});
+  app.dialogs.push(manifest);
+  await app.button('Open…');
+  await app.until(async () => (await app.notice()).includes('Studio ended before'), 'the offer');
+  assert.match(await app.notice(), /bee[^]*Template entry_header/);
+  await app.picture('recovered');
+  const bring = `document.querySelector('.recovered button')`;
+  await app.click(bring);
+  await app.until(async () => (await app.headword()) === 'bee' && (await app.text()) === 'two not saved' && (await app.unsaved()), 'the text brought back');
+  await app.key('s', 83, {ctrl: true});
+  await app.until(async () => !(await app.unsaved()) && /Template/.test(await app.notice()) && !/bee/.test(await app.notice()), 'saving it');
+  await app.click(bring);
+  await app.until(async () => (await app.text()) === '<i>shared</i>!' && !(await app.notice()).includes('Studio ended'), 'the template brought back');
+  await app.key('s', 83, {ctrl: true});
+  await app.until(() => fs.existsSync(path.join(project, 'templates', 'entry_header.html')), 'saving the template');
+  await app.until(() => kept().length === 0 && sessions().length === 1, 'nothing left to recover');
+  await app.previewSays('shared!');
+  ok('a crash: unsaved texts of an entry and a template are brought back');
+
+  // A snapshot, a change of each kind, and back again.
+  await app.button('Snapshots…');
+  await app.until(() => app.js(`!!document.querySelector('.snapshots .line')`), 'the first snapshot in the list');
+  await app.button('Make a snapshot now');
+  await app.until(async () => (await app.js(`document.querySelector('.snapshots').innerText`)).includes('kept'), 'the new snapshot');
+  await app.picture('snapshots');
+  await app.button('Close');
+  await app.tab('Entry');
+  await app.open('cat');
+  await app.button('Delete entry');
+  await app.until(async () => (await app.rows()).length === 2, 'the deletion');
+  await app.write(' changed later');
+  await app.button('Snapshots…');
+  await app.until(() => app.js(`!!document.querySelector('.snapshots .line')`), 'the snapshots');
+  app.dialogs.push('Go back');
+  await app.button('Go back');
+  await app.until(async () => (await app.rows()).length === 3 && !(await app.js(`!!document.querySelector('dialog,.job')`)), 'the state of the snapshot');
+  await app.open('bee');
+  assert.equal(await app.text(), 'two not saved');
+  assert(fs.readdirSync(path.join(project, 'backups')).length >= 3);
+  ok('a snapshot is made and gone back to');
+  assert.deepEqual(app.errors, []);
+  await app.close();
+  assert.deepEqual(sessions(), []);
+
+  // The database is overwritten: a snapshot takes its place.
+  fs.writeFileSync(path.join(project, 'data', 'project.db'), 'damaged');
+  app = await App.start(dir, {profile: 'second'});
+  await app.click(`document.querySelector('.recent')`);
+  await app.until(() => app.js(`!!document.querySelector('dialog input[type=radio]')`), 'the offer of snapshots');
+  await app.picture('damaged');
+  await app.button('Use this snapshot');
+  await app.until(async () => (await app.rows()).length > 0, 'the project');
+  assert.match(await app.notice(), /put back from a snapshot/);
+  assert.equal(fs.readFileSync(path.join(project, 'backups', fs.readdirSync(path.join(project, 'backups')).find(f => f.startsWith('damaged')), 'project.db'), 'utf8'), 'damaged');
+  ok('a damaged project is recovered from a snapshot');
+  assert.deepEqual(app.errors, []);
+  await app.close();
+}
+
+/** Everything that isn't an entry. */
+async function tabs(dir) {
+  const project = path.join(dir, 'words project');
+  texts(path.join(dir, 'words.txt'), ['ant\r\n<p>an ant <a href="sound://ant.spx">play</a> <img src="ant.svg"></p>', 'bee\r\n<p>a bee</p>', 'wax-bee\r\nx', 'nap\r\n@@@LINK=ant', 'gone\r\n@@@LINK=nowhere']);
+  const app = await App.start(dir);
+  await importTexts(app, path.join(dir, 'words.txt'), 3);
+  const list = () => app.rows('.panel:not([hidden])');
+  const line = async word => app.js(`(${app.row(word, '.panel')})?.innerText.replace(/\\s+/g,' ')`);
+
+  await app.open('bee');
+  await app.tab('Redirects');
+  await app.until(async () => (await list()).length === 2, 'the redirects');
+  assert.match(await line('gone'), /gone → nowhere leads nowhere/);
+  await app.replace(app.field('Redirect key'), 'buzz');
+  await app.replace(app.field('Redirect target'), 'BEE');
+  await app.button('Add redirect');
+  await app.until(async () => (await line('buzz')) === 'buzz → BEE', 'the new redirect');
+  await app.click(app.row('gone', '.panel'));
+  await app.until(async () => (await app.js(`${app.field('Redirect target')}.value`)) === 'nowhere', 'the redirect in the form');
+  await app.replace(app.field('Redirect target'), 'buzz');
+  await app.button('Save redirect');
+  await app.until(async () => (await line('gone')) === 'gone → buzz', 'the changed redirect');
+  await app.button('Undo');
+  await app.until(async () => /leads nowhere/.test(await line('gone')) && (await app.js(`${app.field('Redirect target')}.value`)) === 'nowhere', 'the undone change, also in the form');
+  await app.picture('redirects');
+  await app.button('Redo');
+  await app.until(async () => (await line('gone')) === 'gone → buzz', 'the change made again');
+  await app.button('Show entry');
+  await app.until(async () => (await app.headword()) === 'bee' && (await app.js(`document.querySelector('[role=tab][aria-selected=true]').textContent`)) === 'Entry', 'the entry it leads to');
+  ok('redirects: adding, changing, undoing and following');
+
+  await app.tab('Templates');
+  await app.write('<h1>{{headword}}!</h1>');
+  await app.previewSays('bee!');
+  // Another entry shows the same unsaved template.
+  await app.click(app.row('ant'));
+  await app.previewSays('ant!');
+  await app.picture('templates');
+  await app.key('s', 83, {ctrl: true});
+  await app.until(() => fs.existsSync(path.join(project, 'templates', 'entry_header.html')), 'the template');
+  assert.equal(fs.readFileSync(path.join(project, 'templates', 'entry_header.html'), 'utf8'), '<h1>{{headword}}!</h1>\n');
+  await app.tab('Entry');
+  await app.previewSays('ant!');
+  ok('templates: seen while typing, and saved');
+
+  await app.tab('Media');
+  await app.until(async () => (await app.panel()).includes('resources'), 'the media source');
+  fs.writeFileSync(path.join(dir, 'ant.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20"><rect width="30" height="20" fill="green"/></svg>');
+  app.dialogs.push([path.join(dir, 'ant.svg')]);
+  await app.button('Add files…');
+  await app.until(async () => (await app.panel()).includes('ant.svg'), 'the new file');
+  fs.cpSync(path.join(here, 'speech'), path.join(dir, 'speech'), {recursive: true});
+  app.dialogs.push(path.join(dir, 'speech'));
+  await app.button('Add folder…');
+  await app.until(async () => /speech\.zip ZIP, 1 file[^]*ant\.spx/.test(await app.panel()), 'the packed folder');
+  await app.picture('media');
+  await app.tab('Entry');
+  await wait(500);
+  const page = await app.until(() => app.previewSession(), 'the preview');
+  await app.until(() => app.js('document.images[0]?.naturalWidth===30', page), 'the picture in the page');
+  ok('media: files and a packed folder reach the preview');
+
+  // Speex, which the browser itself can't play.
+  const sound = await app.js(`new Promise(r=>{const a=new Audio(document.querySelector('a').getAttribute('href'));a.onended=()=>r({length:a.duration,played:a.currentTime});a.onerror=()=>r({error:a.error.message});a.play().catch(e=>r({error:String(e)}))})`, page);
+  assert(!sound.error && sound.length > 0.9 && sound.length < 1.1 && sound.played > 0.9, `Speex: ${JSON.stringify(sound)}`);
+  ok('a Speex sound plays in the preview');
+
+  await app.tab('Settings');
+  const setting = label => `[...document.querySelectorAll('.setting')].find(s=>s.firstChild.textContent===${JSON.stringify(label)}).querySelector('input,select,textarea')`;
+  await app.until(() => app.js(`!!document.querySelector('.setting')`), 'the settings');
+  await app.replace(setting('Title'), 'Many words');
+  await app.replace(setting('Characters to leave out'), '-');
+  await app.picture('settings');
+  await app.button('Save settings');
+  await app.until(async () => (await app.js(`document.querySelector('.project.current').textContent`)) === 'Many words' && !(await app.js(`!!document.querySelector('.job')`)), 'the new title');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(project, 'words.odixproj'), 'utf8')).dictionary.strip_chars, ['-']);
+  await app.click(app.field('Filter headwords'));
+  await app.type('waxbee');
+  await app.until(async () => (await app.rows()).join() === 'wax-bee', 'the entry found by the new rule');
+  await app.replace(app.field('Filter headwords'), '');
+  ok('settings: a new title, and new rules for the list');
+
+  await app.tab('Check');
+  await app.button('Check the project');
+  await app.until(async () => (await app.panel()).includes('No problems'), 'the first check');
+  await app.tab('Entry');
+  await app.open('bee');
+  await app.write('<img src="none.png">');
+  await app.tab('Check');
+  await app.button('Check the project');
+  await app.until(async () => /1 problem in 3 entries and 3 redirects[^]*none\.png/.test(await app.panel()), 'the missing picture');
+  await app.picture('check');
+  await app.tab('Entry');
+  await app.open('ant');
+  await app.tab('Check');
+  await app.click(`document.querySelector('.panel:not([hidden]) button.line')`);
+  await app.until(async () => (await app.headword()) === 'bee', 'the entry with the missing picture');
+  ok('the check, and going to what it found');
+  assert.deepEqual(app.errors, []);
+  await app.close();
+}
+
+/** A list higher than an element can be, on a scaled screen, and jobs that take a while. */
+async function large(dir) {
+  const inDir = (...p) => path.join(dir, ...p);
+  const many = 330000;
+  fs.writeFileSync(inDir('many.txt'), Array.from({length: many}, (_, i) => `word ${String(i).padStart(6, '0')}\nt${i}\n</>\n`).join(''));
+  const app = await App.start(dir, {scale: 1.25});
+  app.dialogs.push([inDir('many.txt')]);
+  await app.button('Import…');
+  await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the dialog');
+  await app.button('Import');
+  await app.until(() => app.js(`!!document.querySelector('.job progress[value]')`), 'progress', 20000);
+  await app.until(async () => (await app.rows())[0] === 'word 000000', 'the large project', 90000);
+  await app.open('word 000003');
+  await app.key('Home', 36);
+  await app.key('End', 35);
+  const visible = `(()=>{const l=document.querySelector('.list').getBoundingClientRect();return [...document.querySelectorAll('aside .row')].filter(r=>{const b=r.getBoundingClientRect();return b.top>=l.top-1&&b.bottom<=l.bottom+1}).map(r=>(r.querySelector('.head')?.textContent??'')).sort()})()`;
+  await app.until(async () => (await app.js(visible)).at(-1) === `word ${many - 1}`, 'the last row');
+  assert(await app.js(`document.querySelector('.list').scrollHeight<8100000`));
+  // From the end of the list to a filter without the selected entry: its first rows are shown.
+  await app.click(app.field('Filter headwords'));
+  await app.type('word 1');
+  await app.until(async () => (await app.js(visible))[0] === 'word 100000', 'the first row of a filter');
+  await app.replace(app.field('Filter headwords'), '9999');
+  // The selected entry has 9999 in it and stays in view.
+  await app.until(async () => (await app.js(visible)).at(-1) === `word ${many - 1}`, 'the selected entry in a filter');
+  await app.until(async () => /^\d+ of 330,000/.test(await app.js(`document.querySelector('footer').textContent`)), 'the filter');
+  assert.equal(await app.js(`document.querySelector('footer').textContent`), `${Array.from({length: many}, (_, i) => String(i).padStart(6, '0')).filter(s => s.includes('9999')).length} of 330,000 entries`);
+  ok('330,000 entries: the last row and a filter');
+
+  await app.button('Build');
+  await app.until(() => app.js(`!!document.querySelector('.job progress[value]')`), 'the running build', 20000);
+  // The editor works on while it runs.
+  await app.click(`document.querySelector('.list')`);
+  await app.key('Home', 36);
+  await app.until(async () => (await app.headword()) === 'word 009999', 'the first entry of the filter');
+  await app.write('x');
+  await app.key('s', 83, {ctrl: true});
+  await app.until(async () => !(await app.unsaved()), 'saving during the build');
+  assert(await app.js(`!!document.querySelector('.job')`), 'the build ended too soon to test this');
+  await app.picture('building');
+  await app.button('Cancel');
+  await app.until(() => app.js(`!document.querySelector('.job')`), 'the cancelled build', 20000);
+  assert(!(await app.js(`!!document.querySelector('.notice.error,.notice.good')`)));
+  assert(!fs.existsSync(inDir('many project', 'build', 'draft', '1')));
+  ok('editing during a build, and cancelling it');
+  assert.deepEqual(app.errors, []);
+  await app.close();
+}
+
+const parts = [words, recovery, tabs, large].filter(f => !process.env.PART || f.name === process.env.PART);
+const giveUp = why => {
+  console.error(why);
+  for (const a of running) a.process.kill();
+  process.exit(1);
+};
+const limit = setTimeout(giveUp, 100000, 'the test took too long');
+process.on('uncaughtException', giveUp);
+// Side by side: each has its own window, folder and profile.
+const results = await Promise.all(parts.map(async f => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odix-studio-window-'));
+  const from = Date.now();
+  try {
+    await f(dir);
+    console.log(`     ${f.name}: ${((Date.now() - from) / 1000).toFixed(0)} s`);
+    return true;
+  } catch (e) {
+    console.error(`FAILED ${f.name}:`, e);
+    return false;
+  } finally {
+    for (const a of [...running].filter(a => a.dir === dir)) {
+      if (a.errors.length) console.error('errors in the window:', a.errors);
+      a.process.kill();
+      await a.ended;
+    }
+    // The browser's processes end a little after the window.
+    for (let left = 40; fs.existsSync(dir) && left; left--) {
+      await wait(250);
+      try {
+        fs.rmSync(dir, {recursive: true, force: true});
+      } catch (e) {
+        if (left === 1) console.error(`left behind: ${dir} (${e.code})`);
+      }
+    }
+  }
+}));
+clearTimeout(limit);
+process.exit(results.every(Boolean) ? 0 : 1);

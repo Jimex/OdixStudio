@@ -1,0 +1,21 @@
+[package]
+name = "odix-studio"
+description = "ODIX Studio, the dictionary editor"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+studio-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rayon = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+
+[features]
+# Set by `tauri build`: the interface comes from the program itself.
+custom-protocol = ["tauri/custom-protocol"]

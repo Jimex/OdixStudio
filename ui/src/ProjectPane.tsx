@@ -1,0 +1,556 @@
+// An open project: its list, what is being edited and the preview.
+import {type ReactNode, type Ref, useCallback, useEffect, useImperativeHandle, useRef, useState} from 'react';
+import {api, failure} from './api';
+import {Check} from './Check';
+import {NewEntry} from './dialogs';
+import {EntryList, STATUS} from './EntryList';
+import {JobBar, useJob} from './jobs';
+import {useKeep} from './keep';
+import {Media} from './Media';
+import {Preview} from './Preview';
+import {Redirects} from './Redirects';
+import {Settings, type SettingsHandle} from './Settings';
+import {Snapshots, when} from './Snapshots';
+import {type Doc, TextEditor} from './TextEditor';
+import type {Changed, CheckResult, Draft, EntryDetail, Generation, ListView, ProjectState, Recovered, Status, Unsaved} from './types';
+import type {ListHandle} from './VirtualList';
+
+export interface ProjectHandle {
+  /** Saves everything that is being edited. False when that failed; the reason is then shown. */
+  save: () => Promise<boolean>;
+}
+
+const TABS = {entry: 'Entry', redirects: 'Redirects', templates: 'Templates', media: 'Media', settings: 'Settings', check: 'Check'};
+type Tab = keyof typeof TABS;
+/** The shared parts of every page, and where they go. */
+const PARTS: Record<string, string> = {
+  page_head: 'In the page’s head: styles and scripts',
+  body_header: 'Before all entries of a page',
+  body_footer: 'After all entries of a page',
+  entry_header: 'Before each entry',
+  entry_footer: 'After each entry',
+};
+/** Minutes between snapshots while the project is open. */
+const SNAPSHOT_EVERY = 30;
+
+const draftOf = (e: EntryDetail): Draft => ({uid: e.uid, headword: e.headword, status: e.status, text: e.text});
+const differs = (d: Draft, e: EntryDetail) => d.headword !== e.headword || d.status !== e.status || d.text !== e.text;
+/** Line breaks at the end of a template don't count: they aren't saved. */
+const bare = (text: string) => text.replace(/[\r\n]+$/, '');
+type Texts = Record<string, string>;
+const changedParts = (saved: Texts, texts: Texts) => Object.keys(PARTS).filter(p => p in texts && bare(texts[p]) !== saved[p]);
+
+/** A value for drawing that code running later can also read as it is by then. */
+function useLive<T>(initial: T) {
+  const [value, set] = useState(initial);
+  const ref = useRef(value);
+  return [value, ref, useCallback((v: T) => set((ref.current = v)), [])] as const;
+}
+
+export function ProjectPane({project, first, list, explorer, onRenamed, ref}: {
+  project: string;
+  first: ProjectState;
+  list: ListView;
+  explorer: ReactNode;
+  /** The title may be another one now. */
+  onRenamed: () => void;
+  ref?: Ref<ProjectHandle>;
+}) {
+  const [state, setState] = useState(first);
+  const [view, viewRef, setView] = useLive(list);
+  const [query, setQuery] = useState('');
+  const [viewFilter, setViewFilter] = useState('');
+  const [status, setStatus] = useState<Status | null>(null);
+  // `entry` is what is saved, `draft` what is in the editor.
+  const [entry, entryRef, setEntry] = useLive<EntryDetail | null>(null);
+  const [draft, draftRef, setDraft] = useLive<Draft | null>(null);
+  const [doc, docRef, setDoc] = useLive<Doc>({text: ''});
+  // What the list marks: at once, while the entry itself may still be loading.
+  const [picked, setPicked] = useState<{uid: string; position: number | null} | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [built, setBuilt] = useState<Generation | null>(null);
+  const [profile, setProfile] = useState(first.default_profile);
+  const {job, run} = useJob();
+  const listRef = useRef<ListHandle>(null);
+  const filterRef = useRef<HTMLInputElement>(null);
+
+  const [tab, setTab] = useState<Tab>('entry');
+  const [visited, setVisited] = useState<Set<Tab>>(new Set(['entry']));
+  // Like `entry` and `draft`: what the files hold, and what was typed.
+  const [templates, templatesRef, setTemplates] = useLive<Texts>({});
+  const [texts, textsRef, setTexts] = useLive<Texts>({});
+  const [part, partRef, setPart] = useLive('entry_header');
+  const [partDoc, partDocRef, setPartDoc] = useLive<Doc>({text: ''});
+  const settings = useRef<SettingsHandle>(null);
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  const [settingsVersion, setSettingsVersion] = useState(0);
+  const [redirectQuery, setRedirectQuery] = useState('');
+  const [checked, setChecked] = useState<{result: CheckResult; revision: number} | null>(null);
+  // Goes up when something other than the entry changes the page.
+  const [page, setPage] = useState(0);
+  const [recovered, setRecovered] = useState<Recovered[]>([]);
+  const [snapshots, setSnapshots] = useState(false);
+
+  const entryDirty = !!entry && !!draft && differs(draft, entry);
+  const partsDirty = changedParts(templates, texts);
+  const dirty = entryDirty || partsDirty.length > 0 || settingsDirty;
+  const writable = state.writable;
+  const unsaved: Unsaved[] = partsDirty.map(p => ({kind: 'template', part: p, text: texts[p]}));
+  if (draft && entryDirty) unsaved.push({kind: 'entry', draft});
+  const keep = useKeep(project, writable ? unsaved : [], setProblem);
+
+  // One change after the other, so that each starts from what the one before it left.
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const act = useCallback((f: () => Promise<void>): Promise<boolean> => {
+    const r = queue.current.then(async () => {
+      try {
+        setProblem(null);
+        await f();
+        return true;
+      } catch (e) {
+        setProblem(failure(e).message);
+        // Whatever was picked, this entry is still in the editor.
+        const e2 = entryRef.current;
+        const position = e2 && (await api.position(project, e2.uid).catch(() => null));
+        setPicked(e2 && {uid: e2.uid, position});
+        return false;
+      }
+    });
+    queue.current = r;
+    return r;
+  }, []);
+
+  const showEntry = (e: EntryDetail | null, position: number | null) => {
+    setEntry(e);
+    setDraft(e && draftOf(e));
+    setDoc({text: e?.text ?? ''});
+    setPicked(e && {uid: e.uid, position});
+  };
+  const newerView = (v: ListView) => {
+    if (v.gen > viewRef.current.gen) setView(v);
+  };
+  const changed = (r: Changed) => {
+    setState(r.state);
+    newerView(r.list);
+  };
+  const saveEntry = async () => {
+    const [d, e] = [draftRef.current, entryRef.current];
+    if (!d || !e || !differs(d, e)) return;
+    const r = await api.save(project, d);
+    changed(r);
+    // The text stays in the editor as it is, with what was typed meanwhile and the undo steps.
+    setEntry(r.entry);
+    setPicked({uid: d.uid, position: r.position});
+  };
+  const saveTemplates = async () => {
+    for (const p of changedParts(templatesRef.current, textsRef.current)) {
+      const text = await api.saveTemplate(project, {part: p, text: textsRef.current[p]}, templatesRef.current[p]);
+      setTemplates({...templatesRef.current, [p]: text});
+      setPage(n => n + 1);
+    }
+  };
+  const saveNow = async () => {
+    await saveEntry();
+    await saveTemplates();
+  };
+  const save = async () => {
+    const saved = await act(async () => {
+      await saveNow();
+      await settings.current?.save();
+    });
+    await keep();
+    return saved;
+  };
+  useImperativeHandle(ref, () => ({save}));
+
+  const show = (t: Tab) => {
+    setTab(t);
+    setVisited(v => (v.has(t) ? v : new Set(v).add(t)));
+  };
+  /** Saves, makes the change and shows what it leads to. */
+  const change = (f: () => Promise<Changed>) =>
+    act(async () => {
+      await saveNow();
+      const r = await f();
+      changed(r);
+      if (r.entries_changed) {
+        showEntry(r.entry, r.position);
+        show('entry');
+      } else show('redirects');
+    });
+
+  /** Reads the files again. What was typed into other parts stays, unless `all`. */
+  const loadTemplates = async (all: boolean) => {
+    const files: Texts = Object.fromEntries((await api.templates(project)).map(t => [t.part, t.text]));
+    const typed = all ? [] : changedParts(templatesRef.current, textsRef.current);
+    const old = textsRef.current[partRef.current] ?? '';
+    // What was typed keeps the text it was based on, so that saving it notices another change.
+    setTemplates(Object.fromEntries(Object.keys(PARTS).map(p => [p, typed.includes(p) ? templatesRef.current[p] : files[p]])));
+    setTexts(Object.fromEntries(Object.keys(PARTS).map(p => [p, typed.includes(p) ? textsRef.current[p] : files[p]])));
+    if (textsRef.current[partRef.current] !== old) setPartDoc({text: textsRef.current[partRef.current]});
+  };
+  const showPart = (p: string) => {
+    setPart(p);
+    setPartDoc({text: textsRef.current[p] ?? ''});
+  };
+  const openTab = (t: Tab) => {
+    show(t);
+    if (t !== 'templates') return;
+    void act(() => loadTemplates(false));
+    // A template is of little use without an entry to see it with.
+    const some = viewRef.current.first[0];
+    if (!entryRef.current && some) select(some[0], 0);
+  };
+  const revertPart = () => {
+    const p = partRef.current;
+    void act(async () => {
+      setTexts({...textsRef.current, [p]: templatesRef.current[p]});
+      await loadTemplates(false);
+      setPartDoc({text: textsRef.current[p]});
+      setPage(n => n + 1);
+    });
+  };
+
+  /** Shows the project anew after more than single entries changed. */
+  const refresh = async () => {
+    const uid = entryRef.current?.uid;
+    const [s, l, e] = await Promise.all([api.state(project), api.list(project), uid ? api.entry(project, uid) : null]);
+    const position = e && (await api.position(project, e.uid));
+    setState(s);
+    setQuery('');
+    setStatus(null);
+    setViewFilter(`refreshed ${l.gen}`);
+    setView(l);
+    // What was typed since then stays.
+    if (!draftRef.current || !entryRef.current || !e || !differs(draftRef.current, entryRef.current)) showEntry(e, position);
+    setPage(n => n + 1);
+    onRenamed();
+  };
+  const restore = (name: string) => {
+    setSnapshots(false);
+    void act(async () => {
+      await saveNow();
+      try {
+        await run('Going back to the snapshot', progress => api.restoreSnapshot(project, name, progress));
+      } finally {
+        await loadTemplates(true);
+        await refresh();
+        setSettingsVersion(n => n + 1);
+      }
+    });
+  };
+
+  useEffect(() => {
+    if (!first.writable) return;
+    api.recovered(project).then(setRecovered, e => setProblem(failure(e).message));
+    const snapshot = (after: number) => void api.takeSnapshot(project, false, after).catch(e => setProblem(`No snapshot could be made: ${failure(e).message}`));
+    snapshot(60);
+    const timer = setInterval(() => snapshot(SNAPSHOT_EVERY - 1), SNAPSHOT_EVERY * 60_000);
+    return () => clearInterval(timer);
+  }, [project]);
+  const forgetRecovered = async (r: Recovered) => {
+    await api.forgetRecovered(project, r.id);
+    setRecovered(all => all.filter(x => x.id !== r.id));
+  };
+  /** Puts a text from before the crash into the editor, where it can be saved or reverted. */
+  const takeBack = (r: Recovered) =>
+    act(async () => {
+      await saveNow();
+      const item = r.item;
+      let back: Unsaved = item;
+      if (item.kind === 'template') {
+        await loadTemplates(false);
+        setTexts({...textsRef.current, [item.part]: item.text});
+        showPart(item.part);
+        show('templates');
+      } else {
+        let uid = item.draft.uid;
+        if (r.exists) {
+          const [e, position] = await Promise.all([api.entry(project, uid), api.position(project, uid)]);
+          showEntry(e, position);
+        } else {
+          const c = await api.add(project, item.draft.headword);
+          changed(c);
+          showEntry(c.entry, c.position);
+          uid = c.entry!.uid;
+        }
+        wanted.current = uid;
+        back = {kind: 'entry', draft: {...item.draft, uid}};
+        setDraft(back.draft);
+        setDoc({text: back.draft.text});
+        show('entry');
+      }
+      // Kept anew before the old file goes.
+      await api.keepDraft(project, back);
+      await forgetRecovered(r);
+    });
+
+  const wanted = useRef('');
+  /** Shows another entry, once everything typed until that moment is saved. */
+  const go = async (uid: string) => {
+    let e: EntryDetail | null, at: number | null;
+    do {
+      await saveNow();
+      [e, at] = await Promise.all([api.entry(project, uid), api.position(project, uid)]);
+    } while (draftRef.current && entryRef.current && differs(draftRef.current, entryRef.current));
+    if (e && wanted.current === uid) showEntry(e, at);
+  };
+  const select = (uid: string, position: number | null) => {
+    setPicked({uid, position});
+    wanted.current = uid;
+    // While a template is edited, the entry is what it is seen with.
+    if (tab !== 'templates') show('entry');
+    void act(async () => {
+      // With an arrow key held down, only the last entry is worth loading.
+      if (wanted.current !== uid || entryRef.current?.uid === uid) return;
+      await go(uid);
+    });
+  };
+
+  const filter = (query: string, status: Status | null) => {
+    setQuery(query);
+    setStatus(status);
+    void api.filter(project, query, status).then(async v => {
+      if (!v) return;
+      const uid = entryRef.current?.uid;
+      const position = uid ? await api.position(project, uid) : null;
+      newerView(v);
+      setViewFilter(`${status ?? ''} ${query}`);
+      if (uid) setPicked({uid, position});
+    }, e => setProblem(failure(e).message));
+  };
+
+  const follow = (link: string) => {
+    if (tab !== 'templates') show('entry');
+    void act(async () => {
+      const uid = await api.findLink(project, link);
+      if (!uid) {
+        let word = link;
+        try {
+          word = decodeURIComponent(link);
+        } catch {
+          // Shown as it was written.
+        }
+        throw {code: 'no-entry', message: `No entry for “${word}”.`};
+      }
+      wanted.current = uid;
+      await go(uid);
+    });
+  };
+  const followRedirect = (word: string, uid: string | null) => {
+    if (uid) select(uid, null);
+    else follow(encodeURIComponent(word));
+  };
+  const showRedirect = (key: string) => {
+    setRedirectQuery(key);
+    show('redirects');
+  };
+  /** Goes where the check found something. */
+  const showPlace = (place: string) => {
+    const p = place.match(/^templates\/(\w+)\.html$/)?.[1];
+    if (p && p in PARTS) {
+      setPart(p);
+      openTab('templates');
+      void act(async () => showPart(p));
+    } else if (!place.startsWith('compact style ')) follow(encodeURIComponent(place));
+  };
+  const check = async () => {
+    if (!(await save())) return;
+    try {
+      const revision = (await api.state(project)).revision;
+      setChecked({result: await run('Checking the project', progress => api.check(project, progress)), revision});
+    } catch (e) {
+      const f = failure(e);
+      if (f.code !== 'cancelled') setProblem(f.message);
+    }
+  };
+
+  const build = async () => {
+    setBuilt(null);
+    if (!(await save())) return;
+    try {
+      setBuilt(await run('Building', progress => api.build(project, profile, progress)));
+    } catch (e) {
+      const f = failure(e);
+      if (f.code !== 'cancelled') setProblem(f.message);
+    }
+  };
+
+  const move = (by: -1 | 1) => {
+    if (!entry) return;
+    const order = [...entry.siblings];
+    const i = order.indexOf(entry.uid);
+    [order[i], order[i + by]] = [order[i + by], order[i]];
+    void change(() => api.reorder(project, entry.headword, order, entry.uid));
+  };
+  const undo = () => void change(() => api.undo(project));
+  const redo = () => void change(() => api.redo(project));
+
+  const keys = useRef<(e: KeyboardEvent) => void>(null!);
+  keys.current = e => {
+    if (!e.ctrlKey || e.altKey || document.querySelector('dialog')) return;
+    const does: Record<string, (() => void) | undefined> = {
+      s: () => void save(),
+      n: writable ? () => setAdding(true) : undefined,
+      p: () => filterRef.current?.select(),
+      B: job ? undefined : () => void build(),
+    };
+    const f = does[e.shiftKey ? e.key.toUpperCase() : e.key.toLowerCase()];
+    if (!f) return;
+    e.preventDefault();
+    e.stopPropagation();
+    f();
+  };
+  useEffect(() => {
+    const listen = (e: KeyboardEvent) => keys.current(e);
+    // Before Monaco sees them.
+    addEventListener('keydown', listen, true);
+    return () => removeEventListener('keydown', listen, true);
+  }, []);
+
+  const editing = tab === 'entry' || tab === 'templates';
+  const covered = tab === 'entry' || tab === 'redirects';
+  const panel = (t: Tab, content: ReactNode) => visited.has(t) && <section className="panel" hidden={tab !== t} role="tabpanel" aria-label={TABS[t]}>{content}</section>;
+  const place = entry ? entry.siblings.indexOf(entry.uid) : 0;
+  const edit = (part: Partial<Draft>) => draftRef.current && setDraft({...draftRef.current, ...part});
+  return (
+    <>
+      <div className="toolbar project-bar">
+        <button onClick={() => void save()} disabled={!dirty} title="Ctrl+S">Save</button>
+        <button onClick={undo} disabled={!writable || !covered || (!state.undo && !entryDirty)} title={state.undo ? `Undo: ${state.undo}` : 'Nothing to undo'}>Undo</button>
+        <button onClick={redo} disabled={!writable || !covered || !state.redo || entryDirty} title={state.redo ? `Redo: ${state.redo}` : 'Nothing to redo'}>Redo</button>
+        <span className="gap" />
+        <button onClick={() => setAdding(true)} disabled={!writable} title="Ctrl+N">New entry</button>
+        <button onClick={() => entry && void change(() => api.remove(project, entry.uid))} disabled={!writable || !entry}>Delete entry</button>
+        <span className="gap" />
+        <select value={profile} onChange={e => setProfile(e.target.value)} aria-label="Build profile">
+          {state.profiles.map(p => <option key={p}>{p}</option>)}
+        </select>
+        <button className="primary" onClick={() => void build()} disabled={!!job} title="Ctrl+Shift+B">Build</button>
+        <span className="gap" />
+        <button onClick={() => setSnapshots(true)}>Snapshots…</button>
+      </div>
+      {!writable && <div className="notice">Another window or program has this project open. You can read it here, but not change it.</div>}
+      {recovered.length > 0 && (
+        <div className="notice recovered" role="status">
+          <span>
+            Studio ended before these texts were saved:
+            {recovered.map(r => (
+              <div key={r.id}>
+                <b>{r.item.kind === 'entry' ? r.item.draft.headword : `Template ${r.item.part}`}</b> {when(r.at)}
+                <button onClick={() => void takeBack(r)} title={r.exists ? undefined : 'The entry was deleted. A new one is made for the text.'}>Bring back</button>
+                <button onClick={() => void act(() => forgetRecovered(r))}>Discard</button>
+              </div>
+            ))}
+          </span>
+        </div>
+      )}
+      {problem && <div className="notice error" role="alert">{problem}<button onClick={() => setProblem(null)} aria-label="Close">✕</button></div>}
+      {built && (
+        <div className="notice good" role="status">
+          <span>
+            Built {built.entries.toLocaleString()} entries: <code>{built.odix}</code>
+            {built.left_out.length > 0 && ` ${built.left_out.length.toLocaleString()} redirects lead to no entry and were left out: ${built.left_out.slice(0, 5).join(', ')}${built.left_out.length > 5 ? '…' : ''}`}
+          </span>
+          <button onClick={() => setBuilt(null)} aria-label="Close">✕</button>
+        </div>
+      )}
+      {job && <JobBar job={job} />}
+      <main>
+        <aside>
+          {explorer}
+          <div className="filter">
+            <input ref={filterRef} type="search" value={query} onChange={e => filter(e.target.value, status)} placeholder="Filter headwords" aria-label="Filter headwords" title="Ctrl+P" spellCheck={false}
+              onKeyDown={e => {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  listRef.current?.focus();
+                }
+              }} />
+            <select value={status ?? ''} onChange={e => filter(query, (e.target.value || null) as Status | null)} aria-label="Filter by status">
+              <option value="">All</option>
+              <option value="none">No status</option>
+              {(['draft', 'needs-review', 'done'] as const).map(s => <option key={s} value={s}>{STATUS[s]}</option>)}
+            </select>
+          </div>
+          <EntryList ref={listRef} project={project} view={view} filter={viewFilter} selected={picked?.uid ?? null} position={picked?.position ?? null} onSelect={select} />
+          <footer>
+            {view.total === state.entries ? `${state.entries.toLocaleString()} entries` : `${view.total.toLocaleString()} of ${state.entries.toLocaleString()} entries`}
+            {state.redirects > 0 && `, ${state.redirects.toLocaleString()} redirects`}
+          </footer>
+        </aside>
+        <div className="tabs" role="tablist">
+          {(Object.keys(TABS) as Tab[]).map(t => (
+            <button key={t} role="tab" aria-selected={tab === t} onClick={() => openTab(t)}>
+              {TABS[t]}
+              {(t === 'entry' ? entryDirty : t === 'templates' ? partsDirty.length > 0 : t === 'settings' && settingsDirty) && <span title="Not saved"> •</span>}
+            </button>
+          ))}
+        </div>
+        <section className="editor" hidden={tab !== 'entry'}>
+          {/* Monaco stays, also while no entry is open: starting it takes a moment. */}
+          <div className="heading" hidden={!draft}>
+            <input value={draft?.headword ?? ''} onChange={e => edit({headword: e.target.value})} readOnly={!writable} aria-label="Headword" spellCheck={false} />
+            <select value={draft?.status ?? 'none'} onChange={e => edit({status: e.target.value as Status})} disabled={!writable} aria-label="Status">
+              <option value="none">No status</option>
+              {(['draft', 'needs-review', 'done'] as const).map(s => <option key={s} value={s}>{STATUS[s]}</option>)}
+            </select>
+            {entry && entry.siblings.length > 1 && (
+              <span className="order">
+                {place + 1} of {entry.siblings.length}
+                <button onClick={() => move(-1)} disabled={!writable || place === 0} title="Show earlier among the entries of this headword" aria-label="Move up">↑</button>
+                <button onClick={() => move(1)} disabled={!writable || place === entry.siblings.length - 1} title="Show later among the entries of this headword" aria-label="Move down">↓</button>
+              </span>
+            )}
+            {entryDirty && (
+              <>
+                <span className="unsaved">Not saved</span>
+                <button onClick={() => showEntry(entry, picked?.position ?? null)}>Revert</button>
+              </>
+            )}
+          </div>
+          <div className="text" hidden={!draft}>
+            <TextEditor doc={doc} content={state.content} readOnly={!writable} onChange={(text, of) => of === docRef.current && edit({text})} />
+          </div>
+          {!draft && <p className="empty">{state.entries ? 'Choose an entry from the list.' : 'This dictionary has no entries yet.'}</p>}
+        </section>
+        {visited.has('templates') && (
+          <section className="editor" hidden={tab !== 'templates'}>
+            <div className="heading">
+              <select value={part} onChange={e => showPart(e.target.value)} aria-label="Template">
+                {Object.entries(PARTS).map(([p, where]) => <option key={p} value={p}>{where}{partsDirty.includes(p) ? ' •' : ''}</option>)}
+              </select>
+              {partsDirty.includes(part) && <span className="unsaved">Not saved</span>}
+              <button onClick={revertPart} title="Reads the file again">Revert</button>
+            </div>
+            <p className="hint">{part.startsWith('entry_') ? <><code>{'{{headword}}'}</code>, <code>{'{{entry_id}}'}</code>, <code>{'{{anchor}}'}</code> and <code>{'{{dict_title}}'}</code> are</> : <><code>{'{{dict_title}}'}</code> is</>} filled in. Ctrl+Z undoes typing here; the Undo button is for entries and redirects.</p>
+            <div className="text">{part in templates && <TextEditor doc={partDoc} content="html" readOnly={!writable} onChange={(text, of) => of === partDocRef.current && setTexts({...textsRef.current, [partRef.current]: text})} />}</div>
+          </section>
+        )}
+        <section className="side" hidden={!editing}>
+          {draft && <Preview project={project} draft={draft} template={tab === 'templates' && partsDirty.includes(part) ? {part, text: texts[part]} : null} version={`${entry?.siblings.join() ?? ''} ${page}`} onLink={follow} />}
+          {!draft && tab === 'templates' && <p className="empty">Add an entry to see the templates with it.</p>}
+        </section>
+        {panel('redirects', <Redirects project={project} active={tab === 'redirects'} writable={writable} revision={state.revision} query={redirectQuery} onQuery={setRedirectQuery} current={entry} change={change} onFollow={followRedirect} />)}
+        {panel('media', <Media project={project} active={tab === 'media'} writable={writable} busy={!!job} run={run} onChange={() => setPage(n => n + 1)} />)}
+        {panel('settings', (
+          <Settings ref={settings} project={project} writable={writable} version={settingsVersion} run={run} onDirty={setSettingsDirty}
+            onSaved={async () => {
+              await refresh();
+              setSettingsVersion(n => n + 1);
+            }} />
+        ))}
+        {panel('check', <Check result={checked?.result ?? null} stale={!!checked && checked.revision !== state.revision} busy={!!job} onCheck={() => void check()} onRedirect={showRedirect} onPlace={showPlace} />)}
+      </main>
+      {snapshots && <Snapshots project={project} writable={writable && !job} onRestore={restore} onClose={() => setSnapshots(false)} />}
+      {adding && (
+        <NewEntry onClose={() => setAdding(false)}
+          onAdd={headword => {
+            setAdding(false);
+            void change(() => api.add(project, headword));
+          }} />
+      )}
+    </>
+  );
+}

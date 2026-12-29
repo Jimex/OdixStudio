@@ -1,0 +1,34 @@
+# CLAUDE.md
+
+ODIX Studio is the desktop editor for dictionary projects. [README.md](README.md) has the layout and the commands. The projects themselves, their database, import and build are in the ODIX repository beside this one (`../odix`, crates `odix-project` and `odix-workspace`); its `docs/project-format.md` is the contract.
+
+## Rules
+
+- **Every command, event and cache is about a named project.** The backend has no current project, because a Solution will have several open.
+- **Logic goes into `studio-core`**, which must not depend on Tauri. A command in `src-tauri` is one call to it.
+- **Commands are `#[tauri::command(async)]`**: the others run on the thread that keeps the window alive. A new one also goes into `src-tauri/commands.txt` and `src-tauri/capabilities/main.json`; a test compares them. Without that list every page in the app could call every command.
+- **Types come from Rust.** `cargo test -p studio-core` writes `ui/src/types.ts`.
+- **Errors reach the interface as a code and a text.** Compare codes, never texts.
+- **An entry that was only looked at stays as it is, byte for byte.** Monaco changes line endings by itself; see `TextEditor.tsx`.
+
+## Recovery
+
+- **Unsaved texts** go to `.work/session-<uuid>/` about a second after they change (`keep.ts`, `drafts.rs`) and are removed when they are saved. A folder of an earlier session that still exists means a crash. Anything new that can be typed and lost for longer than a moment needs a kind of `Unsaved`.
+- **Snapshots** are made and restored by `odix-project` (`snapshot.rs` there); Studio decides when. After a restore everything read from the project is read again (`reload` in `project.rs`, `refresh` in `ProjectPane.tsx`).
+- **Undo covers entries and redirects only.** Templates, media and settings are files.
+
+## The preview
+
+A dictionary's HTML and scripts are other people's code. The preview is a sandboxed frame in the editor's webview, held in by: `sandbox="allow-scripts"`, `PREVIEW_CSP` on every response, `frame-src` in the editor's own policy, no WebRTC in any frame (a policy can't stop it), and commands granted to the webview `main`. Tauri's object is visible in the frame, but its calls are refused. Messages from the frame are untrusted input.
+
+Run `node tests/window/run.mjs` after touching any of this, or after updating Tauri. What holds on Windows was not tested on macOS and Linux, where Tauri identifies the sender of a call differently.
+
+Speex sounds are decoded to WAV on the way (`speex.rs`), because no browser plays them. The decoder was compared with the original library on 168 files of every rate, quality and channel count; compare again before updating it, as it is a young crate.
+
+## The list
+
+The list lives in memory (`list.rs`), not in SQL queries, and is drawn by a virtualizer of our own (`VirtualList.tsx`, which the redirects use too): browsers cap the height of an element, lower on scaled screens, so with an ordinary one the last rows of a long list can't be reached.
+
+## Style
+
+Follow the ODIX repository: hand-formatted Rust with long lines, no `cargo fmt`, no new clippy warnings. No names or content of real dictionaries anywhere, and no local paths or personal details.

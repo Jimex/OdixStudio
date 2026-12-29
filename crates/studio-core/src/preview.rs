@@ -1,0 +1,100 @@
+//! The preview: the page a reader of the built file would show, made from text that may not be
+//! saved yet. A dictionary's HTML and scripts are other people's code, so its page gets a policy
+//! that shuts it off from the editor, the project's files and the network.
+
+use std::borrow::Cow;
+
+use odix_core::{render, ContentType, Extension, HostPage, LinkMap, PageContent, PageEntry, Templates};
+use odix_project::text::BodyRules;
+use odix_project::{Manifest, Uuid};
+use odix_tools::{links, templates};
+
+/// What a dictionary's page may do. `{base}` stands for the address its project is served under,
+/// which ends with a slash.
+pub const PREVIEW_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' {base}; style-src 'unsafe-inline' {base}; img-src {base} data:; font-src {base} data:; media-src {base} data:; connect-src {base}; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'; webrtc 'block'";
+
+/// Plays sounds, keeps links from leading the page away, and tells the editor which entry was
+/// clicked and how far the page is scrolled. The editor trusts nothing in these messages: anything
+/// on the page could have sent them.
+const SCRIPT: &str = r#"<script>(function(){
+var base='{path}',tell=function(m){parent.postMessage(m,'*')},late;
+document.addEventListener('click',function(e){
+  var a=e.target.closest&&e.target.closest('a[href]');if(!a)return;
+  var h=a.getAttribute('href');if(h.charAt(0)==='#'||/^javascript:/i.test(h))return;
+  e.preventDefault();
+  if(h.indexOf(base+'sound/')===0)new Audio(h).play().catch(function(){});
+  else if(h.indexOf(base+'entry/')===0)tell({odix:'entry',link:h.slice(base.length+6)});
+});
+addEventListener('scroll',function(){clearTimeout(late);late=setTimeout(function(){tell({odix:'scroll',y:scrollY})},80)},{passive:true});
+addEventListener('message',function(e){if(e.source===parent&&e.data&&e.data.odix==='scroll')scrollTo(0,e.data.y)});
+})()</script>"#;
+
+/// What a request to the preview's address gets.
+pub struct Preview {
+    pub status: u16,
+    pub content_type: &'static str,
+    pub body: Vec<u8>,
+    /// The page of the dictionary, which must be sent with [`PREVIEW_CSP`].
+    pub is_page: bool,
+}
+
+impl Preview {
+    pub(crate) fn missing() -> Preview {
+        Preview { status: 404, content_type: "text/plain", body: Vec::new(), is_page: false }
+    }
+}
+
+/// How a project's texts become a page. Follows what a build does to texts, templates and styles.
+pub(crate) struct Renderer {
+    title: String,
+    content: ContentType,
+    rules: BodyRules,
+    styles: render::Styles,
+    templates: Templates,
+}
+
+impl Renderer {
+    /// `written`: the templates as the author wrote them.
+    pub fn new(m: &Manifest, written: &Templates) -> Renderer {
+        let d = &m.dictionary;
+        let styles = d.compact_styles.iter().map(|(k, v)| (k.clone(), v.clone().map(|s| links::rewrite(&s).into_owned()))).collect();
+        Renderer {
+            title: d.title.clone(),
+            content: d.content,
+            rules: BodyRules::new(d.content),
+            styles: render::styles_from_meta(&styles),
+            templates: templates::map(written, |t| links::rewrite(t).into_owned()),
+        }
+    }
+
+    /// The page with these entries: number, headword and text as the author wrote it. `template`
+    /// is a part that isn't saved yet and its text.
+    pub fn page(&self, entries: &[(u32, String, String)], template: Option<(&str, &str)>, host: &HostPage) -> String {
+        let mut shared = Cow::Borrowed(&self.templates);
+        if let Some((part, text)) = template.filter(|t| templates::PARTS.contains(&t.0)) {
+            *templates::part_mut(shared.to_mut(), part) = links::rewrite(text.trim_end_matches(['\r', '\n'])).into_owned();
+        }
+        let entries = entries
+            .iter()
+            .map(|(id, headword, text)| {
+                let built = self.rules.built_text(text);
+                PageEntry { id: *id, headword: Cow::Borrowed(headword.as_str()), html: Cow::Owned(render::body_to_html(self.content, &built, &self.styles).into_owned()) }
+            })
+            .collect();
+        PageContent { title: Cow::Borrowed(self.title.as_str()), templates: shared, entries }.assemble(host)
+    }
+}
+
+/// The path a project's preview is served under.
+pub(crate) fn base_path(project: Uuid) -> String {
+    format!("/{project}/")
+}
+
+pub(crate) fn host_page(project: Uuid) -> HostPage {
+    let base = base_path(project);
+    HostPage {
+        links: LinkMap { resource: Some(format!("{base}res/")), sound: Some(format!("{base}sound/")), entry: Some(format!("{base}entry/")) },
+        extensions: vec![Extension { name: "studio".into(), body_end: SCRIPT.replace("{path}", &base), ..Default::default() }],
+        ..Default::default()
+    }
+}

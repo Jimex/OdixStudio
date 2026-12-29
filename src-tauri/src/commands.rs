@@ -1,0 +1,378 @@
+//! The commands of the interface. Each is one call to `studio-core` and runs off the main thread,
+//! which has to keep the window alive.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
+
+use serde::Serialize;
+use studio_core::{
+    Cancel, Changed, CheckResult, Draft, EntryDetail, Error, Generation, ImportResult, JobProgress, ListView, MediaFiles, MediaSource, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Reporter,
+    Row, Settings, SnapshotInfo, SolutionView, Status, Studio, TemplateText, Unsaved, Uuid,
+};
+use tauri::ipc::{Channel, Invoke};
+use tauri::{State, Wry};
+
+/// An error as the interface gets it: a code that stays the same, and a text.
+#[derive(Serialize)]
+pub struct Failure {
+    code: &'static str,
+    message: String,
+}
+
+impl From<Error> for Failure {
+    fn from(e: Error) -> Failure {
+        Failure { code: e.code(), message: e.to_string() }
+    }
+}
+
+type Answer<T> = Result<T, Failure>;
+
+/// The running jobs under the numbers the interface gave them.
+#[derive(Default)]
+pub struct Jobs(Mutex<HashMap<u32, Cancel>>);
+
+impl Jobs {
+    fn run<T>(&self, id: u32, progress: Channel<JobProgress>, f: impl FnOnce(&Reporter<Box<dyn Fn(JobProgress) + Sync>>) -> Result<T, Error>) -> Answer<T> {
+        let cancel = Cancel::default();
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(id, cancel.clone());
+        let r = f(&Reporter::new(cancel, Box::new(move |p| _ = progress.send(p))));
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+        Ok(r?)
+    }
+}
+
+#[tauri::command(async)]
+fn cancel_job(jobs: State<Jobs>, job: u32) {
+    if let Some(c) = jobs.0.lock().unwrap_or_else(PoisonError::into_inner).get(&job) {
+        c.cancel();
+    }
+}
+
+#[tauri::command(async)]
+fn solution(studio: State<Studio>) -> Option<SolutionView> {
+    studio.solution()
+}
+
+#[tauri::command(async)]
+fn open_project(studio: State<Studio>, jobs: State<Jobs>, path: PathBuf, job: u32, progress: Channel<JobProgress>) -> Answer<SolutionView> {
+    jobs.run(job, progress, |j| studio.open_project(&path, j))
+}
+
+#[tauri::command(async)]
+fn create_project(studio: State<Studio>, folder: PathBuf, title: String) -> Answer<SolutionView> {
+    Ok(studio.create_project(&folder, &title)?)
+}
+
+#[tauri::command(async)]
+fn import_project(studio: State<Studio>, jobs: State<Jobs>, sources: Vec<PathBuf>, folder: PathBuf, expand_compact: bool, job: u32, progress: Channel<JobProgress>) -> Answer<ImportResult> {
+    jobs.run(job, progress, |j| studio.import(&sources, &folder, expand_compact, j))
+}
+
+#[tauri::command(async)]
+fn project_state(studio: State<Studio>, project: Uuid) -> Answer<ProjectState> {
+    Ok(studio.project(project)?.state()?)
+}
+
+#[tauri::command(async)]
+fn list(studio: State<Studio>, project: Uuid) -> Answer<ListView> {
+    Ok(studio.project(project)?.list())
+}
+
+#[tauri::command(async)]
+fn filter(studio: State<Studio>, project: Uuid, query: String, status: Option<Status>) -> Answer<Option<ListView>> {
+    Ok(studio.project(project)?.filter(&query, status))
+}
+
+#[tauri::command(async)]
+fn rows(studio: State<Studio>, project: Uuid, gen: u64, start: usize, count: usize) -> Answer<Option<Vec<Row>>> {
+    Ok(studio.project(project)?.rows(gen, start, count))
+}
+
+#[tauri::command(async)]
+fn entry(studio: State<Studio>, project: Uuid, uid: Uuid) -> Answer<Option<EntryDetail>> {
+    Ok(studio.project(project)?.entry(uid)?)
+}
+
+#[tauri::command(async)]
+fn position(studio: State<Studio>, project: Uuid, uid: Uuid) -> Answer<Option<usize>> {
+    Ok(studio.project(project)?.position(uid)?)
+}
+
+#[tauri::command(async)]
+fn find_link(studio: State<Studio>, project: Uuid, link: String) -> Answer<Option<Uuid>> {
+    Ok(studio.project(project)?.find_link(&link)?)
+}
+
+#[tauri::command(async)]
+fn save_entry(studio: State<Studio>, project: Uuid, draft: Draft) -> Answer<Changed> {
+    Ok(studio.project(project)?.save(&draft)?)
+}
+
+#[tauri::command(async)]
+fn add_entry(studio: State<Studio>, project: Uuid, headword: String) -> Answer<Changed> {
+    Ok(studio.project(project)?.add(&headword)?)
+}
+
+#[tauri::command(async)]
+fn delete_entry(studio: State<Studio>, project: Uuid, uid: Uuid) -> Answer<Changed> {
+    Ok(studio.project(project)?.delete(uid)?)
+}
+
+#[tauri::command(async)]
+fn reorder(studio: State<Studio>, project: Uuid, headword: String, order: Vec<Uuid>, show: Uuid) -> Answer<Changed> {
+    Ok(studio.project(project)?.reorder(&headword, &order, show)?)
+}
+
+#[tauri::command(async)]
+fn undo(studio: State<Studio>, project: Uuid) -> Answer<Changed> {
+    Ok(studio.project(project)?.undo()?)
+}
+
+#[tauri::command(async)]
+fn redo(studio: State<Studio>, project: Uuid) -> Answer<Changed> {
+    Ok(studio.project(project)?.redo()?)
+}
+
+/// The path of the page, to be shown in the preview's frame.
+#[tauri::command(async)]
+fn preview(studio: State<Studio>, project: Uuid, draft: Draft, template: Option<TemplateText>) -> Answer<String> {
+    Ok(studio.project(project)?.preview(&draft, template.as_ref())?)
+}
+
+#[tauri::command(async)]
+fn build(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, profile: Option<String>, job: u32, progress: Channel<JobProgress>) -> Answer<Generation> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.build(profile, j))
+}
+
+#[tauri::command(async)]
+fn keep_draft(studio: State<Studio>, project: Uuid, item: Unsaved) -> Answer<()> {
+    Ok(studio.project(project)?.keep_draft(&item)?)
+}
+
+#[tauri::command(async)]
+fn forget_draft(studio: State<Studio>, project: Uuid, item: Unsaved) -> Answer<()> {
+    Ok(studio.project(project)?.forget_draft(&item)?)
+}
+
+#[tauri::command(async)]
+fn recovered(studio: State<Studio>, project: Uuid) -> Answer<Vec<Recovered>> {
+    Ok(studio.project(project)?.recovered()?)
+}
+
+#[tauri::command(async)]
+fn forget_recovered(studio: State<Studio>, project: Uuid, id: String) -> Answer<()> {
+    Ok(studio.project(project)?.forget_recovered(&id)?)
+}
+
+#[tauri::command(async)]
+fn snapshots(studio: State<Studio>, project: Uuid) -> Answer<Vec<SnapshotInfo>> {
+    Ok(studio.project(project)?.snapshots()?)
+}
+
+#[tauri::command(async)]
+fn take_snapshot(studio: State<Studio>, project: Uuid, keep: bool, after: Option<u32>) -> Answer<Option<SnapshotInfo>> {
+    Ok(studio.project(project)?.take_snapshot(keep, after)?)
+}
+
+#[tauri::command(async)]
+fn keep_snapshot(studio: State<Studio>, project: Uuid, name: String) -> Answer<()> {
+    Ok(studio.project(project)?.keep_snapshot(&name)?)
+}
+
+#[tauri::command(async)]
+fn remove_snapshot(studio: State<Studio>, project: Uuid, name: String) -> Answer<()> {
+    Ok(studio.project(project)?.remove_snapshot(&name)?)
+}
+
+#[tauri::command(async)]
+fn restore_snapshot(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, name: String, job: u32, progress: Channel<JobProgress>) -> Answer<()> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.restore_snapshot(&name, j))
+}
+
+/// For a project that can't be opened, so it is named by its file.
+#[tauri::command(async)]
+fn snapshots_at(studio: State<Studio>, path: PathBuf) -> Answer<Vec<SnapshotInfo>> {
+    Ok(studio.snapshots_at(&path)?)
+}
+
+#[tauri::command(async)]
+fn recover_project(studio: State<Studio>, path: PathBuf, name: String) -> Answer<String> {
+    Ok(studio.recover(&path, &name)?)
+}
+
+#[tauri::command(async)]
+fn redirects(studio: State<Studio>, project: Uuid, query: String, show: Option<Uuid>) -> Answer<RedirectView> {
+    Ok(studio.project(project)?.redirects(&query, show)?)
+}
+
+#[tauri::command(async)]
+fn redirect_rows(studio: State<Studio>, project: Uuid, gen: u64, start: usize, count: usize) -> Answer<Option<Vec<RedirectRow>>> {
+    Ok(studio.project(project)?.redirect_rows(gen, start, count))
+}
+
+#[tauri::command(async)]
+fn add_redirect(studio: State<Studio>, project: Uuid, key: String, target: RedirectTarget) -> Answer<(Uuid, Changed)> {
+    Ok(studio.project(project)?.add_redirect(&key, target)?)
+}
+
+#[tauri::command(async)]
+fn set_redirect(studio: State<Studio>, project: Uuid, uid: Uuid, key: String, target: RedirectTarget) -> Answer<Changed> {
+    Ok(studio.project(project)?.set_redirect(uid, &key, target)?)
+}
+
+#[tauri::command(async)]
+fn delete_redirect(studio: State<Studio>, project: Uuid, uid: Uuid) -> Answer<Changed> {
+    Ok(studio.project(project)?.delete_redirect(uid)?)
+}
+
+#[tauri::command(async)]
+fn templates(studio: State<Studio>, project: Uuid) -> Answer<Vec<TemplateText>> {
+    Ok(studio.project(project)?.templates()?)
+}
+
+#[tauri::command(async)]
+fn save_template(studio: State<Studio>, project: Uuid, template: TemplateText, old: String) -> Answer<String> {
+    Ok(studio.project(project)?.save_template(&template, &old)?)
+}
+
+#[tauri::command(async)]
+fn media(studio: State<Studio>, project: Uuid) -> Answer<Vec<MediaSource>> {
+    Ok(studio.project(project)?.media())
+}
+
+#[tauri::command(async)]
+fn media_files(studio: State<Studio>, project: Uuid, query: String) -> Answer<MediaFiles> {
+    Ok(studio.project(project)?.media_files(&query))
+}
+
+#[tauri::command(async)]
+fn set_media(studio: State<Studio>, project: Uuid, paths: Vec<String>) -> Answer<()> {
+    Ok(studio.project(project)?.set_media(&paths)?)
+}
+
+#[tauri::command(async)]
+fn add_media_source(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, path: PathBuf, job: u32, progress: Channel<JobProgress>) -> Answer<()> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.add_media_source(&path, j))
+}
+
+#[tauri::command(async)]
+fn add_media_files(studio: State<Studio>, project: Uuid, source: String, files: Vec<PathBuf>, replace: bool) -> Answer<Vec<String>> {
+    Ok(studio.project(project)?.add_media_files(&source, &files, replace)?)
+}
+
+/// Shows a media folder of the project in Explorer.
+#[tauri::command(async)]
+fn open_media_folder(studio: State<Studio>, project: Uuid, source: String) -> Answer<()> {
+    let folder = studio.project(project)?.media_folder(&source)?;
+    // Explorer would open a program that is given to it; after this it is a folder for certain.
+    std::fs::create_dir_all(&folder).map_err(|e| Error::Io(folder.clone(), e))?;
+    // It wants backslashes, and quotes, because a comma ends a path without them.
+    let shown = folder.components().collect::<PathBuf>();
+    let mut explorer = std::process::Command::new("explorer.exe");
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::raw_arg(&mut explorer, format!("\"{}\"", shown.display()));
+    #[cfg(not(windows))]
+    explorer.arg(shown);
+    explorer.spawn().map_err(|e| Error::Io(folder, e))?;
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn settings(studio: State<Studio>, project: Uuid) -> Answer<Settings> {
+    Ok(studio.project(project)?.settings())
+}
+
+#[tauri::command(async)]
+fn save_settings(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, settings: Settings, job: u32, progress: Channel<JobProgress>) -> Answer<()> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.save_settings(&settings, j))
+}
+
+#[tauri::command(async)]
+fn reload_settings(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, job: u32, progress: Channel<JobProgress>) -> Answer<()> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.reload_settings(j))
+}
+
+#[tauri::command(async)]
+fn check(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, job: u32, progress: Channel<JobProgress>) -> Answer<CheckResult> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.check(j))
+}
+
+pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        cancel_job,
+        solution,
+        open_project,
+        create_project,
+        import_project,
+        project_state,
+        list,
+        filter,
+        rows,
+        entry,
+        position,
+        find_link,
+        save_entry,
+        add_entry,
+        delete_entry,
+        reorder,
+        undo,
+        redo,
+        preview,
+        build,
+        keep_draft,
+        forget_draft,
+        recovered,
+        forget_recovered,
+        snapshots,
+        take_snapshot,
+        keep_snapshot,
+        remove_snapshot,
+        restore_snapshot,
+        snapshots_at,
+        recover_project,
+        redirects,
+        redirect_rows,
+        add_redirect,
+        set_redirect,
+        delete_redirect,
+        templates,
+        save_template,
+        media,
+        media_files,
+        set_media,
+        add_media_source,
+        add_media_files,
+        open_media_folder,
+        settings,
+        save_settings,
+        reload_settings,
+        check,
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    /// A command missing from `commands.txt` could be called by every page in the app.
+    #[test]
+    fn every_command_needs_a_permission() {
+        let code = include_str!("commands.rs").replace("\r\n", "\n");
+        let attribute = concat!("#[tauri::", "command(async)]\nfn ");
+        let mut made: Vec<&str> = code.split(attribute).skip(1).map(|s| s.split('(').next().unwrap()).collect();
+        let mut listed: Vec<&str> = include_str!("../commands.txt").lines().collect();
+        made.sort();
+        listed.sort();
+        assert_eq!(made, listed);
+        assert_eq!(code.matches(concat!("#[tauri::", "command")).count(), made.len(), "a command isn't async");
+        let given = include_str!("../capabilities/main.json");
+        for c in made {
+            assert!(given.contains(&format!("\"allow-{}\"", c.replace('_', "-"))), "{c} is not allowed");
+        }
+    }
+}
