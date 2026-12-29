@@ -15,9 +15,10 @@ pub const PREVIEW_CSP: &str = "sandbox allow-scripts; default-src 'none'; script
 
 /// Runs in every frame of the window before the page's own scripts. It reports a link that was
 /// really clicked, through a channel the page can't get at: the page's scripts can send messages and
-/// make clicks of their own, but those aren't `isTrusted`. One click is one link.
+/// make clicks of their own, but those aren't `isTrusted`. One click is one link. The editor keeps the
+/// first channel of a frame, so the empty document that may come before the page must not open one.
 pub const CLICKS: &str = r"(function(){
-if(parent===window||parent!==top)return;
+if(parent===window||parent!==top||location.protocol==='about:')return;
 var c=new MessageChannel(),send=c.port1.postMessage.bind(c.port1);
 parent.postMessage({odix:'port'},'*',[c.port2]);
 addEventListener('click',function(e){
