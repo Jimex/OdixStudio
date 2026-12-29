@@ -1,6 +1,6 @@
 // Drives the real window with real mouse and keyboard input, through WebView2's debugging port.
 //   node tests/window/run.mjs [path of the program] [folder for pictures]
-// PART=words, recovery, tabs, large, solution or library runs one part.
+// PART=words, recovery, tabs, large, solution, library or compare runs one part.
 // Everything is made in a temporary folder with a browser profile of its own.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -125,7 +125,8 @@ class App {
     return s;
   }
   async clickAt(x, y) {
-    await this.cdp('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y});
+    // The move isn't always confirmed when the pointer was over a preview that is gone since.
+    await Promise.race([this.cdp('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y}), wait(300)]);
     for (const type of ['mousePressed', 'mouseReleased']) await this.cdp('Input.dispatchMouseEvent', {type, x, y, button: 'left', clickCount: 1});
   }
   async click(find) {
@@ -1090,7 +1091,179 @@ async function library(dir) {
   ok('an own copy, and a library is never built');
 }
 
-const parts = [words, recovery, tabs, large, solution, library].filter(f => !process.env.PART || f.name === process.env.PART);
+/** Imports a newer version, a part of another dictionary and a patch into a project. */
+async function compare(dir) {
+  const inDir = (...p) => path.join(dir, ...p);
+  const css = '<link rel="stylesheet" href="s.css">';
+  const source = (file, entries) => {
+    fs.mkdirSync(path.dirname(inDir(file)), {recursive: true});
+    fs.writeFileSync(inDir(file), entries.map(([k, t]) => `${k}\n${t.startsWith('@@@') ? t : css + t}\n</>\n`).join(''));
+  };
+  source('one/animals.txt', [['ant', 'one ant'], ['bee', 'one bee'], ['cat', 'one cat'], ['dog', 'one dog'], ['emu', 'one emu'], ['ants', '@@@LINK=ant']]);
+  fs.writeFileSync(inDir('one', 's.css'), 'body{color:navy}');
+  source('two/animals.txt', [['ant', 'two ant'], ['bee', 'two bee'], ['dog', 'two dog'], ['emu', 'one emu'], ['fox', 'a <b>red</b> fox'], ['gnu', 'a gnu'], ['ants', '@@@LINK=bee']]);
+  fs.writeFileSync(inDir('two', 's.css'), 'body{color:red}');
+  source('three/plants.txt', [...Array(300)].map((_, i) => [`plant ${String(i).padStart(3, '0')}`, `<i>${i}</i>`]).concat([['ant', 'ant plant']]));
+
+  const app = await App.start(dir);
+  await importTexts(app, inDir('one', 'animals.txt'), 5);
+  const has = (text, what = text) => app.until(async () => (await app.panel()).includes(text), what);
+  const groups = () => app.js(`${seen('.compared nav button')}.map(b=>b.innerText.replace(/\\s+/g,' ').trim())`);
+  const group = name => app.click(`${seen('.compared nav button')}.find(b=>b.textContent.startsWith(${JSON.stringify(name)}))`);
+  const listed = (rows, what) => app.until(async () => (await app.rows()).join() === rows, what);
+  const marks = () => app.js(`${seen('.compared .row')}.sort((a,b)=>a.dataset.row-b.dataset.row).map(r=>r.querySelector('.mark')?.textContent??'')`);
+  const main = () => app.js(`${seen('.bar.top .primary')}[0]?.textContent`);
+  const says = (text, what = text) => app.until(async () => (await main()) === text, what);
+  const pick = async (word, modifiers) => {
+    const [x, y] = await app.spot(app.row(word));
+    for (const type of ['mousePressed', 'mouseReleased']) await app.cdp('Input.dispatchMouseEvent', {type, x, y, button: 'left', clickCount: 1, modifiers});
+  };
+  const sides = () => app.js(`[...document.querySelectorAll('.monaco-diff-editor .view-lines')].filter(e=>e.offsetParent).map(e=>e.innerText.replaceAll('\\u00a0',' ').trim())`);
+  const start = async files => {
+    app.dialogs.push(files.map(f => inDir(f)));
+    await app.button('Import into this project…');
+  };
+
+  for (const w of ['bee', 'dog']) {
+    await app.open(w);
+    await app.write(' (mine)');
+  }
+  // What was typed is saved before anything is compared.
+  await start(['two/animals.txt']);
+  await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the question');
+  assert.deepEqual(await app.js(`[...document.querySelectorAll('dialog [type=radio]')].map(r=>r.checked)`), [true, false], 'its name says that it is a newer version');
+  await app.picture('source');
+  await app.button('Compare');
+  await has('Compared as a newer version of animals.txt');
+  assert.deepEqual(await groups(), ['Overview', 'Conflicts 2', 'Changed in the source 1', 'New 2', 'Gone from the source 1', 'The same 1', 'Conflicts 1']);
+  assert.equal(await main(), 'Import: 1 changed, 2 new, 0 deleted, 1 media file');
+  assert.match(await app.panel(), /Take the place of the project’s: 1/);
+  assert.doesNotMatch(await app.panel(), /Only in this project/);
+  await app.picture('compare-overview');
+  ok('a newer version is recognized and compared');
+
+  await group('Conflicts');
+  await listed('bee,dog', 'the conflicts');
+  await app.until(async () => (await sides()).join('|') === 'one bee (mine)|two bee', 'both texts');
+  await app.until(() => app.js(`document.querySelectorAll('.monaco-diff-editor .char-delete, .monaco-diff-editor .char-insert').length>0`), 'the marked differences');
+  await has('You changed this entry, and so did the source.');
+  await app.picture('compare');
+  await app.button('Keep both');
+  await says('Import: 1 changed, 3 new, 0 deleted, 1 media file');
+  assert.deepEqual(await marks(), ['Both', '']);
+  await app.key('ArrowDown', 40);
+  await app.click(app.row('dog'));
+  await app.until(async () => (await sides()).join('|') === 'one dog (mine)|two dog', 'the texts of the next one');
+  await app.button('Take the source’s');
+  await says('Import: 2 changed, 3 new, 0 deleted, 1 media file');
+  await group('New');
+  await listed('fox,gnu', 'the new ones');
+  await app.button('Preview the source’s');
+  await app.previewSays('a red fox');
+  assert.equal(await app.js(`getComputedStyle(document.body).color`, await app.previewSession()), 'rgb(0, 0, 128)', 'with the project’s styles');
+  await app.picture('compare-preview');
+  await app.button('Show the texts');
+  await pick('gnu', 2);
+  await has('2 selected');
+  await app.button('Leave out');
+  await app.until(async () => (await marks()).join() === 'Left out,Left out', 'both left out');
+  await app.click(app.row('fox'));
+  await app.button('Add');
+  await says('Import: 2 changed, 2 new, 0 deleted, 1 media file');
+  await group('Gone');
+  await app.until(async () => (await sides())[0] === 'one cat', 'the text only the project has');
+  await has('The source: no entry');
+  await app.button('Delete');
+  await says('Import: 2 changed, 2 new, 1 deleted, 1 media file');
+  await app.click(`${seen('.compared nav button')}.at(-1)`);
+  await listed('ants → bee', 'the redirect');
+  await has('ants → ant');
+  await app.button('Take the source’s');
+  await says('Import: 2 changed, 2 new, 1 deleted, 1 redirect, 1 media file');
+  await app.picture('compare-redirect');
+  ok('choices for one and for several, texts and preview');
+
+  // Meanwhile the project is edited, in an entry that would be changed.
+  await app.tab('Entry');
+  await app.open('ant');
+  await app.write(' (mine too)');
+  await app.tab('Comparison');
+  await app.click(`${seen('.bar.top .primary')}[0]`);
+  await app.until(async () => (await app.notice()).includes('Nothing was imported yet'), 'the comparison made again');
+  assert.deepEqual(await groups(), ['Overview', 'Conflicts 1 of 3', 'New 1 of 2', 'Gone from the source 1', 'The same 1', 'Conflicts 1'].map(g => g.replace('1 of 3', '2 of 3')));
+  await says('Import: 1 changed, 2 new, 1 deleted, 1 redirect, 1 media file');
+  await app.click(`${seen('.bar.top .primary')}[0]`);
+  await app.until(async () => (await app.notice()).includes('Imported: 1 changed, 2 new, 1 deleted, 1 redirect, 1 media file.'), 'the import');
+  await listed('ant,bee,bee,dog,emu,fox', 'the new list');
+  assert.equal(await app.js(`${seen('[role=tab]')}.some(t=>t.textContent==='Comparison')`), false);
+  await app.open('dog');
+  assert.equal(await app.text(), 'two dog');
+  await app.previewSays('two dog');
+  assert.equal(await app.js(`getComputedStyle(document.body).color`, await app.previewSession()), 'rgb(255, 0, 0)', 'the new styles');
+  await app.picture('imported');
+  await app.button('Undo');
+  await app.until(async () => (await app.notice()).includes('its media are still in packages/animals.zip'), 'what undoing leaves');
+  await listed('ant,bee,cat,dog,emu', 'the list as it was');
+  await app.button('Redo');
+  await listed('ant,bee,bee,dog,emu,fox', 'the import made again');
+  ok('edits meanwhile, importing, undo and redo');
+
+  // Another dictionary: a part of it, by a filter.
+  await start(['three/plants.txt']);
+  await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the question');
+  assert.equal(await app.js(`[...document.querySelectorAll('dialog button')].at(-1).disabled`), true, 'no guess');
+  await app.click(`document.querySelectorAll('dialog [type=radio]')[1]`);
+  await app.button('Compare');
+  await has('Compared as another dictionary.');
+  assert.deepEqual(await groups(), ['Overview', 'New 300', 'New, headword exists 1']);
+  await group('New');
+  await app.until(async () => (await app.rows())[0] === 'plant 000', 'the plants');
+  await app.click(`${seen('.compared .list')}[0]`);
+  await app.key('a', 65, {ctrl: true});
+  await has('300 selected');
+  await app.button('Leave out');
+  await app.click(app.field('Filter differences'));
+  await app.type('plant 12');
+  await app.until(async () => (await app.rows()).length === 10, 'the filter');
+  await app.button('Select all 10');
+  await app.button('Add');
+  await app.until(async () => (await groups())[1] === 'New 10 of 300', 'the part');
+  await group('New, headword');
+  await app.replace(app.field('Filter differences'), '');
+  await listed('ant', 'the one with a headword of the project');
+  await app.button('Leave out');
+  await says('Import: 0 changed, 10 new, 0 deleted');
+  await app.picture('compare-part');
+  // From the first of the list to the last with the keyboard, past what was loaded.
+  await group('New');
+  await app.until(async () => (await app.rows())[0] === 'plant 000', 'the plants');
+  await app.click(app.row('plant 000'));
+  await app.key('End', 35, {shift: true});
+  await has('300 selected');
+  await app.click(`${seen('.bar.top .primary')}[0]`);
+  await app.until(async () => (await app.notice()).includes('Imported: 0 changed, 10 new, 0 deleted.'), 'the import');
+  await app.until(async () => (await app.rows()).length === 16, 'the longer list');
+  ok('a part of another dictionary');
+
+  // Changes made elsewhere need no question, and a comparison can be given up.
+  fs.writeFileSync(inDir('edits.jsonl'), '{"op":"add","headword":"hen","html":"a hen"}\n');
+  await start(['edits.jsonl']);
+  await has('Changes to this dictionary itself.');
+  assert.deepEqual(await groups(), ['Overview', 'New 1']);
+  await app.button('Give up');
+  await app.until(() => app.js(`!${seen('[role=tab]')}.some(t=>t.textContent==='Comparison')`), 'no comparison');
+  const project = await app.js(`document.querySelector('.recent')?.textContent`);
+  assert.equal(project, undefined);
+  assert.deepEqual(fs.readdirSync(inDir('one', 'animals project', '.work')).filter(f => f.startsWith('compare')), []);
+  fs.writeFileSync(inDir('broken.mdx'), 'no dictionary');
+  await start(['broken.mdx']);
+  await app.until(() => app.js(`!!${seen('.notice.error')}.length`), 'what is wrong with the file');
+  assert.deepEqual(app.errors, []);
+  await app.close();
+  ok('changes made elsewhere, giving up and a broken file');
+}
+
+const parts = [words, recovery, tabs, large, solution, library, compare].filter(f => !process.env.PART || f.name === process.env.PART);
 const giveUp = why => {
   console.error(why);
   for (const a of running) a.process.kill();

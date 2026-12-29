@@ -22,6 +22,16 @@ ODIX Studio is the desktop editor for dictionary projects. [README.md](README.md
 - **A library's files are changed only on its own page,** which says which projects use it. A project's Media tab only names it, chooses from it or copies it, because other dictionaries would change unnoticed. After such a change `shared` in `App.tsx` goes up, and the open projects look again.
 - **Dragging in the explorer uses pointer events.** The system's drag and drop would let the preview and other programs take part.
 
+## Importing into a project
+
+What differs, what is preselected and what is written is `odix-project`'s (`update.rs` there). `compare.rs` holds the comparison and lists it, and `Compare.tsx` is its tab.
+
+- **A project holds one comparison,** with the choices in it. The interface has only the rows in view and the counts. Closing the project, giving up and importing end it, which deletes its temporary file.
+- **The project can be edited meanwhile.** An import that finds an entry changed writes nothing and compares again with the same choices; the author then looks once more.
+- **A choice is for rows of the list as it is filtered,** given as ranges, so that a hundred thousand entries are one call. Every choice gives the list a new `gen`, but the rows stay where they are.
+- **Lock `comparison` before `project`.** The comparison itself reads the project on its own connection and holds neither.
+- **After an import everything is read again,** like after a snapshot. Undoing one can be as large, so undo and redo are jobs. They don't bring back or remove media; the message after undoing says which package stays (`media_left`).
+
 ## Recovery
 
 - **Unsaved texts** go to `.work/session-<uuid>/` about a second after they change (`keep.ts`, `drafts.rs`) and are removed when they are saved. A folder of an earlier session that still exists means a crash. Anything new that can be typed and lost for longer than a moment needs a kind of `Unsaved`.
@@ -38,7 +48,7 @@ Speex sounds are decoded to WAV on the way (`speex.rs`), because no browser play
 
 ## The list
 
-The list lives in memory (`list.rs`), not in SQL queries, and is drawn by a virtualizer of our own (`VirtualList.tsx`, which the redirects use too): browsers cap the height of an element, lower on scaled screens, so with an ordinary one the last rows of a long list can't be reached.
+The list lives in memory (`list.rs`), not in SQL queries, and is drawn by a virtualizer of our own (`VirtualList.tsx`, which the redirects and the comparison use too, the latter with several rows selected): browsers cap the height of an element, lower on scaled screens, so with an ordinary one the last rows of a long list can't be reached.
 
 ## Style
 

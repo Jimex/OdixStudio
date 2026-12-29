@@ -86,6 +86,16 @@
     "allow-settings",
     "allow-save-settings",
     "allow-reload-settings",
-    "allow-check"
+    "allow-check",
+    "allow-look-at-source",
+    "allow-compare",
+    "allow-compare-again",
+    "allow-compared",
+    "allow-compared-rows",
+    "allow-compared-texts",
+    "allow-compared-preview",
+    "allow-choose",
+    "allow-import-compared",
+    "allow-end-comparison"
   ]
 }

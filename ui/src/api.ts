@@ -1,8 +1,8 @@
 // The backend's commands. Every one about a project names it: the backend has no current project.
 import {Channel, invoke} from '@tauri-apps/api/core';
 import type {
-  BuildStep, Changed, CheckResult, Draft, EntryDetail, Generation, ImportResult, JobProgress, LibraryFolder, LibraryView, ListView, Match, MediaFiles, MediaSource, NewProject, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Row, Settings, SnapshotInfo,
-  SolutionView, Status, TemplateText, Unsaved,
+  BuildStep, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, Generation, Group, Imported, ImportResult, JobProgress, LibraryFolder, LibraryView, ListView, Match, MediaFiles, MediaSource, NewProject, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Row, Settings, SnapshotInfo,
+  SolutionView, SourceLook, SourceRelation, Status, TemplateText, Unsaved,
 } from './types';
 
 /** An error of the backend: a code that stays the same, and a text. */
@@ -75,8 +75,8 @@ export const api = {
   add: (project: string, headword: string) => invoke<Changed>('add_entry', {project, headword}),
   remove: (project: string, uid: string) => invoke<Changed>('delete_entry', {project, uid}),
   reorder: (project: string, headword: string, order: string[], show: string) => invoke<Changed>('reorder', {project, headword, order, show}),
-  undo: (project: string) => invoke<Changed>('undo', {project}),
-  redo: (project: string) => invoke<Changed>('redo', {project}),
+  undo: (project: string, progress: (p: JobProgress) => void) => start<Changed>('undo', {project}, progress),
+  redo: (project: string, progress: (p: JobProgress) => void) => start<Changed>('redo', {project}, progress),
   preview: (project: string, draft: Draft, template: TemplateText | null) => invoke<string>('preview', {project, draft, template}),
 
   redirects: (project: string, query: string, show: string | null) => invoke<RedirectView>('redirects', {project, query, show}),
@@ -116,6 +116,19 @@ export const api = {
   saveSettings: (project: string, settings: Settings, progress: (p: JobProgress) => void) => start<void>('save_settings', {project, settings}, progress),
   reloadSettings: (project: string, progress: (p: JobProgress) => void) => start<void>('reload_settings', {project}, progress),
   check: (project: string, progress: (p: JobProgress) => void) => start<CheckResult>('check', {project}, progress),
+
+  // Importing into a project. It holds one comparison at a time.
+  lookAtSource: (project: string, files: string[]) => invoke<SourceLook>('look_at_source', {project, files}),
+  compare: (project: string, files: string[], relation: SourceRelation, progress: (p: JobProgress) => void) => start<ComparisonView>('compare', {project, files, relation}, progress),
+  compareAgain: (project: string, progress: (p: JobProgress) => void) => start<ComparisonView>('compare_again', {project}, progress),
+  compared: (project: string, redirects: boolean, group: Group, query: string, how: Match) => invoke<ComparedList>('compared', {project, redirects, group, query, how}),
+  comparedRows: (project: string, gen: number, start: number, count: number) => invoke<ComparedRow[] | null>('compared_rows', {project, gen, start, count}),
+  comparedTexts: (project: string, gen: number, row: number) => invoke<ComparedTexts | null>('compared_texts', {project, gen, row}),
+  comparedPreview: (project: string, gen: number, row: number) => invoke<string | null>('compared_preview', {project, gen, row}),
+  /** `ranges` are the first and last rows of what is chosen for. Null when the list is an older one. */
+  choose: (project: string, gen: number, ranges: [number, number][], choice: Choice) => invoke<Chosen | null>('choose', {project, gen, ranges, choice}),
+  importCompared: (project: string, media: boolean, review: boolean, progress: (p: JobProgress) => void) => start<Imported>('import_compared', {project, media, review}, progress),
+  endComparison: (project: string) => invoke<void>('end_comparison', {project}),
 
   keepDraft: (project: string, item: Unsaved) => invoke<void>('keep_draft', {project, item}),
   forgetDraft: (project: string, item: Unsaved) => invoke<void>('forget_draft', {project, item}),

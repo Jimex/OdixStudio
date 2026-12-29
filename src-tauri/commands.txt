@@ -73,3 +73,13 @@ settings
 save_settings
 reload_settings
 check
+look_at_source
+compare
+compare_again
+compared
+compared_rows
+compared_texts
+compared_preview
+choose
+import_compared
+end_comparison

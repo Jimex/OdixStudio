@@ -1,7 +1,9 @@
 // An open project: its list, what is being edited and the preview.
+import {ask} from '@tauri-apps/plugin-dialog';
 import {type ReactNode, type Ref, useCallback, useEffect, useImperativeHandle, useRef, useState} from 'react';
 import {api, failure} from './api';
 import {Check} from './Check';
+import {chooseSource, Compare, inWords, SourceDialog} from './Compare';
 import {NewEntry} from './dialogs';
 import {EntryList, STATUS} from './EntryList';
 import type {Status as PaneStatus} from './Explorer';
@@ -14,7 +16,7 @@ import {Redirects} from './Redirects';
 import {Settings, type SettingsHandle} from './Settings';
 import {Snapshots, when} from './Snapshots';
 import {type Doc, TextEditor} from './TextEditor';
-import type {Changed, CheckResult, Draft, EntryDetail, Generation, ListView, Match, ProjectState, Recovered, Status, Unsaved} from './types';
+import type {Changed, CheckResult, ComparisonView, Draft, EntryDetail, Generation, ListView, Match, ProjectState, Recovered, SourceLook, SourceRelation, Status, Unsaved} from './types';
 import type {ListHandle} from './VirtualList';
 
 export interface ProjectHandle {
@@ -22,7 +24,7 @@ export interface ProjectHandle {
   save: () => Promise<boolean>;
 }
 
-const TABS = {entry: 'Entry', redirects: 'Redirects', templates: 'Templates', media: 'Media', settings: 'Settings', check: 'Check'};
+const TABS = {entry: 'Entry', redirects: 'Redirects', templates: 'Templates', media: 'Media', settings: 'Settings', check: 'Check', compare: 'Comparison'};
 type Tab = keyof typeof TABS;
 /** The shared parts of every page, and where they go. */
 const PARTS: Record<string, string> = {
@@ -102,6 +104,11 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
   }, [shared]);
   const [recovered, setRecovered] = useState<Recovered[]>([]);
   const [snapshots, setSnapshots] = useState(false);
+  // A source that is to be imported: what it may be, and then how it compares.
+  const [source, setSource] = useState<{files: string[]; look: SourceLook} | null>(null);
+  const [comparison, comparisonRef, setComparison] = useLive<ComparisonView | null>(null);
+  const comparisons = useRef(0);
+  const [note, setNote] = useState<string | null>(null);
 
   const entryDirty = !!entry && !!draft && differs(draft, entry);
   const partsDirty = changedParts(templates, texts);
@@ -118,10 +125,12 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
     const r = queue.current.then(async () => {
       try {
         setProblem(null);
+        setNote(null);
         await f();
         return true;
       } catch (e) {
-        setProblem(failure(e).message);
+        const f = failure(e);
+        if (f.code !== 'cancelled') setProblem(f.message);
         // Whatever was picked, this entry is still in the editor.
         const e2 = entryRef.current;
         const position = e2 && (await api.position(project, e2.uid).catch(() => null));
@@ -186,6 +195,7 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
       await saveNow();
       const r = await f();
       changed(r);
+      if (r.media_left) setNote(`The import is undone, but its media are still in ${r.media_left}. If you don’t want them, remove that package on the Media tab.`);
       if (r.entries_changed) {
         showEntry(r.entry, r.position);
         show('entry');
@@ -383,6 +393,54 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
     }
   };
 
+  const importInto = async () => {
+    const old = comparisonRef.current;
+    if (old && !(await ask(`The comparison with ${old.files.join(', ')} is given up for another one.`, {title: 'ODIX Studio', kind: 'warning', okLabel: 'Go on', cancelLabel: 'Cancel'}))) return;
+    const files = await chooseSource();
+    if (!files?.length) return;
+    await act(async () => {
+      const look = await api.lookAtSource(project, files);
+      if (look.own) void compare(files, {kind: 'own'});
+      else setSource({files, look});
+    });
+  };
+  const compare = async (files: string[], relation: SourceRelation) => {
+    setSource(null);
+    if (!(await save())) return;
+    await act(async () => {
+      const view = await run('Comparing', progress => api.compare(project, files, relation, progress));
+      comparisons.current++;
+      setComparison(view);
+      show('compare');
+    });
+  };
+  const compareAgain = () => act(async () => {
+    await saveNow();
+    setComparison(await run('Comparing again', progress => api.compareAgain(project, progress)));
+  });
+  const endComparison = () => {
+    setComparison(null);
+    if (tab === 'compare') show('entry');
+  };
+  const importCompared = (media: boolean, review: boolean) => act(async () => {
+    await saveNow();
+    try {
+      const r = await run('Importing', progress => api.importCompared(project, media, review, progress));
+      if (r.again) {
+        setComparison(r.again);
+        setNote('Nothing was imported yet: entries were edited since the comparison, so it was made again. Your choices are kept where they still fit. Look at the conflicts, then import.');
+        return;
+      }
+      endComparison();
+      setNote(`Imported: ${inWords(r.done!)}.`);
+    } catch (e) {
+      // Something may have been written all the same.
+      if (failure(e).code !== 'cancelled') await refresh();
+      throw e;
+    }
+    await refresh();
+  });
+
   const build = async () => {
     setBuilt(null);
     if (!(await save())) return;
@@ -401,8 +459,10 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
     [order[i], order[i + by]] = [order[i + by], order[i]];
     void change(() => api.reorder(project, entry.headword, order, entry.uid));
   };
-  const undo = () => void change(() => api.undo(project));
-  const redo = () => void change(() => api.redo(project));
+  /** A step can be a whole import, so it shows its progress, unless something else does. */
+  const step = (title: string, f: typeof api.undo) => void change(() => (job ? f(project, () => {}).result : run(title, progress => f(project, progress))));
+  const undo = () => step('Undoing', api.undo);
+  const redo = () => step('Redoing', api.redo);
 
   const keys = useRef<(e: KeyboardEvent) => void>(null!);
   keys.current = e => {
@@ -430,6 +490,8 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
   const covered = tab === 'entry' || tab === 'redirects';
   const panel = (t: Tab, content: ReactNode) => visited.has(t) && <section className="panel" hidden={tab !== t} role="tabpanel" aria-label={TABS[t]}>{content}</section>;
   const place = entry ? entry.siblings.indexOf(entry.uid) : 0;
+  const template = tab === 'templates' && partsDirty.includes(part) ? {part, text: texts[part]} : null;
+  const makePage = useCallback(() => api.preview(project, draft!, template), [project, draft?.uid, draft?.headword, draft?.text, template?.part, template?.text, entry?.siblings.join(), page]);
   const edit = (part: Partial<Draft>) => draftRef.current && setDraft({...draftRef.current, ...part});
   return (
     <>
@@ -447,6 +509,7 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
         <button className="primary" onClick={() => void build()} disabled={!!job} title="Ctrl+Shift+B">Build</button>
         <span className="gap" />
         <button onClick={() => setSnapshots(true)}>Snapshots…</button>
+        <button onClick={() => void importInto()} disabled={!writable || !!job} title="A newer version of the dictionary, another one, or changes made elsewhere">Import into this project…</button>
       </div>
       {!writable && <div className="notice">Another window or program has this project open. You can read it here, but not change it.</div>}
       {recovered.length > 0 && (
@@ -464,6 +527,7 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
         </div>
       )}
       {problem && <div className="notice error" role="alert">{problem}<button onClick={() => setProblem(null)} aria-label="Close">✕</button></div>}
+      {note && <div className="notice" role="status">{note}<button onClick={() => setNote(null)} aria-label="Close">✕</button></div>}
       {built && (
         <div className="notice good" role="status">
           <span>
@@ -475,7 +539,7 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
       )}
       {job && <JobBar job={job} />}
       <main>
-        <aside>
+        <aside hidden={tab === 'compare'}>
           <div className="filter">
             <input ref={filterRef} type="search" value={query} onChange={e => filter(e.target.value, match, status)} placeholder="Filter headwords" aria-label="Filter headwords" aria-invalid={!!filterProblem} title="Ctrl+P" spellCheck={false}
               onKeyDown={e => {
@@ -501,7 +565,7 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
           </footer>
         </aside>
         <div className="tabs" role="tablist">
-          {(Object.keys(TABS) as Tab[]).map(t => (
+          {(Object.keys(TABS) as Tab[]).filter(t => t !== 'compare' || comparison).map(t => (
             <button key={t} role="tab" aria-selected={tab === t} onClick={() => openTab(t)}>
               {TABS[t]}
               {(t === 'entry' ? entryDirty : t === 'templates' ? partsDirty.length > 0 : t === 'settings' && settingsDirty) && <span title="Not saved"> •</span>}
@@ -549,7 +613,7 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
           </section>
         )}
         <section className="side" hidden={!editing}>
-          {draft && <Preview project={project} draft={draft} template={tab === 'templates' && partsDirty.includes(part) ? {part, text: texts[part]} : null} version={`${entry?.siblings.join() ?? ''} ${page}`} onLink={follow} />}
+          {draft && <Preview id={draft.uid} make={makePage} onLink={follow} />}
           {!draft && tab === 'templates' && <p className="empty">Add an entry to see the templates with it.</p>}
         </section>
         {panel('redirects', <Redirects project={project} active={tab === 'redirects'} writable={writable} revision={state.revision} query={redirectQuery} onQuery={setRedirectQuery} current={entry} change={change} onFollow={followRedirect} />)}
@@ -562,7 +626,18 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
             }} />
         ))}
         {panel('check', <Check result={checked?.result ?? null} stale={!!checked && checked.revision !== state.revision} busy={!!job} onCheck={() => void check()} onRedirect={showRedirect} onPlace={showPlace} />)}
+        {comparison && (
+          <Compare key={comparisons.current} project={project} view={comparison} hidden={tab !== 'compare'} revision={state.revision} busy={!!job || !writable} matches={MATCHES}
+            onChoices={choices => comparisonRef.current && setComparison({...comparisonRef.current, choices})}
+            onImport={(media, review) => void importCompared(media, review)} onAgain={() => void compareAgain()}
+            onEnd={() => {
+              endComparison();
+              void act(() => api.endComparison(project));
+            }}
+            onLink={follow} />
+        )}
       </main>
+      {source && <SourceDialog files={source.files} look={source.look} onCompare={r => void compare(source.files, r)} onClose={() => setSource(null)} />}
       {snapshots && <Snapshots project={project} writable={writable && !job} onRestore={restore} onClose={() => setSnapshots(false)} />}
       {adding && (
         <NewEntry onClose={() => setAdding(false)}

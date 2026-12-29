@@ -20,7 +20,7 @@ use crate::Result;
 const STEP: usize = 1 << 16;
 
 /// The list's own threads: on the ones builds use, a filter would wait for a build's work.
-fn threads() -> &'static ThreadPool {
+pub(crate) fn threads() -> &'static ThreadPool {
     static POOL: OnceLock<ThreadPool> = OnceLock::new();
     POOL.get_or_init(|| {
         let n = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
@@ -142,12 +142,17 @@ impl Index {
         view.partition_point(|&s| self.place(s) < (key, headword))..view.partition_point(|&s| self.place(s) <= (key, headword))
     }
 
+    /// Reads all entries again.
+    pub fn read_again(&mut self, db: &Database) -> Result<()> {
+        *self = Index::load(db, self.rules.clone())?;
+        Ok(())
+    }
+
     /// Reads the entries of these headwords again, after a change to them.
     pub fn refresh(&mut self, db: &Database, headwords: &BTreeSet<String>) -> Result<()> {
         // Slots nobody uses any more add up; reading everything anew clears them.
         if headwords.len() > 1000 || self.uids.len() > self.order.len() * 2 + 100_000 {
-            *self = Index::load(db, self.rules.clone())?;
-            return Ok(());
+            return self.read_again(db);
         }
         let mut order = std::mem::take(&mut self.order);
         let list = Arc::make_mut(&mut order);

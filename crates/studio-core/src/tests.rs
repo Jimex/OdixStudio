@@ -9,7 +9,7 @@ use odix_project::{Edit, EntryStatus, Manifest, Project, Target, Uuid};
 use odix_tools::job::NoJob;
 use odix_workspace::Workspace;
 
-use crate::{BuildStep, Cancel, Changed, Draft, Error, Match, OpenProject, RedirectTarget, Reporter, Status, StepState, Studio, Unsaved};
+use crate::{BuildStep, Cancel, Changed, Choice, ComparedList, ComparisonView, Draft, Error, Group, Match, OpenProject, RedirectTarget, Reporter, SourceRelation, Status, StepState, Studio, Unsaved};
 
 /// A folder under the system temp folder, deleted on drop.
 struct Dir(PathBuf);
@@ -88,10 +88,10 @@ fn every_change_keeps_the_list_right() {
     let r = p.save(&edited).unwrap();
     check(&r, &["ant", "bee", "cat", "zebu"], Some((a, Some(3))));
     assert_eq!((draft(&p, a), r.state.undo.as_deref()), (edited.clone(), Some("Edit \u{201c}zebu\u{201d}")));
-    let r = p.undo().unwrap();
+    let r = p.undo(&NoJob).unwrap();
     check(&r, &["ant", "bee", "Cat", "cat"], Some((a, Some(2))));
     assert_eq!((draft(&p, a).text.as_str(), r.state.redo.is_some()), ("1", true));
-    check(&p.redo().unwrap(), &["ant", "bee", "cat", "zebu"], Some((a, Some(3))));
+    check(&p.redo(&NoJob).unwrap(), &["ant", "bee", "cat", "zebu"], Some((a, Some(3))));
     assert_eq!(draft(&p, a), edited);
 
     // Saving what didn't change makes no step.
@@ -107,16 +107,16 @@ fn every_change_keeps_the_list_right() {
     // After a deletion the next entry is shown, after the last one the one before it.
     check(&p.delete(new.uid).unwrap(), &["ant", "bee", "cat", "zebu"], Some((c, Some(1))));
     check(&p.delete(a).unwrap(), &["ant", "bee", "cat"], Some((d, Some(2))));
-    check(&p.undo().unwrap(), &["ant", "bee", "cat", "zebu"], Some((a, Some(3))));
+    check(&p.undo(&NoJob).unwrap(), &["ant", "bee", "cat", "zebu"], Some((a, Some(3))));
     while p.state().unwrap().undo.is_some() {
-        p.undo().unwrap();
+        p.undo(&NoJob).unwrap();
         assert!(p.index_is_right());
     }
     assert_eq!(p.list().total, 0);
 
     // A refused change leaves everything as it was.
     while p.state().unwrap().redo.is_some() {
-        p.redo().unwrap();
+        p.redo(&NoJob).unwrap();
         assert!(p.index_is_right());
     }
     let before = (p.state().unwrap(), p.list());
@@ -606,12 +606,12 @@ fn redirects_are_listed_changed_and_undone() {
     assert_eq!(list("drone"), [row("drone", "wasp", true)]);
     p.delete(b).unwrap();
     assert_eq!(list("drone"), [row("drone", "", false)]);
-    p.undo().unwrap();
+    p.undo(&NoJob).unwrap();
 
     let r = p.set_redirect(one, "pismire2", to("wasp")).unwrap();
     assert_eq!((list("pismire2"), list("ant")), (vec![row("pismire2", "wasp", true)], vec![]));
     assert_eq!(p.set_redirect(one, "pismire2", to("wasp")).unwrap().state, r.state);
-    let r = p.undo().unwrap();
+    let r = p.undo(&NoJob).unwrap();
     assert!(!r.entries_changed && r.entry.is_none() && list("ant") == [row("emmet", "ANT", true)]);
     p.delete_redirect(two).unwrap();
     assert_eq!((list("drone"), p.state().unwrap().redirects), (vec![], 4));
@@ -866,4 +866,181 @@ fn a_library_has_a_page_in_the_solution() {
     studio.remove_project(id).unwrap();
     assert!(dir.join("moved/resources/style.css").is_file());
     assert!(studio.project(second).unwrap().media()[1].library.is_some());
+}
+
+/// MDict source text with a stylesheet that every entry loads.
+fn source(entries: &[(&str, &str)]) -> String {
+    entries.iter().map(|(k, t)| if t.starts_with("@@@") { format!("{k}\n{t}\n</>\n") } else { format!("{k}\n<link rel=\"stylesheet\" href=\"s.css\"><p>{t}</p>\n</>\n") }).collect()
+}
+
+/// A project made from `v1.txt`, open in a Solution of its own.
+fn imported(dir: &Dir, entries: &[(&str, &str)]) -> (Studio, Arc<OpenProject>) {
+    dir.write("v1.txt", source(entries));
+    dir.write("s.css", "p{}");
+    let studio = Studio::default();
+    let r = studio.import(&[dir.join("v1.txt")], &dir.join("p"), false, false, &NoJob).unwrap();
+    let p = studio.project(r.project).unwrap();
+    (studio, p)
+}
+
+fn words(l: &ComparedList) -> Vec<(&str, Choice)> {
+    l.first.iter().map(|r| (r.word.as_str(), r.choice)).collect()
+}
+
+fn groups(v: &ComparisonView) -> Vec<(bool, Group, usize, usize)> {
+    v.choices.groups.iter().map(|g| (g.redirects, g.group, g.total, g.chosen)).collect()
+}
+
+fn find(p: &OpenProject, word: &str) -> Uuid {
+    p.find(word).unwrap().unwrap()
+}
+
+#[test]
+fn a_newer_version_is_compared_chosen_and_imported() {
+    use Choice::{Beside, Keep, Take};
+    let dir = Dir::new();
+    let (_studio, p) = imported(&dir, &[("ant", "one"), ("bee", "two"), ("cat", "three"), ("dog", "four"), ("emu", "five"), ("ants", "@@@LINK=ant")]);
+    for w in ["bee", "dog"] {
+        p.save(&Draft { text: format!("<p>my {w}</p>"), ..draft(&p, find(&p, w)) }).unwrap();
+    }
+    p.delete(find(&p, "emu")).unwrap();
+    dir.write("new/v1.txt", source(&[("ant", "1"), ("bee", "2"), ("dog", "4"), ("emu", "5"), ("yak", "6"), ("Zebu", "7"), ("ants", "@@@LINK=bee"), ("yaks", "@@@LINK=yak")]));
+    dir.write("new/s.css", "p{color:red}");
+    dir.write("new/x.css", "x");
+    let files = vec![dir.join("new/v1.txt")];
+
+    let look = p.look_at_source(&files).unwrap();
+    assert_eq!((look.own, look.imports.len(), look.newer), (false, 1, Some(1)));
+    let v = p.compare(files, SourceRelation::Newer { import: 1 }, &NoJob).unwrap();
+    assert_eq!(groups(&v), [(false, Group::Conflict, 2, 0), (false, Group::ChangedInSource, 1, 1), (false, Group::New, 2, 2), (false, Group::DeletedHere, 1, 0), (false, Group::Gone, 1, 0), (true, Group::Conflict, 1, 0), (true, Group::New, 1, 1)]);
+    let m = v.media.as_ref().unwrap();
+    assert_eq!((v.files[0].as_str(), v.follows.as_ref().unwrap().number, m.replaced.first.as_slice(), m.added.total), ("v1.txt", 1, &["s.css".to_owned()][..], 1), "{m:?}");
+    assert_eq!((v.same_redirects, v.other_redirects), (0, 0), "the only one is a conflict");
+    let o = v.choices.outcome;
+    assert_eq!((o.added, o.changed, o.deleted, o.redirects_added, o.media, v.choices.writes), (2, 1, 0, 1, 2, true));
+
+    // Lists, their filter and their rows.
+    let list = |redirects, group, query: &str| p.compared(redirects, group, query, Match::Starts).unwrap();
+    let new = list(false, Group::New, "");
+    assert_eq!(words(&new), [("yak", Take), ("Zebu", Take)]);
+    assert_eq!(words(&list(false, Group::New, "ZE")), [("Zebu", Take)]);
+    assert_eq!(p.compared(false, Group::New, "(", Match::Regex).unwrap_err().code(), "invalid");
+    assert_eq!(p.compared_rows(new.gen, 0, 9), None, "an older list");
+    let r = list(true, Group::Conflict, "");
+    assert_eq!((r.first[0].word.as_str(), r.first[0].target.as_deref(), r.first[0].here.as_deref()), ("ants", Some("bee"), Some("ant")));
+    assert_eq!(p.compared_texts(r.gen, 0).unwrap(), None);
+
+    // Both texts, and the page the source's would be.
+    let c = list(false, Group::Conflict, "");
+    assert_eq!((words(&c), c.first[0].reason.as_deref()), (vec![("bee", Keep), ("dog", Keep)], Some("both-changed")));
+    let t = p.compared_texts(c.gen, 0).unwrap().unwrap();
+    assert_eq!((t.headword.as_str(), t.entry, t.mine.as_deref(), t.theirs.as_deref()), ("bee", Some(find(&p, "bee")), Some("<p>my bee</p>"), Some("2")));
+    let path = p.compared_preview(c.gen, 0).unwrap().unwrap();
+    let page = String::from_utf8(p.serve(path.strip_prefix(&format!("/{}/", p.id())).unwrap()).body).unwrap();
+    assert!(page.contains("<p>2</p>") && page.contains("s.css") && !page.contains("my bee"));
+
+    // Choices: for one, for several, and only where they are allowed.
+    let r = p.choose(c.gen, &[(1, 1)], Beside).unwrap().unwrap();
+    assert_eq!((words(&r.list), r.choices.outcome.added), (vec![("bee", Keep), ("dog", Beside)], 3));
+    assert_eq!(p.choose(c.gen, &[(0, 0)], Take).unwrap(), None, "the list has a new number");
+    let r = p.choose(list(false, Group::New, "").gen, &[(0, 99)], Keep).unwrap().unwrap();
+    assert_eq!(words(&r.list), [("yak", Keep), ("Zebu", Keep)]);
+    let r = p.choose(r.list.gen, &[(1, 1)], Beside).unwrap().unwrap();
+    assert_eq!(words(&r.list), [("yak", Keep), ("Zebu", Keep)], "nothing to put it beside");
+    p.choose(r.list.gen, &[(1, 1), (0, 0)], Take).unwrap().unwrap();
+    let r = p.choose(list(false, Group::Gone, "").gen, &[(0, 0)], Take).unwrap().unwrap();
+    assert_eq!((words(&r.list), r.choices.outcome.deleted), (vec![("cat", Choice::Delete)], 1), "the source has nothing");
+    let r = p.choose(list(true, Group::Conflict, "").gen, &[(0, 0)], Take).unwrap().unwrap();
+    assert_eq!(r.choices.outcome.redirects_changed, 1);
+
+    // The author goes on meanwhile. The import notices, compares again and keeps what still fits.
+    p.save(&Draft { text: "<p>my ant</p>".into(), ..draft(&p, find(&p, "ant")) }).unwrap();
+    let before = p.state().unwrap();
+    let r = p.import_compared(true, false, &NoJob).unwrap();
+    let again = r.again.unwrap();
+    assert!(r.done.is_none() && p.state().unwrap() == before && again.revision == before.revision);
+    assert_eq!(groups(&again), [(false, Group::Conflict, 3, 1), (false, Group::New, 2, 2), (false, Group::DeletedHere, 1, 0), (false, Group::Gone, 1, 1), (true, Group::Conflict, 1, 1), (true, Group::New, 1, 1)]);
+
+    let cancel = Cancel::default();
+    cancel.cancel();
+    assert_eq!(p.import_compared(true, true, &Reporter::new(cancel, |_| {})).unwrap_err().code(), "cancelled");
+    assert_eq!(p.state().unwrap(), before);
+    let done = p.import_compared(true, true, &NoJob).unwrap().done.unwrap();
+    assert_eq!((done, p.index_is_right()), (again.choices.outcome, true));
+    assert_eq!(heads(&p.list().first), ["ant", "bee", "dog", "dog", "yak", "Zebu"]);
+    assert_eq!((draft(&p, find(&p, "ant")).text.as_str(), draft(&p, find(&p, "yak")).status), ("<p>my ant</p>", Status::NeedsReview));
+    assert_eq!(p.compared(false, Group::New, "", Match::Starts).unwrap_err().code(), "invalid", "it is over");
+    let packages = || p.media().iter().map(|s| s.path.clone()).collect::<Vec<_>>();
+    assert_eq!(packages(), ["resources", "packages/v1.zip", "packages/v1.res.zip"]);
+
+    // Undoing says that the media stay.
+    let u = p.undo(&NoJob).unwrap();
+    assert_eq!((u.media_left.as_deref(), heads(&u.list.first)), (Some("packages/v1.zip"), vec!["ant", "bee", "cat", "dog"]));
+    assert_eq!(p.redo(&NoJob).unwrap().media_left, None);
+    p.set_media(&["resources".into(), "packages/v1.res.zip".into()]).unwrap();
+    assert_eq!(p.undo(&NoJob).unwrap().media_left, None);
+    assert!(p.index_is_right());
+}
+
+#[test]
+fn a_part_of_another_dictionary_and_large_steps() {
+    let dir = Dir::new();
+    let (_studio, p) = imported(&dir, &[("ant", "one"), ("bee", "two")]);
+    let other: Vec<(String, String)> = (0..1500).map(|n| (format!("w{n:04}"), format!("{n}"))).collect();
+    dir.write("o.txt", source(&other.iter().map(|(k, t)| (k.as_str(), t.as_str())).collect::<Vec<_>>()));
+    dir.write("o.css", "o");
+    let files = vec![dir.join("o.txt")];
+    assert_eq!(p.look_at_source(&files).unwrap().newer, None);
+    let v = p.compare(files.clone(), SourceRelation::Other { cut_markup: true }, &NoJob).unwrap();
+    assert_eq!((groups(&v), v.choices.outcome.added), (vec![(false, Group::New, 1500, 1500)], 1500));
+    // All are left out, then what the filter shows is taken.
+    let all = p.compared(false, Group::New, "", Match::Starts).unwrap();
+    p.choose(all.gen, &[(0, all.total - 1)], Choice::Keep).unwrap().unwrap();
+    let some = p.compared(false, Group::New, "7$|^w00", Match::Regex).unwrap();
+    let r = p.choose(some.gen, &[(0, some.total - 1)], Choice::Take).unwrap().unwrap();
+    assert_eq!((r.choices.outcome.added, r.list.total), (some.total, 240));
+    let done = p.import_compared(false, false, &NoJob).unwrap().done.unwrap();
+    assert_eq!((done.added, done.media, p.list().total), (240, 0, 242));
+
+    // A step of more entries than are looked up one by one.
+    p.compare(files, SourceRelation::Other { cut_markup: false }, &NoJob).unwrap();
+    assert_eq!(p.import_compared(true, false, &NoJob).unwrap().done.unwrap().added, 1500);
+    let cancel = Cancel::default();
+    cancel.cancel();
+    assert_eq!(p.undo(&Reporter::new(cancel, |_| {})).unwrap_err().code(), "cancelled");
+    assert_eq!(p.list().total, 1742);
+    p.filter("w00", Match::Starts, None).unwrap();
+    let u = p.undo(&NoJob).unwrap();
+    assert!(u.entries_changed && u.entry.is_none() && u.list.total == 100 && u.state.entries == 242 && p.index_is_right());
+    let r = p.redo(&NoJob).unwrap();
+    assert!(r.entry.is_some() && r.list.total == 200 && r.state.entries == 1742 && p.index_is_right());
+}
+
+#[test]
+fn a_patch_and_a_comparison_given_up() {
+    let dir = Dir::new();
+    let (studio, p) = imported(&dir, &[("ant", "one"), ("bee", "two")]);
+    let patch = dir.write("edits.jsonl", "{\"op\": \"delete\", \"headword\": \"ant\", \"index\": 0}\n{\"op\": \"add\", \"headword\": \"cat\", \"html\": \"new\"}\n{\"op\": \"unlink\", \"key\": \"none\"}\n");
+    assert!(p.look_at_source(std::slice::from_ref(&patch)).unwrap().own);
+    let v = p.compare(vec![patch.clone()], SourceRelation::Own, &NoJob).unwrap();
+    assert_eq!((v.relation, v.media, v.not_found.total), (SourceRelation::Own, None, 1));
+    let c = p.compared(false, Group::Conflict, "", Match::Starts).unwrap();
+    assert_eq!(c.first[0].allowed, [Choice::Keep, Choice::Delete]);
+    let t = p.compared_texts(c.gen, 0).unwrap().unwrap();
+    assert_eq!((t.mine.is_some(), t.theirs, p.compared_preview(c.gen, 0).unwrap()), (true, None, None));
+    p.choose(c.gen, &[(0, 0)], Choice::Take).unwrap().unwrap();
+    let work = || std::fs::read_dir(dir.join("p/.work")).unwrap().filter(|f| f.as_ref().unwrap().file_name().to_string_lossy().starts_with("compare-")).count();
+    assert_eq!(work(), 1);
+    p.end_comparison();
+    assert_eq!(work(), 0, "its texts are deleted");
+    assert_eq!(p.compare_again(&NoJob).unwrap_err().code(), "invalid");
+    p.compare(vec![patch], SourceRelation::Own, &NoJob).unwrap();
+    // Closing the project gives it up as well.
+    drop(p);
+    studio.close();
+    assert_eq!(work(), 0);
+    // What doesn't fit is refused before anything is compared.
+    let (dir2, broken) = (Dir::new(), dir.write("broken.mdx", "no dictionary"));
+    let (_studio, p) = imported(&dir2, &[("ant", "one")]);
+    assert!(p.look_at_source(&[broken]).is_err());
 }

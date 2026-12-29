@@ -1,5 +1,5 @@
 // Long jobs: progress, cancelling and what to say about them.
-import {useCallback, useState} from 'react';
+import {useCallback, useEffect, useState} from 'react';
 import {api, type Job} from './api';
 import type {JobProgress} from './types';
 
@@ -37,7 +37,14 @@ export function useJob() {
   return {job, run};
 }
 
+/** Shows a job, unless it is over at once. */
 export function JobBar({job}: {job: Running}) {
+  const [shown, setShown] = useState(0);
+  useEffect(() => {
+    const timer = setTimeout(() => setShown(job.id), 300);
+    return () => clearTimeout(timer);
+  }, [job.id]);
+  if (shown !== job.id) return null;
   const p = job.progress;
   const part = p?.total ? p.done / p.total : undefined;
   return (

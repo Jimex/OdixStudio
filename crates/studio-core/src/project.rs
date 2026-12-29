@@ -10,13 +10,15 @@ use odix_project::build::{self, BuildOptions, Built};
 use odix_project::library::LibraryFile;
 use odix_project::manifest::{Resource, ResourceKind};
 use odix_project::snapshot::{self, Snapshot};
-use odix_project::{check, media, path, Database, Edit, EntryStatus, Error, Manifest, Mode, Project, Target, Uuid};
+use odix_project::update::{Choice, Group};
+use odix_project::{check, media, path, Database, Edit, EntryStatus, Error, Import, Manifest, Mode, Project, Target, Uuid};
 use odix_tools::job::{Job, NoJob};
 use odix_tools::{resources, templates};
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::compare::{look_at, Chosen, ComparedList, ComparedRow, ComparedTexts, Comparing, ComparisonView, Imported, SourceLook, SourceRelation};
 use crate::drafts::{Recovered, Session, Unsaved};
 use crate::list::{Index, ListView, Match, Query, Row};
 use crate::media::{content_type, copy_files, library_folder, LibraryFolder, Listing, Media, MediaFiles, MediaSource};
@@ -30,6 +32,8 @@ use crate::{locked, Result};
 const FIRST_ROWS: usize = 200;
 /// The most rows one call gives.
 const MAX_ROWS: usize = 1000;
+/// Steps of undo with more entries than this read the whole list again.
+const LARGE_STEP: usize = 1000;
 
 /// An entry's status under the names the interface uses.
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,6 +167,8 @@ pub struct Changed {
     pub entry: Option<EntryDetail>,
     /// Its place in the list as it is filtered now.
     pub position: Option<usize>,
+    /// An import was undone, but the package with its media stays in the project: its path.
+    pub media_left: Option<String>,
 }
 
 /// A shared template part and its text.
@@ -227,6 +233,8 @@ pub struct OpenProject {
     media: RwLock<Arc<Media>>,
     listing: Mutex<Listing>,
     redirects: Mutex<Redirects>,
+    /// What importing a source would change. Lock it before `project`.
+    comparison: Mutex<Option<Comparing>>,
     /// The newest pages with their numbers. The one before may still be loading.
     pages: Mutex<Vec<(u64, String)>>,
     page_count: AtomicU64,
@@ -259,6 +267,7 @@ impl OpenProject {
             media: RwLock::new(Arc::new(Media::open(project.folder(), m))),
             listing: Mutex::default(),
             redirects: Mutex::default(),
+            comparison: Mutex::default(),
             index: RwLock::new(index),
             view: Mutex::new(View { gen: 1, query: Query::all(), status: None, rows }),
             views: AtomicU64::new(1),
@@ -428,17 +437,33 @@ impl OpenProject {
         self.changed(project, headwords, show)
     }
 
-    pub fn undo(&self) -> Result<Changed> {
-        self.step(false)
+    /// An import can be a large step, so this and [`OpenProject::redo`] can be cancelled.
+    pub fn undo(&self, job: &dyn Job) -> Result<Changed> {
+        self.step(false, job)
     }
 
-    pub fn redo(&self) -> Result<Changed> {
-        self.step(true)
+    pub fn redo(&self, job: &dyn Job) -> Result<Changed> {
+        self.step(true, job)
     }
 
-    fn step(&self, redo: bool) -> Result<Changed> {
+    fn step(&self, redo: bool, job: &dyn Job) -> Result<Changed> {
         let mut project = locked(&self.project);
+        let before = project.db().imports()?;
         let uids = project.db().step_entries(redo)?;
+        let make = |p: &mut Project| if redo { p.db_mut().redo_with(job) } else { p.db_mut().undo_with(job) };
+        if uids.len() > LARGE_STEP {
+            make(&mut project)?;
+            self.index.write().unwrap_or_else(|e| e.into_inner()).read_again(project.db())?;
+            let mut show = None;
+            for &uid in uids.iter().take(LARGE_STEP) {
+                if project.db().entry(uid)?.is_some() {
+                    show = Some(uid);
+                    break;
+                }
+            }
+            let c = self.changed(&mut project, BTreeSet::new(), show)?;
+            return Ok(Changed { entries_changed: true, media_left: media_left(&project, &before)?, ..c });
+        }
         let mut headwords = BTreeSet::new();
         // Before and after: a rename takes an entry from one headword to another.
         let mut note = |p: &Project| -> Result<Option<Uuid>> {
@@ -452,13 +477,10 @@ impl OpenProject {
             Ok(first)
         };
         note(&project)?;
-        if redo {
-            project.db_mut().redo()?;
-        } else {
-            project.db_mut().undo()?;
-        }
+        make(&mut project)?;
         let show = note(&project)?;
-        self.changed(&mut project, headwords, show)
+        let c = self.changed(&mut project, headwords, show)?;
+        Ok(Changed { media_left: media_left(&project, &before)?, ..c })
     }
 
     /// Brings the list up to date after a change to the entries of these headwords.
@@ -473,7 +495,7 @@ impl OpenProject {
         let entries_changed = !headwords.is_empty();
         let position = entry.as_ref().and_then(|e| index.position(&v.rows, e.uid, &e.headword));
         let list = ListView { gen, total: v.rows.len(), first: index.rows(&v.rows, 0, FIRST_ROWS) };
-        Ok(Changed { state: state(project)?, list, entries_changed, entry, position })
+        Ok(Changed { state: state(project)?, list, entries_changed, entry, position, media_left: None })
     }
 
     // The preview
@@ -498,13 +520,18 @@ impl OpenProject {
                 entries.push((number(d.uid, &d.headword), d.headword.clone(), d.text.clone()));
             }
         }
-        let page = self.renderer.read().unwrap_or_else(|e| e.into_inner()).page(&entries, template.map(|t| (t.part.as_str(), t.text.as_str())), &host_page(self.id));
+        Ok(self.show_page(&entries, template))
+    }
+
+    /// Makes a page and returns the path it is served under.
+    fn show_page(&self, entries: &[(u32, String, String)], template: Option<&TemplateText>) -> String {
+        let page = self.renderer.read().unwrap_or_else(|e| e.into_inner()).page(entries, template.map(|t| (t.part.as_str(), t.text.as_str())), &host_page(self.id));
         let n = self.page_count.fetch_add(1, Ordering::SeqCst) + 1;
         let mut pages = locked(&self.pages);
         pages.push((n, page));
         let extra = pages.len().saturating_sub(3);
         pages.drain(..extra);
-        Ok(format!("{}page/{n}", base_path(self.id)))
+        format!("{}page/{n}", base_path(self.id))
     }
 
     /// Answers a request from the preview. `path` is what follows the project's id.
@@ -528,6 +555,107 @@ impl OpenProject {
             }
             None => Preview::missing(),
         }
+    }
+
+    // Importing into the project
+
+    /// What the author has to say about these files before they can be compared.
+    pub fn look_at_source(&self, files: &[PathBuf]) -> Result<SourceLook> {
+        self.session()?;
+        look_at(&locked(&self.project), files)
+    }
+
+    /// Compares a source with the project as it is saved. Nothing changes, and the editor can go on
+    /// meanwhile. The comparison there was before is given up.
+    pub fn compare(&self, files: Vec<PathBuf>, relation: SourceRelation, job: &dyn Job) -> Result<ComparisonView> {
+        self.session()?;
+        let new = Comparing::new(&Project::open_with(&self.manifest, Mode::Read, job)?, files, relation, None, job)?;
+        let view = new.view();
+        *locked(&self.comparison) = Some(new);
+        Ok(view)
+    }
+
+    /// Compares the same source once more, after the project was edited. Choices are kept where they
+    /// still fit.
+    pub fn compare_again(&self, job: &dyn Job) -> Result<ComparisonView> {
+        let mut held = locked(&self.comparison);
+        let old = held.as_ref().ok_or_else(no_comparison)?;
+        let new = self.again(old, job)?;
+        let view = new.view();
+        *held = Some(new);
+        Ok(view)
+    }
+
+    fn again(&self, old: &Comparing, job: &dyn Job) -> Result<Comparing> {
+        let (files, relation) = old.source();
+        Comparing::new(&Project::open_with(&self.manifest, Mode::Read, job)?, files, relation, Some(&old.c), job)
+    }
+
+    /// Lists the entries or redirects of a group whose headword or key matches `query`.
+    pub fn compared(&self, redirects: bool, group: Group, query: &str, how: Match) -> Result<ComparedList> {
+        let mut held = locked(&self.comparison);
+        let x = held.as_mut().ok_or_else(no_comparison)?;
+        let query = Query::new(query, how, x.rules())?;
+        Ok(x.list(redirects, group, &query, FIRST_ROWS))
+    }
+
+    /// Rows of that list; `None` when `gen` isn't the newest any more.
+    pub fn compared_rows(&self, gen: u64, start: usize, count: usize) -> Option<Vec<ComparedRow>> {
+        locked(&self.comparison).as_ref()?.rows(gen, start, count.min(MAX_ROWS))
+    }
+
+    /// Chooses for the rows in these ranges, each from its first to its last.
+    pub fn choose(&self, gen: u64, ranges: &[(usize, usize)], choice: Choice) -> Result<Option<Chosen>> {
+        locked(&self.comparison).as_mut().ok_or_else(no_comparison)?.choose(gen, ranges, choice, FIRST_ROWS)
+    }
+
+    /// Both texts of the entry in a row.
+    pub fn compared_texts(&self, gen: u64, row: usize) -> Result<Option<ComparedTexts>> {
+        let held = locked(&self.comparison);
+        held.as_ref().ok_or_else(no_comparison)?.texts(&locked(&self.project), gen, row)
+    }
+
+    /// Makes the page the source's entry in a row would be in this project, and returns its path.
+    pub fn compared_preview(&self, gen: u64, row: usize) -> Result<Option<String>> {
+        let Some(t) = self.compared_texts(gen, row)? else { return Ok(None) };
+        Ok(t.theirs.map(|text| self.show_page(&[(0, t.headword, text)], None)))
+    }
+
+    /// Imports what is chosen, as one step for undo. The interface has to start afresh with the
+    /// project after this. `media`: also the source's; `review`: all entries that get a text from
+    /// the source need review.
+    pub fn import_compared(&self, media: bool, review: bool, job: &dyn Job) -> Result<Imported> {
+        let mut held = locked(&self.comparison);
+        let x = held.as_mut().ok_or_else(no_comparison)?;
+        let left_out = if media { None } else { x.c.media.take() };
+        let done = {
+            let mut project = locked(&self.project);
+            let revision = project.db().revision()?;
+            let r = project.update(&x.c, review, job);
+            // An error may also come after the entries were written.
+            if project.db().revision()? != revision || r.as_ref().is_ok_and(|u| u.number.is_some()) {
+                self.reload(&project)?;
+            }
+            r
+        };
+        x.c.media = x.c.media.take().or(left_out);
+        match done {
+            Ok(u) => {
+                *held = None;
+                Ok(Imported { done: Some(u.into()), again: None })
+            }
+            Err(Error::Outdated(_)) => {
+                let new = self.again(x, job)?;
+                let view = new.view();
+                *held = Some(new);
+                Ok(Imported { done: None, again: Some(view) })
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn end_comparison(&self) {
+        *locked(&self.comparison) = None;
     }
 
     // Building
@@ -913,6 +1041,17 @@ impl OpenProject {
         let anew = Index::load(project.db(), project.manifest().dictionary.key_rules()).unwrap();
         index.all() == anew.all()
     }
+}
+
+fn no_comparison() -> Error {
+    Error::Invalid("nothing is being compared with the project".into())
+}
+
+/// The package of an import that was undone since `before`, if the project still has it.
+fn media_left(p: &Project, before: &[Import]) -> Result<Option<String>> {
+    let was_live = |n: i64| before.iter().any(|i| i.number == n && !i.undone);
+    let undone = p.db().imports()?.into_iter().find(|i| i.undone && was_live(i.number));
+    Ok(undone.and_then(|i| i.package).filter(|x| p.manifest().resources.iter().any(|r| r.path == *x)))
 }
 
 fn not_used(library: Uuid) -> Error {

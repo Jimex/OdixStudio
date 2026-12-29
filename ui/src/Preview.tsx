@@ -1,18 +1,15 @@
 // The page a reader would show. It is other people's HTML and scripts: the frame's sandbox and the
 // policy sent with the page keep it away from the editor, and nothing it says is trusted.
 import {useEffect, useRef, useState} from 'react';
-import {api, failure, PREVIEW} from './api';
-import type {Draft, TemplateText} from './types';
+import {failure, PREVIEW} from './api';
 
 const DELAY = 250;
 
-export function Preview({project, draft, template, version, onLink}: {
-  project: string;
-  draft: Draft;
-  /** A shared part that is being edited. */
-  template: TemplateText | null;
-  /** Changes when something other than the draft changes the page. */
-  version: string;
+export function Preview({id, make, onLink}: {
+  /** What is shown: as long as it is the same, the page keeps its place when it changes. */
+  id: string;
+  /** Makes the page and gives its path. Another function is another page. */
+  make: () => Promise<string>;
   onLink: (link: string) => void;
 }) {
   // The next page loads behind the one that is shown, so that typing doesn't make it flicker.
@@ -28,22 +25,22 @@ export function Preview({project, draft, template, version, onLink}: {
     let current = true;
     const timer = setTimeout(
       () =>
-        api.preview(project, draft, template).then(
+        make().then(
           path => {
-            if (!current) return;
+            if (!current || !path) return;
             setProblem(null);
-            setPages(p => [...p.filter(x => x.shown), {uid: draft.uid, path, shown: false}]);
+            setPages(p => [...p.filter(x => x.shown), {uid: id, path, shown: false}]);
           },
           e => current && setProblem(failure(e).message),
         ),
-      last.current === draft.uid ? DELAY : 0,
+      last.current === id ? DELAY : 0,
     );
-    last.current = draft.uid;
+    last.current = id;
     return () => {
       current = false;
       clearTimeout(timer);
     };
-  }, [project, draft.uid, draft.headword, draft.text, template?.part, template?.text, version]);
+  }, [id, make]);
 
   useEffect(() => {
     const shown = pages.find(p => p.shown);

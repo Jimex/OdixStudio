@@ -7,8 +7,8 @@ use std::sync::{Mutex, PoisonError};
 
 use serde::Serialize;
 use studio_core::{
-    BuildStep, Cancel, Changed, CheckResult, Draft, EntryDetail, Error, Generation, ImportResult, JobProgress, LibraryFolder, LibraryView, ListView, Match, MediaFiles, MediaSource, NewProject, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Reporter,
-    Row, Settings, SnapshotInfo, SolutionView, Status, Studio, TemplateText, Unsaved, Uuid,
+    BuildStep, Cancel, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, Error, Generation, Group, ImportResult, Imported, JobProgress, LibraryFolder, LibraryView, ListView, Match, MediaFiles, MediaSource, NewProject, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Reporter,
+    Row, Settings, SnapshotInfo, SolutionView, SourceLook, SourceRelation, Status, Studio, TemplateText, Unsaved, Uuid,
 };
 use tauri::ipc::{Channel, Invoke};
 use tauri::{State, Wry};
@@ -212,13 +212,15 @@ fn reorder(studio: State<Studio>, project: Uuid, headword: String, order: Vec<Uu
 }
 
 #[tauri::command(async)]
-fn undo(studio: State<Studio>, project: Uuid) -> Answer<Changed> {
-    Ok(studio.project(project)?.undo()?)
+fn undo(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, job: u32, progress: Channel<JobProgress>) -> Answer<Changed> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.undo(j))
 }
 
 #[tauri::command(async)]
-fn redo(studio: State<Studio>, project: Uuid) -> Answer<Changed> {
-    Ok(studio.project(project)?.redo()?)
+fn redo(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, job: u32, progress: Channel<JobProgress>) -> Answer<Changed> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.redo(j))
 }
 
 /// The path of the page, to be shown in the preview's frame.
@@ -450,6 +452,62 @@ fn check(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, job: u32, prog
     jobs.run(job, progress, |j| project.check(j))
 }
 
+// Importing into a project: a source is looked at, compared, chosen from and imported.
+
+#[tauri::command(async)]
+fn look_at_source(studio: State<Studio>, project: Uuid, files: Vec<PathBuf>) -> Answer<SourceLook> {
+    Ok(studio.project(project)?.look_at_source(&files)?)
+}
+
+#[tauri::command(async)]
+fn compare(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, files: Vec<PathBuf>, relation: SourceRelation, job: u32, progress: Channel<JobProgress>) -> Answer<ComparisonView> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.compare(files, relation, j))
+}
+
+#[tauri::command(async)]
+fn compare_again(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, job: u32, progress: Channel<JobProgress>) -> Answer<ComparisonView> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.compare_again(j))
+}
+
+#[tauri::command(async)]
+fn compared(studio: State<Studio>, project: Uuid, redirects: bool, group: Group, query: String, how: Match) -> Answer<ComparedList> {
+    Ok(studio.project(project)?.compared(redirects, group, &query, how)?)
+}
+
+#[tauri::command(async)]
+fn compared_rows(studio: State<Studio>, project: Uuid, gen: u64, start: usize, count: usize) -> Answer<Option<Vec<ComparedRow>>> {
+    Ok(studio.project(project)?.compared_rows(gen, start, count))
+}
+
+#[tauri::command(async)]
+fn compared_texts(studio: State<Studio>, project: Uuid, gen: u64, row: usize) -> Answer<Option<ComparedTexts>> {
+    Ok(studio.project(project)?.compared_texts(gen, row)?)
+}
+
+#[tauri::command(async)]
+fn compared_preview(studio: State<Studio>, project: Uuid, gen: u64, row: usize) -> Answer<Option<String>> {
+    Ok(studio.project(project)?.compared_preview(gen, row)?)
+}
+
+#[tauri::command(async)]
+fn choose(studio: State<Studio>, project: Uuid, gen: u64, ranges: Vec<(usize, usize)>, choice: Choice) -> Answer<Option<Chosen>> {
+    Ok(studio.project(project)?.choose(gen, &ranges, choice)?)
+}
+
+#[tauri::command(async)]
+fn import_compared(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, media: bool, review: bool, job: u32, progress: Channel<JobProgress>) -> Answer<Imported> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.import_compared(media, review, j))
+}
+
+#[tauri::command(async)]
+fn end_comparison(studio: State<Studio>, project: Uuid) -> Answer<()> {
+    studio.project(project)?.end_comparison();
+    Ok(())
+}
+
 pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         cancel_job,
@@ -527,6 +585,16 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         save_settings,
         reload_settings,
         check,
+        look_at_source,
+        compare,
+        compare_again,
+        compared,
+        compared_rows,
+        compared_texts,
+        compared_preview,
+        choose,
+        import_compared,
+        end_comparison,
     ]
 }
 

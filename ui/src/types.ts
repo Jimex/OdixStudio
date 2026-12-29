@@ -82,7 +82,11 @@ entry: EntryDetail | null,
 /**
  * Its place in the list as it is filtered now.
  */
-position: number | null, };
+position: number | null, 
+/**
+ * An import was undone, but the package with its media stays in the project: its path.
+ */
+media_left: string | null, };
 
 export type RedirectTarget = { "kind": "headword", "to": string } | { "kind": "entry", "to": string };
 
@@ -312,4 +316,138 @@ phase: string, done: number,
  * Missing when it isn't known.
  */
 total: number | null, };
+
+export type Group = "conflict" | "changed-in-source" | "new" | "headword-exists" | "changed-here" | "deleted-here" | "gone" | "same";
+
+export type Choice = "keep" | "take" | "beside" | "delete";
+
+export type SourceRelation = { "kind": "newer", import: number, } | { "kind": "other", cut_markup: boolean, } | { "kind": "own" };
+
+export type EarlierImport = { number: number, files: Array<string>, 
+/**
+ * Unix time, ms.
+ */
+at: number, };
+
+export type SourceLook = { 
+/**
+ * Nothing: it holds changes to this very dictionary.
+ */
+own: boolean, 
+/**
+ * What it could be a newer version of.
+ */
+imports: Array<EarlierImport>, 
+/**
+ * The one of them its name or title suggests.
+ */
+newer: number | null, };
+
+export type Outcome = { added: number, changed: number, brought_back: number, deleted: number, redirects_added: number, redirects_changed: number, redirects_deleted: number, media: number, };
+
+export type GroupCount = { redirects: boolean, group: Group, total: number, 
+/**
+ * Those the import changes something for.
+ */
+chosen: number, };
+
+export type Choices = { 
+/**
+ * Only groups that have something in them, conflicts first, entries before redirects.
+ */
+groups: Array<GroupCount>, outcome: Outcome, 
+/**
+ * Whether there is anything to write about entries and redirects. What was left out is
+ * remembered too, so this can be true when nothing changes.
+ */
+writes: boolean, };
+
+export type Names = { total: number, first: Array<string>, };
+
+export type ComparedMedia = { added: Names, 
+/**
+ * The project's have other content and give way.
+ */
+replaced: Names, 
+/**
+ * The project's have other content and stay in use.
+ */
+kept: Names, };
+
+export type ComparisonView = { files: Array<string>, relation: SourceRelation, 
+/**
+ * The import it is compared with as a newer version.
+ */
+follows: EarlierImport | null, 
+/**
+ * The number of an import of the very same files.
+ */
+imported_before: number | null, 
+/**
+ * The project's revision that was compared.
+ */
+revision: number, choices: Choices, same_redirects: number, 
+/**
+ * Redirects of the project that the source has nothing against. They stay.
+ */
+other_redirects: number, 
+/**
+ * None when the source has none.
+ */
+media: ComparedMedia | null, 
+/**
+ * Styles and scripts that the source's entries need and the project's page head doesn't load.
+ */
+unloaded: Array<string>, 
+/**
+ * Changes of a patch that nothing here fits to.
+ */
+not_found: Names, warnings: Array<string>, };
+
+export type ComparedRow = { 
+/**
+ * Its number among the entries or the redirects.
+ */
+id: number, 
+/**
+ * The headword, or the redirect's key.
+ */
+word: string, 
+/**
+ * Where the source's redirect leads; none for an entry.
+ */
+target: string | null, 
+/**
+ * Where the project's redirect with this key leads instead.
+ */
+here: string | null, 
+/**
+ * Why it is a conflict: `both-changed`, `base-unknown`, `no-base`, `unsure`, `markup` or `marker`.
+ */
+reason: string | null, choice: Choice, 
+/**
+ * What can be chosen.
+ */
+allowed: Choice[], };
+
+export type ComparedList = { gen: number, total: number, first: Array<ComparedRow>, };
+
+export type Chosen = { 
+/**
+ * The same rows under a new number.
+ */
+list: ComparedList, choices: Choices, };
+
+export type ComparedTexts = { headword: string, 
+/**
+ * The project's entry, unless it is a deleted one.
+ */
+entry: string | null, mine: string | null, theirs: string | null, };
+
+export type Imported = { done: Outcome | null, 
+/**
+ * The project was edited since the comparison, so nothing was imported. This is a new one,
+ * with the choices that still fit.
+ */
+again: ComparisonView | null, };
 

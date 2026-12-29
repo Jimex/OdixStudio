@@ -143,9 +143,15 @@ function useVirtualRows(count: number, filter: string) {
   return {ref, height, rows, first, last, show, perPage: Math.max(1, Math.floor(seen / ROW) - 1)};
 }
 
-const ListRow = memo(({i, y, selected, pick, open, children}: {i: number; y: number; selected: boolean; pick: (i: number) => void; open: (i: number) => void; children: ReactNode}) => (
+/** Keys held down while a row was picked. */
+export interface Keys {
+  shift: boolean;
+  ctrl: boolean;
+}
+
+const ListRow = memo(({i, y, selected, pick, open, children}: {i: number; y: number; selected: boolean; pick: (i: number, keys: Keys) => void; open: (i: number) => void; children: ReactNode}) => (
   <div className={selected ? 'row selected' : 'row'} style={{transform: `translateY(${y}px)`}} role="option" aria-selected={selected} aria-posinset={i + 1} data-row={i}
-    onMouseDown={() => pick(i)} onDoubleClick={() => open(i)}>
+    onMouseDown={e => pick(i, {shift: e.shiftKey, ctrl: e.ctrlKey})} onDoubleClick={() => open(i)}>
     {children}
   </div>
 ));
@@ -154,7 +160,7 @@ export interface ListHandle {
   focus: () => void;
 }
 
-export function VirtualList<R extends object>({label, view, fetch, id, draw, filter, selected, position, onSelect, onOpen, ref}: {
+export function VirtualList<R extends object>({label, view, fetch, id, draw, filter, selected, position, chosen, onSelect, onAll, onOpen, ref}: {
   label: string;
   view: View<R>;
   fetch: Fetch<R>;
@@ -166,7 +172,11 @@ export function VirtualList<R extends object>({label, view, fetch, id, draw, fil
   selected: string | null;
   /** The selected row's place, if it is in the list. */
   position: number | null;
-  onSelect: (row: R, position: number) => void;
+  /** For lists in which several rows can be selected: whether this one is. */
+  chosen?: (position: number) => boolean;
+  onSelect: (row: R, position: number, keys: Keys) => void;
+  /** Ctrl+A. */
+  onAll?: () => void;
   /** A double click or the Enter key. */
   onOpen?: (row: R) => void;
   ref?: Ref<ListHandle>;
@@ -182,9 +192,9 @@ export function VirtualList<R extends object>({label, view, fetch, id, draw, fil
 
   const latest = useRef({onSelect, onOpen, rows});
   latest.current = {onSelect, onOpen, rows};
-  const pick = useCallback((i: number) => {
+  const pick = useCallback((i: number, keys: Keys) => {
     const row = latest.current.rows.get(i);
-    if (row) latest.current.onSelect(row, i);
+    if (row) latest.current.onSelect(row, i, keys);
   }, []);
   const open = useCallback((i: number) => {
     const row = latest.current.rows.get(i);
@@ -199,12 +209,16 @@ export function VirtualList<R extends object>({label, view, fetch, id, draw, fil
     drawn.set(row, made);
     return made;
   };
-  const go = async (i: number) => {
+  const go = async (i: number, keys: Keys) => {
     i = Math.max(0, Math.min(view.total - 1, i));
     const row = rows.get(i) ?? (await fetch(view.gen, i, 1))?.[0];
-    if (row) latest.current.onSelect(row, i);
+    if (row) latest.current.onSelect(row, i, keys);
   };
   const key = (e: KeyboardEvent) => {
+    if (e.ctrlKey && e.key === 'a' && onAll) {
+      e.preventDefault();
+      return onAll();
+    }
     if (e.ctrlKey || e.altKey || !view.total) return;
     if (e.key === 'Enter' && position !== null && onOpen) {
       e.preventDefault();
@@ -214,14 +228,14 @@ export function VirtualList<R extends object>({label, view, fetch, id, draw, fil
     const to = {ArrowDown: from + 1, ArrowUp: from - 1, PageDown: from + list.perPage, PageUp: from - list.perPage, Home: 0, End: view.total - 1}[e.key];
     if (to === undefined) return;
     e.preventDefault();
-    void go(to);
+    void go(to, {shift: e.shiftKey, ctrl: false});
   };
   return (
-    <div className="list" ref={list.ref} tabIndex={0} role="listbox" aria-label={label} onKeyDown={key}>
+    <div className="list" ref={list.ref} tabIndex={0} role="listbox" aria-multiselectable={!!chosen} aria-label={label} onKeyDown={key}>
       <div style={{height: list.height, position: 'relative'}}>
         {list.rows.map(([i, y]) => {
           const row = rows.get(i);
-          return <ListRow key={i} i={i} y={y} selected={!!row && id(row) === selected} pick={pick} open={open}>{contents(row)}</ListRow>;
+          return <ListRow key={i} i={i} y={y} selected={chosen ? chosen(i) : !!row && id(row) === selected} pick={pick} open={open}>{contents(row)}</ListRow>;
         })}
       </div>
     </div>

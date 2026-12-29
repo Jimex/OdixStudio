@@ -24,6 +24,47 @@ export interface Doc {
   text: string;
 }
 
+/** Two texts side by side, to look at. */
+export function TextDiff({mine, theirs}: {mine: string; theirs: string}) {
+  const host = useRef<HTMLDivElement>(null);
+  const editor = useRef<monaco.editor.IStandaloneDiffEditor>(null);
+  useLayoutEffect(() => {
+    const e = monaco.editor.createDiffEditor(host.current!, {
+      automaticLayout: true,
+      readOnly: true,
+      renderSideBySide: true,
+      useInlineViewWhenSpaceIsLimited: false,
+      ignoreTrimWhitespace: false,
+      renderOverviewRuler: false,
+      renderMarginRevertIcon: false,
+      wordWrap: 'on',
+      diffWordWrap: 'on',
+      minimap: {enabled: false},
+      fontSize: 13,
+      scrollBeyondLastLine: false,
+      lineNumbersMinChars: 3,
+      unicodeHighlight: {ambiguousCharacters: false, invisibleCharacters: true},
+      fixedOverflowWidgets: true,
+    });
+    editor.current = e;
+    return () => {
+      const m = e.getModel();
+      e.dispose();
+      m?.original.dispose();
+      m?.modified.dispose();
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const e = editor.current!;
+    const old = e.getModel();
+    const model = (text: string) => monaco.editor.createModel(text, text.length > PLAIN_ABOVE ? 'plaintext' : 'html');
+    e.setModel({original: model(mine), modified: model(theirs)});
+    old?.original.dispose();
+    old?.modified.dispose();
+  }, [mine, theirs]);
+  return <div className="monaco" ref={host} />;
+}
+
 /** `onChange` says which text was changed: one that is about to be replaced still takes a key. */
 export function TextEditor({doc, content, readOnly, onChange}: {doc: Doc; content: string; readOnly: boolean; onChange: (text: string, doc: Doc) => void}) {
   const host = useRef<HTMLDivElement>(null);

@@ -3,6 +3,7 @@
 //!
 //! Every call names the project it is about. There is no "current project" here.
 
+mod compare;
 mod drafts;
 mod jobs;
 mod list;
@@ -16,6 +17,7 @@ mod studio;
 #[cfg(test)]
 mod tests;
 
+pub use compare::{Choices, Chosen, ComparedList, ComparedMedia, ComparedRow, ComparedTexts, ComparisonView, EarlierImport, GroupCount, Imported, Names, Outcome, SourceLook, SourceRelation};
 pub use drafts::{Recovered, Unsaved};
 pub use jobs::{Cancel, JobProgress, Reporter};
 pub use list::{ListView, Match, Row};
@@ -26,6 +28,7 @@ pub use redirects::{RedirectRow, RedirectTarget, RedirectView};
 pub use settings::{BuildProfile, Settings};
 pub use studio::{BuildAllSettings, BuildStep, GroupItem, ImportResult, LibraryView, NewProject, ProjectItem, SolutionView, StepState, Studio};
 
+pub use odix_project::update::{Choice, Group};
 pub use odix_project::{EntryStatus, Error, Uuid};
 
 pub type Result<T> = odix_project::Result<T>;
@@ -84,6 +87,25 @@ mod bindings {
         add(crate::NewProject::decl());
         add(crate::ImportResult::decl());
         add(crate::JobProgress::decl());
+        // Types of `odix-project`, by the names it gives them.
+        let names = |v: Vec<serde_json::Value>| v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" | ");
+        add(format!("type Group = {};", names(crate::Group::ALL.map(|g| serde_json::to_value(g).unwrap()).to_vec())));
+        use crate::Choice::{Beside, Delete, Keep, Take};
+        add(format!("type Choice = {};", names([Keep, Take, Beside, Delete].map(|c| serde_json::to_value(c).unwrap()).to_vec())));
+        add(crate::SourceRelation::decl());
+        add(crate::EarlierImport::decl());
+        add(crate::SourceLook::decl());
+        add(crate::Outcome::decl());
+        add(crate::GroupCount::decl());
+        add(crate::Choices::decl());
+        add(crate::Names::decl());
+        add(crate::ComparedMedia::decl());
+        add(crate::ComparisonView::decl());
+        add(crate::ComparedRow::decl());
+        add(crate::ComparedList::decl());
+        add(crate::Chosen::decl());
+        add(crate::ComparedTexts::decl());
+        add(crate::Imported::decl());
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ui/src/types.ts");
         if std::fs::read_to_string(path).ok().as_deref() != Some(&out) {
             std::fs::write(path, out).unwrap();
