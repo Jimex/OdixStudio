@@ -118,6 +118,14 @@ aside { border-right: 1px solid var(--line); }
 .bar.choose { padding-bottom: 0; }
 .bar.choose b { font-size: 15px; }
 button[aria-pressed='true'] { background: var(--picked); border-color: var(--accent); }
+.found { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / 280px minmax(0, 1fr); margin-top: 8px; border-top: 1px solid var(--line); }
+.found .side { border: 0; border-right: 1px solid var(--line); }
+.found .list { border-top: 0; }
+.found footer, .marked { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.found footer span, .marked span { flex: 1 0 auto; }
+.bar .options { flex-basis: 100%; gap: 6px 16px; }
+.bar .options label:not(.check) { flex: none; min-width: 0; margin: 0; }
+.panel .found .row .head:first-child { flex: 1; }
 .sides { display: grid; grid-template-columns: 1fr 1fr; padding: 4px 12px; min-height: 34px; align-items: center; color: var(--quiet); }
 .sides button { margin-left: 8px; padding-block: 1px; }
 .setting-name { flex: 0 0 110px; color: var(--quiet); }

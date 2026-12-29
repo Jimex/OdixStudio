@@ -16,7 +16,6 @@ serde_json.workspace = true
 memchr = "2"
 ogg = "0.9"
 oxideav-speex = "0.0.14"
-percent-encoding = "2"
 rayon = "1"
 regex = "1"
 ts-rs = "11"

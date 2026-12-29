@@ -59,6 +59,7 @@ export function TextDiff({mine, theirs}: {mine: string; theirs: string}) {
     const old = e.getModel();
     const model = (text: string) => monaco.editor.createModel(text, text.length > PLAIN_ABOVE ? 'plaintext' : 'html');
     e.setModel({original: model(mine), modified: model(theirs)});
+    e.revealFirstDiff();
     old?.original.dispose();
     old?.modified.dispose();
   }, [mine, theirs]);

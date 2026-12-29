@@ -1,20 +1,20 @@
 //! A project open in Studio.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime};
 
 use odix_project::build::{self, BuildOptions, Built};
+use odix_project::bulk::{link_words, links_to, Links};
 use odix_project::library::LibraryFile;
 use odix_project::manifest::{Resource, ResourceKind};
 use odix_project::snapshot::{self, Snapshot};
 use odix_project::update::{Choice, Group};
 use odix_project::{check, media, path, Database, Edit, EntryStatus, Error, Import, Manifest, Mode, Project, Target, Uuid};
-use odix_tools::job::{Job, NoJob};
+use odix_tools::job::{check as check_job, Job, NoJob};
 use odix_tools::{resources, templates};
-use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -24,6 +24,7 @@ use crate::list::{Index, ListView, Match, Query, Row};
 use crate::media::{content_type, copy_files, library_folder, LibraryFolder, Listing, Media, MediaFiles, MediaSource};
 use crate::preview::{base_path, host_page, Preview, Renderer};
 use crate::redirects::{RedirectRow, RedirectTarget, RedirectView, Redirects};
+use crate::replace::{no_finding, BulkDone, Finding, FoundRow, FoundTexts, FoundView, LinksView, Replaced, Rows, Search};
 use crate::settings::Settings;
 use crate::speex::to_wav;
 use crate::{locked, Result};
@@ -219,6 +220,12 @@ struct View {
     rows: Arc<Vec<u32>>,
 }
 
+/// Entries of the list with their headwords, and the one that is shown when they are gone.
+struct Picked {
+    entries: Vec<(Uuid, String)>,
+    next: Option<Uuid>,
+}
+
 pub struct OpenProject {
     id: Uuid,
     manifest: PathBuf,
@@ -235,6 +242,8 @@ pub struct OpenProject {
     redirects: Mutex<Redirects>,
     /// What importing a source would change. Lock it before `project`.
     comparison: Mutex<Option<Comparing>>,
+    /// What a search found. Lock it before `project`.
+    finding: Mutex<Option<Finding>>,
     /// The newest pages with their numbers. The one before may still be loading.
     pages: Mutex<Vec<(u64, String)>>,
     page_count: AtomicU64,
@@ -268,6 +277,7 @@ impl OpenProject {
             listing: Mutex::default(),
             redirects: Mutex::default(),
             comparison: Mutex::default(),
+            finding: Mutex::default(),
             index: RwLock::new(index),
             view: Mutex::new(View { gen: 1, query: Query::all(), status: None, rows }),
             views: AtomicU64::new(1),
@@ -341,10 +351,8 @@ impl OpenProject {
     /// The entry a link leads to, as the preview reports it: what follows `entry://`, perhaps
     /// percent-encoded and with a fragment. Redirects are followed.
     pub fn find_link(&self, link: &str) -> Result<Option<Uuid>> {
-        let decoded = percent_decode_str(link).decode_utf8_lossy();
-        let no_fragment = decoded.split_once('#').map_or(&*decoded, |x| x.0);
-        for word in [&*decoded, no_fragment, no_fragment.trim_end_matches('/')] {
-            if let Some(uid) = self.find(word)? {
+        for (word, _) in link_words(link) {
+            if let Some(uid) = self.find(&word)? {
                 return Ok(Some(uid));
             }
         }
@@ -422,6 +430,41 @@ impl OpenProject {
             })
         };
         self.apply(&mut project, &format!("Delete \u{201c}{}\u{201d}", old.headword), &[Edit::DeleteEntry { uid }], [old.headword].into(), next)
+    }
+
+    /// The entries in these rows; `None` when the list isn't the one they were picked from any more.
+    fn picked(&self, rows: &Rows) -> Option<Picked> {
+        let index = self.index.read().unwrap_or_else(|e| e.into_inner());
+        let v = locked(&self.view);
+        if v.gen != rows.gen {
+            return None;
+        }
+        let at: BTreeSet<usize> = rows.ranges.iter().flat_map(|&(from, to)| from..to.saturating_add(1).min(v.rows.len())).collect();
+        let of = |i: usize| index.rows(&v.rows, i, 1).pop().map(|r| (r.0, r.1));
+        let (first, last) = (at.first().copied().unwrap_or(0), at.last().map_or(0, |l| l + 1));
+        let next = if last < v.rows.len() { of(last) } else { first.checked_sub(1).and_then(of) };
+        Some(Picked { entries: at.into_iter().filter_map(of).collect(), next: next.map(|n| n.0) })
+    }
+
+    /// Gives the entries in these rows a status and shows the entry `show`. `None` when the rows
+    /// are of an older list.
+    pub fn set_status_of(&self, rows: &Rows, status: Status, show: Option<Uuid>, job: &dyn Job) -> Result<Option<Changed>> {
+        let mut project = locked(&self.project);
+        let Some(Picked { entries: picked, .. }) = self.picked(rows) else { return Ok(None) };
+        let edits: Vec<Edit> = picked.iter().map(|e| Edit::SetStatus { uid: e.0, status: status.into() }).collect();
+        project.db_mut().apply_with(&format!("Status of {}", counted(edits.len())), &edits, job)?;
+        self.changed(&mut project, picked.into_iter().map(|e| e.1).collect(), show).map(Some)
+    }
+
+    /// Deletes the entries in these rows. The entry `show` is shown next, or the one after them if
+    /// it is deleted too.
+    pub fn delete_of(&self, rows: &Rows, show: Option<Uuid>, job: &dyn Job) -> Result<Option<Changed>> {
+        let mut project = locked(&self.project);
+        let Some(Picked { entries: picked, next }) = self.picked(rows) else { return Ok(None) };
+        let edits: Vec<Edit> = picked.iter().map(|e| Edit::DeleteEntry { uid: e.0 }).collect();
+        project.db_mut().apply_with(&format!("Delete {}", counted(edits.len())), &edits, job)?;
+        let show = show.filter(|s| picked.iter().all(|e| e.0 != *s)).or(next);
+        self.changed(&mut project, picked.into_iter().map(|e| e.1).collect(), show).map(Some)
     }
 
     /// Gives the entries of one headword a new order.
@@ -656,6 +699,116 @@ impl OpenProject {
 
     pub fn end_comparison(&self) {
         *locked(&self.comparison) = None;
+    }
+
+    // Renaming, with the links
+
+    /// What leads to a headword in the project as it is saved. The editor can go on meanwhile.
+    pub fn links_to(&self, headword: &str, job: &dyn Job) -> Result<LinksView> {
+        Ok(links_to(&Project::open_with(&self.manifest, Mode::Read, job)?, headword, job)?.into())
+    }
+
+    /// Gives an entry, or with `all` every entry of its headword, another one. `follow`: the links
+    /// and redirects that lead to the old one lead to the new one then.
+    pub fn rename(&self, uid: Uuid, headword: &str, all: bool, follow: bool, job: &dyn Job) -> Result<BulkDone> {
+        let mut project = locked(&self.project);
+        let old = project.db().entry(uid)?.ok_or(Error::NotFound(uid))?.headword;
+        let these = if all { project.db().entries_of(&old)?.into_iter().map(|e| e.uid).collect() } else { vec![uid] };
+        let renames: Vec<_> = these.into_iter().map(|u| (u, headword.to_owned())).collect();
+        let done = project.rename(&format!("Rename \u{201c}{old}\u{201d}"), &renames, if follow { Links::Follow } else { Links::Keep }, job)?;
+        Ok(BulkDone::renamed(self.changed(&mut project, [old, headword.to_owned()].into(), Some(uid))?, done))
+    }
+
+    /// Leads the links and redirects to one headword to another. No entry is renamed.
+    pub fn relink(&self, from: &str, to: &str, show: Option<Uuid>, job: &dyn Job) -> Result<BulkDone> {
+        let mut project = locked(&self.project);
+        let done = project.relink(&format!("Links to \u{201c}{to}\u{201d}"), from, to, job)?;
+        Ok(BulkDone::renamed(self.changed(&mut project, BTreeSet::new(), show)?, done))
+    }
+
+    // Finding and replacing
+
+    /// Looks for something in the project as it is saved. Nothing changes, and the editor can go on
+    /// meanwhile. `None` when the rows to search are of an older list. What was found before is given up.
+    pub fn search(&self, search: Search, job: &dyn Job) -> Result<Option<FoundView>> {
+        self.session()?;
+        let only = match &search.only {
+            Some(rows) => {
+                let Some(Picked { entries: picked, .. }) = self.picked(rows) else { return Ok(None) };
+                Some(picked.into_iter().map(|e| e.0).collect::<HashSet<Uuid>>())
+            }
+            None => None,
+        };
+        let new = Finding::new(&Project::open_with(&self.manifest, Mode::Read, job)?, search, only, job)?;
+        let view = new.view(FIRST_ROWS);
+        *locked(&self.finding) = Some(new);
+        Ok(Some(view))
+    }
+
+    /// Rows of what was found; `None` when `gen` isn't the newest any more.
+    pub fn found_rows(&self, gen: u64, start: usize, count: usize) -> Option<Vec<FoundRow>> {
+        locked(&self.finding).as_ref()?.rows(gen, start, count.min(MAX_ROWS))
+    }
+
+    /// Takes the rows in these ranges in or leaves them out. The rows get a new number.
+    pub fn choose_found(&self, gen: u64, ranges: &[(usize, usize)], on: bool) -> Result<Option<FoundView>> {
+        let mut held = locked(&self.finding);
+        let f = held.as_mut().ok_or_else(no_finding)?;
+        Ok(f.choose(gen, ranges, on).then(|| f.view(FIRST_ROWS)))
+    }
+
+    /// The text of the entry in a row, and what would become of it.
+    pub fn found_texts(&self, gen: u64, row: usize) -> Result<Option<FoundTexts>> {
+        let held = locked(&self.finding);
+        held.as_ref().ok_or_else(no_finding)?.texts(&locked(&self.project), gen, row)
+    }
+
+    /// Replaces what was found and not left out, as one step for undo. `follow`, for headwords: the
+    /// links and redirects to an old one follow, unless something else has it too.
+    pub fn replace_found(&self, follow: bool, show: Option<Uuid>, job: &dyn Job) -> Result<Replaced> {
+        let mut held = locked(&self.finding);
+        let f = held.as_ref().ok_or_else(no_finding)?;
+        let done = {
+            let mut project = locked(&self.project);
+            if f.search.headwords { self.replace_headwords(&mut project, f, follow, show, job) } else { self.replace_texts(&mut project, f, show, job) }
+        };
+        match done {
+            Ok(done) => {
+                *held = None;
+                Ok(Replaced { done: Some(done), again: None })
+            }
+            Err(Error::Outdated(_)) => {
+                let new = f.again(&Project::open_with(&self.manifest, Mode::Read, job)?, job)?;
+                let view = new.view(FIRST_ROWS);
+                *held = Some(new);
+                Ok(Replaced { done: None, again: Some(view) })
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn replace_texts(&self, project: &mut Project, f: &Finding, show: Option<Uuid>, job: &dyn Job) -> Result<BulkDone> {
+        let found = f.chosen();
+        let (entries, times) = project.replace(&format!("Replace in {}", counted(found.len())), &f.replacer, &found, job)?;
+        // The list shows no texts.
+        let changed = Changed { entries_changed: true, ..self.changed(project, BTreeSet::new(), show)? };
+        Ok(BulkDone { times, ..BulkDone::renamed(changed, odix_project::bulk::Renamed { entries, ..Default::default() }) })
+    }
+
+    fn replace_headwords(&self, project: &mut Project, f: &Finding, follow: bool, show: Option<Uuid>, job: &dyn Job) -> Result<BulkDone> {
+        let found = f.renames();
+        if project.db().revision()? != f.revision {
+            for (uid, old, _) in &found {
+                check_job(job)?;
+                if project.db().entry(*uid)?.is_none_or(|e| e.headword != *old) {
+                    return Err(Error::Outdated("an entry was renamed or deleted since the search".into()));
+                }
+            }
+        }
+        let headwords = found.iter().flat_map(|(_, old, new)| [old.clone(), new.clone()]).collect();
+        let renames: Vec<_> = found.into_iter().map(|(uid, _, new)| (uid, new)).collect();
+        let done = project.rename(&format!("Rename {}", counted(renames.len())), &renames, if follow { Links::FollowIfFree } else { Links::Keep }, job)?;
+        Ok(BulkDone::renamed(self.changed(project, headwords, show)?, done))
     }
 
     // Building
@@ -1063,6 +1216,10 @@ fn detail(db: &Database, uid: Uuid) -> Result<Option<EntryDetail>> {
     let text = db.text(uid)?.ok_or_else(|| Error::Corrupt(format!("entry {uid} has no text")))?;
     let siblings = db.entries_of(&e.headword)?.iter().map(|e| e.uid).collect();
     Ok(Some(EntryDetail { uid, headword: e.headword, status: e.status.into(), text, updated_at: e.updated_at, siblings }))
+}
+
+fn counted(n: usize) -> String {
+    if n == 1 { "1 entry".into() } else { format!("{n} entries") }
 }
 
 fn state(p: &Project) -> Result<ProjectState> {

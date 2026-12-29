@@ -7,8 +7,8 @@ use std::sync::{Mutex, PoisonError};
 
 use serde::Serialize;
 use studio_core::{
-    BuildStep, Cancel, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, Error, Generation, Group, ImportResult, Imported, JobProgress, LibraryFolder, LibraryView, ListView, Match, MediaFiles, MediaSource, NewProject, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Reporter,
-    Row, Settings, SnapshotInfo, SolutionView, SourceLook, SourceRelation, Status, Studio, TemplateText, Unsaved, Uuid,
+    BuildStep, BulkDone, Cancel, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, Error, FoundRow, FoundTexts, FoundView, Generation, Group, ImportResult, Imported, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Reporter,
+    Row, Rows, Search, Settings, SnapshotInfo, SolutionView, SourceLook, SourceRelation, Status, Studio, TemplateText, Unsaved, Uuid,
 };
 use tauri::ipc::{Channel, Invoke};
 use tauri::{State, Wry};
@@ -452,6 +452,68 @@ fn check(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, job: u32, prog
     jobs.run(job, progress, |j| project.check(j))
 }
 
+// Changing several entries at once. A result of nothing means that the rows are of an older list.
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command(async)]
+fn set_status_of(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, rows: Rows, status: Status, show: Option<Uuid>, job: u32, progress: Channel<JobProgress>) -> Answer<Option<Changed>> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.set_status_of(&rows, status, show, j))
+}
+
+#[tauri::command(async)]
+fn delete_of(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, rows: Rows, show: Option<Uuid>, job: u32, progress: Channel<JobProgress>) -> Answer<Option<Changed>> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.delete_of(&rows, show, j))
+}
+
+#[tauri::command(async)]
+fn links_to(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, headword: String, job: u32, progress: Channel<JobProgress>) -> Answer<LinksView> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.links_to(&headword, j))
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command(async)]
+fn rename(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, uid: Uuid, headword: String, all: bool, follow: bool, job: u32, progress: Channel<JobProgress>) -> Answer<BulkDone> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.rename(uid, &headword, all, follow, j))
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command(async)]
+fn relink(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, from: String, to: String, show: Option<Uuid>, job: u32, progress: Channel<JobProgress>) -> Answer<BulkDone> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.relink(&from, &to, show, j))
+}
+
+#[tauri::command(async)]
+fn search(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, search: Search, job: u32, progress: Channel<JobProgress>) -> Answer<Option<FoundView>> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.search(search, j))
+}
+
+#[tauri::command(async)]
+fn found_rows(studio: State<Studio>, project: Uuid, gen: u64, start: usize, count: usize) -> Answer<Option<Vec<FoundRow>>> {
+    Ok(studio.project(project)?.found_rows(gen, start, count))
+}
+
+#[tauri::command(async)]
+fn choose_found(studio: State<Studio>, project: Uuid, gen: u64, ranges: Vec<(usize, usize)>, on: bool) -> Answer<Option<FoundView>> {
+    Ok(studio.project(project)?.choose_found(gen, &ranges, on)?)
+}
+
+#[tauri::command(async)]
+fn found_texts(studio: State<Studio>, project: Uuid, gen: u64, row: usize) -> Answer<Option<FoundTexts>> {
+    Ok(studio.project(project)?.found_texts(gen, row)?)
+}
+
+#[tauri::command(async)]
+fn replace_found(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, follow: bool, show: Option<Uuid>, job: u32, progress: Channel<JobProgress>) -> Answer<Replaced> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.replace_found(follow, show, j))
+}
+
 // Importing into a project: a source is looked at, compared, chosen from and imported.
 
 #[tauri::command(async)]
@@ -585,6 +647,16 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         save_settings,
         reload_settings,
         check,
+        set_status_of,
+        delete_of,
+        links_to,
+        rename,
+        relink,
+        search,
+        found_rows,
+        choose_found,
+        found_texts,
+        replace_found,
         look_at_source,
         compare,
         compare_again,

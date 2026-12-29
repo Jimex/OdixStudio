@@ -2,7 +2,7 @@
 import {type Ref, useCallback} from 'react';
 import {api} from './api';
 import type {ListView, Row, Status} from './types';
-import {type ListHandle, VirtualList} from './VirtualList';
+import {type Keys, type ListHandle, VirtualList} from './VirtualList';
 
 export const STATUS: Record<Status, string> = {none: '', draft: 'Draft', 'needs-review': 'Review', done: 'Done'};
 
@@ -20,9 +20,12 @@ export function EntryList({project, onSelect, ...rest}: {
   filter: string;
   selected: string | null;
   position: number | null;
-  onSelect: (uid: string, position: number) => void;
+  /** When several rows are selected: whether this one is. */
+  chosen?: (position: number) => boolean;
+  onSelect: (uid: string, position: number, keys: Keys) => void;
+  onAll: () => void;
   ref?: Ref<ListHandle>;
 }) {
   const fetch = useCallback((gen: number, start: number, count: number) => api.rows(project, gen, start, count), [project]);
-  return <VirtualList label="Entries" fetch={fetch} id={id} draw={draw} onSelect={(r, i) => onSelect(r[0], i)} {...rest} />;
+  return <VirtualList label="Entries" fetch={fetch} id={id} draw={draw} onSelect={(r, i, keys) => onSelect(r[0], i, keys)} {...rest} />;
 }

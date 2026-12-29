@@ -451,3 +451,84 @@ export type Imported = { done: Outcome | null,
  */
 again: ComparisonView | null, };
 
+export type Rows = { gen: number, ranges: Array<[number, number]>, };
+
+export type Search = { find: string, with: string, regex: boolean, match_case: boolean, 
+/**
+ * In headwords instead of texts.
+ */
+headwords: boolean, 
+/**
+ * Only in these entries; `None` for all.
+ */
+only: Rows | null, };
+
+export type FoundRow = { entry: string, headword: string, 
+/**
+ * What the headword would become, when headwords are searched.
+ */
+new: string | null, times: number, 
+/**
+ * Whether it is to be changed.
+ */
+on: boolean, };
+
+export type FoundView = { gen: number, 
+/**
+ * The project's revision that was searched.
+ */
+revision: number, headwords: boolean, total: number, 
+/**
+ * How many entries are to be changed, and how often something is replaced in them.
+ */
+chosen: number, times: number, 
+/**
+ * Entries that are left out because their headword would be empty or have a control character.
+ */
+unfit: number, first: Array<FoundRow>, };
+
+export type FoundTexts = { before: string, after: string, };
+
+export type BulkDone = { changed: Changed, entries: number, 
+/**
+ * How often something was replaced in texts.
+ */
+times: number, 
+/**
+ * Links that lead to a new headword now, and the entries they are in.
+ */
+links: number, linking: number, redirects: number, 
+/**
+ * Redirects that were deleted, because their key is the new headword itself.
+ */
+redirects_dropped: number, 
+/**
+ * Old headwords whose links stayed, because something else has them too.
+ */
+shared: number, 
+/**
+ * Templates with links to an old headword. They weren't changed.
+ */
+templates: Array<string>, };
+
+export type Replaced = { done: BulkDone | null, 
+/**
+ * Entries were edited since they were searched, so nothing was changed. This is what is found
+ * now; what was left out still is.
+ */
+again: FoundView | null, };
+
+export type LinksView = { links: number, 
+/**
+ * The entries these are in, and the headwords of the first of them.
+ */
+linking: number, first: Array<string>, redirects: number, templates: Array<string>, 
+/**
+ * How many entries have it by the key rules, however they spell it.
+ */
+entries: number, 
+/**
+ * Whether it is the key of a redirect too.
+ */
+is_redirect: boolean, };
+

@@ -9,7 +9,7 @@ use odix_project::{Edit, EntryStatus, Manifest, Project, Target, Uuid};
 use odix_tools::job::NoJob;
 use odix_workspace::Workspace;
 
-use crate::{BuildStep, Cancel, Changed, Choice, ComparedList, ComparisonView, Draft, Error, Group, Match, OpenProject, RedirectTarget, Reporter, SourceRelation, Status, StepState, Studio, Unsaved};
+use crate::{BuildStep, Cancel, Changed, Choice, ComparedList, ComparisonView, Draft, Error, Group, Match, OpenProject, RedirectTarget, Reporter, Rows, Search, SourceRelation, Status, StepState, Studio, Unsaved};
 
 /// A folder under the system temp folder, deleted on drop.
 struct Dir(PathBuf);
@@ -1043,4 +1043,131 @@ fn a_patch_and_a_comparison_given_up() {
     let (dir2, broken) = (Dir::new(), dir.write("broken.mdx", "no dictionary"));
     let (_studio, p) = imported(&dir2, &[("ant", "one")]);
     assert!(p.look_at_source(&[broken]).is_err());
+}
+
+fn rows(gen: u64, ranges: &[(usize, usize)]) -> Rows {
+    Rows { gen, ranges: ranges.to_vec() }
+}
+
+fn look(find: &str, with: &str) -> Search {
+    Search { find: find.into(), with: with.into(), regex: false, match_case: false, headwords: false, only: None }
+}
+
+#[test]
+fn several_rows_get_a_status_or_are_deleted() {
+    let dir = Dir::new();
+    let (p, [ant, _, _, dog, emu]) = project(&dir, [("ant", ""), ("bee", ""), ("cat", ""), ("dog", ""), ("emu", "")]);
+    let gen = p.list().gen;
+    let c = p.set_status_of(&rows(gen, &[(3, 3), (0, 1)]), Status::Done, Some(dog), &NoJob).unwrap().unwrap();
+    assert_eq!((c.state.undo.as_deref(), c.entry.unwrap().status, c.position), (Some("Status of 3 entries"), Status::Done, Some(3)));
+    assert_eq!(c.list.first.iter().map(|r| r.2).collect::<Vec<_>>(), [Status::Done, Status::Done, Status::None, Status::Done, Status::None]);
+    assert!(p.index_is_right());
+    // The rows of an older list may be others now.
+    assert_eq!(p.delete_of(&rows(gen, &[(0, 0)]), None, &NoJob).unwrap(), None);
+    // Of a filtered list, and what is behind its end doesn't count.
+    let v = p.filter("", Match::Starts, Some(Status::Done)).unwrap().unwrap();
+    let c = p.delete_of(&rows(v.gen, &[(1, 900)]), Some(dog), &NoJob).unwrap().unwrap();
+    assert_eq!((heads(&c.list.first), c.entry.unwrap().uid, c.state.entries, c.state.undo.as_deref()), (vec!["ant"], ant, 3, Some("Delete 2 entries")));
+    let v = p.filter("", Match::Starts, None).unwrap().unwrap();
+    assert_eq!(heads(&v.first), ["ant", "cat", "emu"]);
+    let c = p.delete_of(&rows(v.gen, &[(0, 0)]), None, &NoJob).unwrap().unwrap();
+    assert_eq!(c.entry.unwrap().headword, "cat");
+    let c = p.delete_of(&rows(c.list.gen, &[(0, 0)]), Some(emu), &NoJob).unwrap().unwrap();
+    assert_eq!(c.entry.unwrap().uid, emu);
+    p.undo(&NoJob).unwrap();
+    assert_eq!(p.undo(&NoJob).unwrap().state.entries, 3);
+    assert_eq!(p.undo(&NoJob).unwrap().state.entries, 5);
+    assert!(p.index_is_right());
+}
+
+#[test]
+fn what_is_found_is_chosen_from_and_replaced() {
+    let dir = Dir::new();
+    let (p, [ant, bee, cat, dog]) = project(&dir, [("ant", "red red"), ("bee", "Red"), ("cat", "blue"), ("dog", "red")]);
+    let v = p.search(look("red", "green"), &NoJob).unwrap().unwrap();
+    assert_eq!((v.total, v.chosen, v.times, v.unfit), (3, 3, 4, 0));
+    assert_eq!(v.first.iter().map(|r| (r.entry, r.times, r.on)).collect::<Vec<_>>(), [(ant, 2, true), (bee, 1, true), (dog, 1, true)]);
+    let t = p.found_texts(v.gen, 0).unwrap().unwrap();
+    assert_eq!((t.before.as_str(), t.after.as_str()), ("red red", "green green"));
+    let c = p.choose_found(v.gen, &[(1, 1)], false).unwrap().unwrap();
+    assert_eq!((c.chosen, c.times, c.first[1].on), (2, 3, false));
+    assert_eq!((p.choose_found(v.gen, &[(1, 1)], true).unwrap(), p.found_rows(v.gen, 0, 9), p.found_texts(v.gen, 0).unwrap()), (None, None, None), "an older list");
+
+    // An entry was edited meanwhile: nothing is written, and it is searched again.
+    p.save(&Draft { text: "red red red".into(), ..draft(&p, dog) }).unwrap();
+    p.save(&Draft { text: "red".into(), ..draft(&p, cat) }).unwrap();
+    let revision = p.state().unwrap().revision;
+    let r = p.replace_found(false, None, &NoJob).unwrap();
+    let again = r.again.unwrap();
+    assert!(r.done.is_none() && p.state().unwrap().revision == revision && again.revision == revision);
+    assert_eq!(again.first.iter().map(|r| (r.entry, r.times, r.on)).collect::<Vec<_>>(), [(ant, 2, true), (bee, 1, false), (cat, 1, true), (dog, 3, true)]);
+    let cancel = Cancel::default();
+    cancel.cancel();
+    assert_eq!(p.replace_found(false, None, &Reporter::new(cancel, |_| {})).unwrap_err().code(), "cancelled");
+    let done = p.replace_found(false, Some(dog), &NoJob).unwrap().done.unwrap();
+    assert_eq!((done.entries, done.times, done.changed.entry.unwrap().text.as_str(), done.changed.state.undo.as_deref()), (3, 6, "green green green", Some("Replace in 3 entries")));
+    assert_eq!((draft(&p, bee).text.as_str(), p.replace_found(false, None, &NoJob).unwrap_err().code()), ("Red", "invalid"), "it is over");
+    p.undo(&NoJob).unwrap();
+    assert_eq!(draft(&p, ant).text, "red red");
+
+    // Only what the list shows, or what is selected in it.
+    let l = p.filter("a", Match::Contains, None).unwrap().unwrap();
+    let v = p.search(Search { only: Some(rows(l.gen, &[(0, l.total - 1)])), ..look("red", "") }, &NoJob).unwrap().unwrap();
+    assert_eq!(v.first.iter().map(|r| r.entry).collect::<Vec<_>>(), [ant, cat]);
+    assert_eq!(p.search(Search { only: Some(rows(l.gen - 1, &[(0, 0)])), ..look("red", "") }, &NoJob).unwrap(), None);
+    assert_eq!(p.search(Search { regex: true, ..look("(", "") }, &NoJob).unwrap_err().code(), "invalid");
+    assert_eq!(p.found_rows(v.gen, 1, 1).unwrap()[0].entry, cat);
+}
+
+#[test]
+fn headwords_are_renamed_with_their_links() {
+    let dir = Dir::new();
+    let (p, [ant, _, bee, _]) = project(&dir, [("ant (x)", "<a href=\"entry://bee (x)\">b</a>"), ("(x)", ""), ("bee (x)", "<a href=\"entry://ant (x)\">a</a>"), ("bee", "")]);
+    p.add_redirect("emmet", RedirectTarget::Headword("ant (x)".into())).unwrap();
+    let search = Search { headwords: true, regex: true, ..look(r" ?\(x\)$", "") };
+    let v = p.search(search.clone(), &NoJob).unwrap().unwrap();
+    assert_eq!((v.total, v.unfit, v.first.iter().map(|r| r.new.clone().unwrap()).collect::<Vec<_>>()), (2, 1, vec!["ant".into(), "bee".into()]));
+    // One was renamed since.
+    p.save(&Draft { headword: "wasp (x)".into(), ..draft(&p, bee) }).unwrap();
+    let again = p.replace_found(true, None, &NoJob).unwrap().again.unwrap();
+    assert_eq!(again.first[1].new.as_deref(), Some("wasp"));
+    let done = p.replace_found(true, Some(bee), &NoJob).unwrap().done.unwrap();
+    assert_eq!((done.entries, done.links, done.redirects, done.changed.entry.unwrap().text.as_str()), (2, 1, 1, "<a href=\"entry://ant\">a</a>"));
+    assert_eq!((heads(&p.list().first), p.index_is_right()), (vec!["(x)", "ant", "bee", "wasp"], true));
+
+    // The link that nothing answered since the entry was renamed.
+    let l = p.links_to("BEE (x)", &NoJob).unwrap();
+    assert_eq!((l.links, l.first, l.entries, l.is_redirect), (1, vec!["ant".to_owned()], 0, false));
+    let done = p.relink("bee (x)", "wasp", Some(ant), &NoJob).unwrap();
+    assert_eq!((done.links, done.changed.entry.unwrap().text.as_str(), done.changed.state.undo.as_deref()), (1, "<a href=\"entry://wasp\">b</a>", Some("Links to \u{201c}wasp\u{201d}")));
+
+    // One entry, or all that have the headword.
+    let done = p.rename(ant, "wasp", false, false, &NoJob).unwrap();
+    assert_eq!((done.entries, done.links, done.changed.entry.unwrap().siblings), (1, 0, vec![bee, ant]));
+    let done = p.rename(ant, "fly", true, true, &NoJob).unwrap();
+    assert_eq!((done.entries, done.links, done.changed.state.undo.as_deref()), (2, 1, Some("Rename \u{201c}wasp\u{201d}")));
+    assert_eq!((heads(&p.list().first), draft(&p, ant).text.as_str(), p.index_is_right()), (vec!["(x)", "bee", "fly", "fly"], "<a href=\"entry://fly\">b</a>", true));
+    for _ in 0..5 {
+        p.undo(&NoJob).unwrap();
+    }
+    assert_eq!((heads(&p.list().first), p.index_is_right()), (vec!["(x)", "ant (x)", "bee", "bee (x)"], true));
+}
+
+#[test]
+fn large_changes_read_the_list_again() {
+    let dir = Dir::new();
+    let mut p = Project::create(&dir.join("p"), Manifest::new("example", "Example")).unwrap();
+    let edits: Vec<Edit> = (0..2500).map(|n| add(&format!("w{n:04}"), "<a href=\"entry://w0001\">x</a>").1).collect();
+    p.db_mut().apply("add", &edits).unwrap();
+    let p = OpenProject::new(p).unwrap();
+    p.search(Search { headwords: true, ..look("w", "z") }, &NoJob).unwrap().unwrap();
+    let done = p.replace_found(true, None, &NoJob).unwrap().done.unwrap();
+    assert_eq!((done.entries, done.links, done.linking), (2500, 2500, 2500));
+    assert!(p.list().first[0].1 == "z0000" && p.index_is_right());
+    let l = p.list();
+    let c = p.set_status_of(&rows(l.gen, &[(0, l.total - 1)]), Status::Draft, None, &NoJob).unwrap().unwrap();
+    assert!(c.list.first.iter().all(|r| r.2 == Status::Draft) && p.index_is_right());
+    p.undo(&NoJob).unwrap();
+    p.undo(&NoJob).unwrap();
+    assert!(p.list().first[0].1 == "w0000" && p.index_is_right());
 }

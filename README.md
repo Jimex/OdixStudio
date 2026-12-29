@@ -10,6 +10,8 @@ What works so far:
 - shared libraries (`.odixlib`): stylesheets, fonts and other media that several projects use, all of them or a part
 - browse and filter the entries; edit headword, text, status and order with a live preview, which also plays Speex sounds
 - import into a project: a newer version of its source, all or a part of another dictionary, or edits exported by DictTango. The differences are shown side by side, and you choose what is taken
+- change many entries at once: find and replace in texts or headwords, set the status or delete; what would change is listed first
+- rename a headword together with the links and redirects that lead to it
 - redirects, the shared templates, media sources and the dictionary's settings
 - undo and redo of entries and redirects, also after a restart
 - snapshots to go back to, and unsaved texts brought back after a crash
@@ -41,4 +43,4 @@ cargo test -p odix-studio
 node tests/window/run.mjs target/release/odix-studio.exe
 ```
 
-`tests/window/run.mjs` opens seven windows for about 30 seconds; `PART=words`, `recovery`, `tabs`, `large`, `solution`, `library` or `compare` runs one part. It uses temporary folders and browser profiles of its own.
+`tests/window/run.mjs` opens eight windows for about 30 seconds; `PART=words`, `recovery`, `tabs`, `large`, `solution`, `library`, `compare` or `bulk` runs one part. It uses temporary folders and browser profiles of its own.

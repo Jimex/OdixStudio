@@ -11,6 +11,7 @@ mod media;
 mod preview;
 mod project;
 mod redirects;
+mod replace;
 mod settings;
 mod speex;
 mod studio;
@@ -25,6 +26,7 @@ pub use media::{LibraryEntry, LibraryFolder, LibraryUse, Media, MediaFile, Media
 pub use preview::{Preview, PREVIEW_CSP};
 pub use project::{Changed, CheckResult, Draft, EntryDetail, Generation, OpenProject, MissingFile, ProjectState, SnapshotInfo, Status, TemplateText};
 pub use redirects::{RedirectRow, RedirectTarget, RedirectView};
+pub use replace::{BulkDone, FoundRow, FoundTexts, FoundView, LinksView, Replaced, Rows, Search};
 pub use settings::{BuildProfile, Settings};
 pub use studio::{BuildAllSettings, BuildStep, GroupItem, ImportResult, LibraryView, NewProject, ProjectItem, SolutionView, StepState, Studio};
 
@@ -106,6 +108,14 @@ mod bindings {
         add(crate::Chosen::decl());
         add(crate::ComparedTexts::decl());
         add(crate::Imported::decl());
+        add(crate::Rows::decl());
+        add(crate::Search::decl());
+        add(crate::FoundRow::decl());
+        add(crate::FoundView::decl());
+        add(crate::FoundTexts::decl());
+        add(crate::BulkDone::decl());
+        add(crate::Replaced::decl());
+        add(crate::LinksView::decl());
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ui/src/types.ts");
         if std::fs::read_to_string(path).ok().as_deref() != Some(&out) {
             std::fs::write(path, out).unwrap();

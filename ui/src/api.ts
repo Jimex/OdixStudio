@@ -1,7 +1,7 @@
 // The backend's commands. Every one about a project names it: the backend has no current project.
 import {Channel, invoke} from '@tauri-apps/api/core';
 import type {
-  BuildStep, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, Generation, Group, Imported, ImportResult, JobProgress, LibraryFolder, LibraryView, ListView, Match, MediaFiles, MediaSource, NewProject, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Row, Settings, SnapshotInfo,
+  BuildStep, BulkDone, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, FoundRow, FoundTexts, FoundView, Generation, Group, Imported, ImportResult, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, ProjectState, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Row, Rows, Search, Settings, SnapshotInfo,
   SolutionView, SourceLook, SourceRelation, Status, TemplateText, Unsaved,
 } from './types';
 
@@ -116,6 +116,21 @@ export const api = {
   saveSettings: (project: string, settings: Settings, progress: (p: JobProgress) => void) => start<void>('save_settings', {project, settings}, progress),
   reloadSettings: (project: string, progress: (p: JobProgress) => void) => start<void>('reload_settings', {project}, progress),
   check: (project: string, progress: (p: JobProgress) => void) => start<CheckResult>('check', {project}, progress),
+
+  // Several entries at once. Null means that the rows are of an older list. `show` is the entry in the editor.
+  setStatusOf: (project: string, rows: Rows, status: Status, show: string | null, progress: (p: JobProgress) => void) => start<Changed | null>('set_status_of', {project, rows, status, show}, progress),
+  deleteOf: (project: string, rows: Rows, show: string | null, progress: (p: JobProgress) => void) => start<Changed | null>('delete_of', {project, rows, show}, progress),
+  /** What leads to a headword in the project as it is saved. */
+  linksTo: (project: string, headword: string, progress: (p: JobProgress) => void) => start<LinksView>('links_to', {project, headword}, progress),
+  /** `all`: every entry of the headword; `follow`: links and redirects to it too. */
+  rename: (project: string, uid: string, headword: string, all: boolean, follow: boolean, progress: (p: JobProgress) => void) => start<BulkDone>('rename', {project, uid, headword, all, follow}, progress),
+  relink: (project: string, from: string, to: string, show: string | null, progress: (p: JobProgress) => void) => start<BulkDone>('relink', {project, from, to, show}, progress),
+  // Finding and replacing. A project holds what one search found.
+  search: (project: string, search: Search, progress: (p: JobProgress) => void) => start<FoundView | null>('search', {project, search}, progress),
+  foundRows: (project: string, gen: number, start: number, count: number) => invoke<FoundRow[] | null>('found_rows', {project, gen, start, count}),
+  chooseFound: (project: string, gen: number, ranges: [number, number][], on: boolean) => invoke<FoundView | null>('choose_found', {project, gen, ranges, on}),
+  foundTexts: (project: string, gen: number, row: number) => invoke<FoundTexts | null>('found_texts', {project, gen, row}),
+  replaceFound: (project: string, follow: boolean, show: string | null, progress: (p: JobProgress) => void) => start<Replaced>('replace_found', {project, follow, show}, progress),
 
   // Importing into a project. It holds one comparison at a time.
   lookAtSource: (project: string, files: string[]) => invoke<SourceLook>('look_at_source', {project, files}),

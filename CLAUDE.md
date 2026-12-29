@@ -32,6 +32,16 @@ What differs, what is preselected and what is written is `odix-project`'s (`upda
 - **Lock `comparison` before `project`.** The comparison itself reads the project on its own connection and holds neither.
 - **After an import everything is read again,** like after a snapshot. Undoing one can be as large, so undo and redo are jobs. They don't bring back or remove media; the message after undoing says which package stays (`media_left`).
 
+## Changing many entries
+
+Replacing and renaming with links are `odix-project`'s (`bulk.rs` there). `replace.rs` holds what a search found, and `Replace.tsx` is its tab; `Rename.tsx` asks before a rename.
+
+- **Selected rows belong to one `gen` of the list** (`marks` in `ProjectPane.tsx`), and commands get them as ranges with it; for an older list they do nothing. Saving the open entry gives the list a new number too, so `saveEntry` takes the selection along when no row can have moved.
+- **Selecting several rows doesn't open them.** The editor keeps its entry.
+- **Everything is saved before a change to many entries,** and the change is one step for undo, so nothing asks "are you sure".
+- **A search's result is held in the backend,** like a comparison: lock `finding` before `project`. If entries were edited since, replacing writes nothing and searches again, with what was left out still left out.
+- **Renaming by typing changes no links.** Afterwards Studio looks for links that lead to nothing now, and offers to change them. Failing to look isn't shown, as nobody asked for it.
+
 ## Recovery
 
 - **Unsaved texts** go to `.work/session-<uuid>/` about a second after they change (`keep.ts`, `drafts.rs`) and are removed when they are saved. A folder of an earlier session that still exists means a crash. Anything new that can be typed and lost for longer than a moment needs a kind of `Unsaved`.
@@ -48,7 +58,7 @@ Speex sounds are decoded to WAV on the way (`speex.rs`), because no browser play
 
 ## The list
 
-The list lives in memory (`list.rs`), not in SQL queries, and is drawn by a virtualizer of our own (`VirtualList.tsx`, which the redirects and the comparison use too, the latter with several rows selected): browsers cap the height of an element, lower on scaled screens, so with an ordinary one the last rows of a long list can't be reached.
+The list lives in memory (`list.rs`), not in SQL queries, and is drawn by a virtualizer of our own (`VirtualList.tsx`, which the redirects, the comparison and the search results use too; several rows can be selected by `selection.ts`): browsers cap the height of an element, lower on scaled screens, so with an ordinary one the last rows of a long list can't be reached.
 
 ## Style
 

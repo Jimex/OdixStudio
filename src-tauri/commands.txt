@@ -73,6 +73,16 @@ settings
 save_settings
 reload_settings
 check
+set_status_of
+delete_of
+links_to
+rename
+relink
+search
+found_rows
+choose_found
+found_texts
+replace_found
 look_at_source
 compare
 compare_again

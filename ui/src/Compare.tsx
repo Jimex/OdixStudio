@@ -5,9 +5,11 @@ import {api, failure} from './api';
 import {Dialog} from './dialogs';
 import {TextDiff} from './TextEditor';
 import {Preview} from './Preview';
+import {covers, marked, type Marks, size} from './selection';
 import {when} from './Snapshots';
 import type {Choice, ComparedList, ComparedRow, ComparedTexts, ComparisonView, EarlierImport, Group, GroupCount, Match, Names, Outcome, SourceLook, SourceRelation} from './types';
 import {type Keys, VirtualList} from './VirtualList';
+import {count} from './words';
 
 const GROUPS: Record<Group, [title: string, about: string]> = {
   conflict: ['Conflicts', 'The project and the source differ, and only you can say which is right. Yours stay unless you choose otherwise.'],
@@ -43,7 +45,6 @@ const nameOf = (g: Group, c: Choice) => SPECIAL[g]?.[c] ?? CHOICES[c];
 const MARKS: Record<Choice, string> = {keep: '', take: 'Take', beside: 'Both', delete: 'Delete'};
 const ADDS = (g: Group) => g === 'new' || g === 'headword-exists';
 
-const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 /** What an import changes, in words. */
 export function inWords(o: Outcome): string {
   const parts = [`${o.changed.toLocaleString()} changed`, `${o.added.toLocaleString()} new`, `${o.deleted.toLocaleString()} deleted`];
@@ -111,21 +112,8 @@ function NameList({title, names}: {title: string; names: Names}) {
   );
 }
 
-/** What is selected in the list: ranges of rows, and the row that is shown. */
-interface Selection {
-  ranges: [number, number][];
-  /** Where a range started that Shift extends. */
-  from: number;
-  at: number;
-  row: ComparedRow;
-}
-const covers = (s: Selection, i: number) => s.ranges.some(([a, b]) => a <= i && i <= b);
-const size = (s: Selection) => s.ranges.reduce((n, [a, b]) => n + b - a + 1, 0);
-/** Takes a row out of the ranges, or adds it. */
-function toggled(ranges: [number, number][], i: number): [number, number][] {
-  if (!ranges.some(([a, b]) => a <= i && i <= b)) return [...ranges, [i, i]];
-  return ranges.flatMap(([a, b]): [number, number][] => (i < a || i > b ? [[a, b]] : ([[a, i - 1], [i + 1, b]] as [number, number][]).filter(([x, y]) => x <= y)));
-}
+/** What is selected in the list, and the row that is shown. */
+type Selection = Marks & {row: ComparedRow};
 
 const rowId = (r: ComparedRow) => String(r.id);
 const NOTHING: ComparedList = {gen: 0, total: 0, first: []};
@@ -212,12 +200,7 @@ export function Compare({project, view, hidden, revision, busy, matches, onChoic
     };
   }, [project, view.revision, group, shown, row?.id, revision]);
 
-  const select = (r: ComparedRow, i: number, keys: Keys) =>
-    setSelection(s => {
-      if (s && keys.shift) return {ranges: [[Math.min(s.from, i), Math.max(s.from, i)]], from: s.from, at: i, row: r};
-      const ranges: [number, number][] = s && keys.ctrl ? toggled(s.ranges, i) : [[i, i]];
-      return {ranges: ranges.length ? ranges : [[i, i]], from: i, at: i, row: r};
-    });
+  const select = (r: ComparedRow, i: number, keys: Keys) => setSelection(s => ({...marked(s, i, keys), row: r}));
   const all = () => list.total > 0 && setSelection(s => ({ranges: [[0, list.total - 1]], from: 0, at: s?.at ?? 0, row: s?.row ?? list.first[0]}));
   const choose = async (c: Choice) => {
     if (!selection) return;

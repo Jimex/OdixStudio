@@ -1,7 +1,7 @@
 // An open project: its list, what is being edited and the preview.
 import {ask} from '@tauri-apps/plugin-dialog';
 import {type ReactNode, type Ref, useCallback, useEffect, useImperativeHandle, useRef, useState} from 'react';
-import {api, failure} from './api';
+import {api, failure, type Job} from './api';
 import {Check} from './Check';
 import {chooseSource, Compare, inWords, SourceDialog} from './Compare';
 import {NewEntry} from './dialogs';
@@ -13,18 +13,22 @@ import {useLive} from './live';
 import {Media} from './Media';
 import {Preview} from './Preview';
 import {Redirects} from './Redirects';
+import {RenameDialog} from './Rename';
+import {type Asked, Replace, type Scope} from './Replace';
+import {covers, marked, type Marks, size} from './selection';
 import {Settings, type SettingsHandle} from './Settings';
 import {Snapshots, when} from './Snapshots';
 import {type Doc, TextEditor} from './TextEditor';
-import type {Changed, CheckResult, ComparisonView, Draft, EntryDetail, Generation, ListView, Match, ProjectState, Recovered, SourceLook, SourceRelation, Status, Unsaved} from './types';
-import type {ListHandle} from './VirtualList';
+import type {BulkDone, Changed, CheckResult, ComparisonView, Draft, EntryDetail, FoundView, Generation, JobProgress, LinksView, ListView, Match, ProjectState, Recovered, Rows, SourceLook, SourceRelation, Status, Unsaved} from './types';
+import type {Keys, ListHandle} from './VirtualList';
+import {entries, followed, leading} from './words';
 
 export interface ProjectHandle {
   /** Saves everything that is being edited. False when that failed; the reason is then shown. */
   save: () => Promise<boolean>;
 }
 
-const TABS = {entry: 'Entry', redirects: 'Redirects', templates: 'Templates', media: 'Media', settings: 'Settings', check: 'Check', compare: 'Comparison'};
+const TABS = {entry: 'Entry', redirects: 'Redirects', replace: 'Replace', templates: 'Templates', media: 'Media', settings: 'Settings', check: 'Check', compare: 'Comparison'};
 type Tab = keyof typeof TABS;
 /** The shared parts of every page, and where they go. */
 const PARTS: Record<string, string> = {
@@ -38,6 +42,7 @@ const PARTS: Record<string, string> = {
 const MATCHES: Record<Match, string> = {starts: 'Starts with', contains: 'Contains', ends: 'Ends with', exact: 'Exact', regex: 'Regex'};
 /** Minutes between snapshots while the project is open. */
 const SNAPSHOT_EVERY = 30;
+const OLD_LIST = {code: 'old-list', message: 'The list has changed meanwhile. Nothing was done; select the entries again.'};
 
 const draftOf = (e: EntryDetail): Draft => ({uid: e.uid, headword: e.headword, status: e.status, text: e.text});
 const differs = (d: Draft, e: EntryDetail) => d.headword !== e.headword || d.status !== e.status || d.text !== e.text;
@@ -73,7 +78,9 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
   const [draft, draftRef, setDraft] = useLive<Draft | null>(null);
   const [doc, docRef, setDoc] = useLive<Doc>({text: ''});
   // What the list marks: at once, while the entry itself may still be loading.
-  const [picked, setPicked] = useState<{uid: string; position: number | null} | null>(null);
+  const [picked, pickedRef, setPicked] = useLive<{uid: string; position: number | null} | null>(null);
+  // Several selected rows, of the list with this number. The editor keeps its entry meanwhile.
+  const [marks, marksRef, setMarks] = useLive<(Marks & {gen: number}) | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [built, setBuilt] = useState<Generation | null>(null);
@@ -109,6 +116,12 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
   const [comparison, comparisonRef, setComparison] = useLive<ComparisonView | null>(null);
   const comparisons = useRef(0);
   const [note, setNote] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<{entry: EntryDetail; typed: string} | null>(null);
+  // Headwords that were renamed by typing, to which links still lead although nothing has them any more.
+  const [left, setLeft] = useState<{from: string; to: string; links: LinksView}[]>([]);
+  const [found, setFound] = useState<FoundView | null>(null);
+  const [searches, setSearches] = useState(0);
+  const [scope, setScope] = useState<Scope>('all');
 
   const entryDirty = !!entry && !!draft && differs(draft, entry);
   const partsDirty = changedParts(templates, texts);
@@ -158,11 +171,22 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
   const saveEntry = async () => {
     const [d, e] = [draftRef.current, entryRef.current];
     if (!d || !e || !differs(d, e)) return;
+    const [before, place, m] = [viewRef.current, pickedRef.current, marksRef.current];
     const r = await api.save(project, d);
     changed(r);
+    // With the entry still in its place, all others are in theirs.
+    if (m?.gen === before.gen && r.list.total === before.total && place?.uid === d.uid && place.position === r.position) setMarks({...m, gen: r.list.gen});
+    if (d.headword !== e.headword) void lookForLinks(e.headword, d.headword);
     // The text stays in the editor as it is, with what was typed meanwhile and the undo steps.
     setEntry(r.entry);
     setPicked({uid: d.uid, position: r.position});
+  };
+  /** After a rename by typing: whether links still lead to the old headword, and to nothing. */
+  const lookForLinks = async (from: string, to: string) => {
+    setLeft(all => all.filter(l => l.from !== to).map(l => (l.to === from ? {...l, to} : l)));
+    // It isn't what the author asked for, so nothing is said when it fails.
+    const links = await api.linksTo(project, from, () => {}).result.catch(() => null);
+    if (links && !links.entries && !links.is_redirect && links.links + links.redirects > 0) setLeft(all => [...all.filter(l => l.from !== from), {from, to, links}]);
   };
   const saveTemplates = async () => {
     for (const p of changedParts(templatesRef.current, textsRef.current)) {
@@ -198,8 +222,8 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
       if (r.media_left) setNote(`The import is undone, but its media are still in ${r.media_left}. If you don’t want them, remove that package on the Media tab.`);
       if (r.entries_changed) {
         showEntry(r.entry, r.position);
-        show('entry');
-      } else show('redirects');
+        if (tab !== 'replace') show('entry');
+      } else if (tab !== 'replace') show('redirects');
     });
 
   /** Reads the files again. What was typed into other parts stays, unless `all`. */
@@ -310,6 +334,71 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
       await forgetRecovered(r);
     });
 
+  /** Makes a change to the selected rows. */
+  const changeMarked = (title: string, f: (rows: Rows, show: string | null, progress: (p: JobProgress) => void) => Job<Changed | null>) =>
+    act(async () => {
+      await saveNow();
+      const [m, v] = [marksRef.current, viewRef.current];
+      if (m?.gen !== v.gen) throw OLD_LIST;
+      const r = await run(title, progress => f({gen: m.gen, ranges: m.ranges}, entryRef.current?.uid ?? null, progress));
+      if (!r) throw OLD_LIST;
+      changed(r);
+      setMarks(r.list.total === v.total ? {...m, gen: r.list.gen} : null);
+      showEntry(r.entry, r.position);
+    });
+  const startRename = () => act(async () => {
+    const [d, e] = [draftRef.current, entryRef.current];
+    if (!d || !e) return;
+    // What was typed into the field is the new headword; saving it would rename without the links.
+    if (d.headword !== e.headword) setDraft({...d, headword: e.headword});
+    await saveNow();
+    setRenaming({entry: entryRef.current!, typed: d.headword});
+  });
+  /** Shows what became of the entries and links after a change to many of them. */
+  const doneMany = (r: BulkDone, what: string) => {
+    changed(r.changed);
+    showEntry(r.changed.entry, r.changed.position);
+    setPage(n => n + 1);
+    setNote([what, followed(r)].filter(Boolean).join(' ') || 'Nothing had to be changed.');
+  };
+  const rename = (uid: string, headword: string, all: boolean, follow: boolean) => {
+    setRenaming(null);
+    void act(async () => {
+      const r = await run('Renaming', progress => api.rename(project, uid, headword, all, follow, progress));
+      doneMany(r, r.entries ? `Renamed ${entries(r.entries)} to “${headword}”.` : '');
+    });
+  };
+  const relink = (from: string, to: string) => act(async () => {
+    await saveNow();
+    doneMany(await run('Changing links', progress => api.relink(project, from, to, entryRef.current?.uid ?? null, progress)), '');
+    setLeft(all => all.filter(l => l.from !== from));
+  });
+
+  const find = (asked: Asked) => act(async () => {
+    await saveNow();
+    const [v, m] = [viewRef.current, marksRef.current];
+    const ranges = scope === 'selected' ? (m?.gen === v.gen ? m.ranges : null) : v.total ? [[0, v.total - 1] as [number, number]] : [];
+    if (!ranges) throw OLD_LIST;
+    setFound(null);
+    const f = await run('Searching', progress => api.search(project, {...asked, only: scope === 'all' ? null : {gen: v.gen, ranges}}, progress));
+    if (!f) throw OLD_LIST;
+    setFound(f);
+    setSearches(n => n + 1);
+  });
+  const replaceFound = (follow: boolean) => act(async () => {
+    await saveNow();
+    const r = await run('Replacing', progress => api.replaceFound(project, follow, entryRef.current?.uid ?? null, progress));
+    if (r.again) {
+      setFound(r.again);
+      setSearches(n => n + 1);
+      setNote('Nothing was changed yet: entries were edited since the search, so it was made again. What you left out still is. Look at the list, then go on.');
+      return;
+    }
+    const renamed = found!.headwords;
+    setFound(null);
+    doneMany(r.done!, renamed ? `Renamed ${entries(r.done!.entries)}.` : `Replaced ${r.done!.times.toLocaleString()} in ${entries(r.done!.entries)}.`);
+  });
+
   const wanted = useRef('');
   /** Shows another entry, once everything typed until that moment is saved. */
   const go = async (uid: string) => {
@@ -320,7 +409,20 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
     } while (draftRef.current && entryRef.current && differs(draftRef.current, entryRef.current));
     if (e && wanted.current === uid) showEntry(e, at);
   };
+  /** Selects several rows with Shift or Ctrl, or picks the entry to edit. */
+  const pickRow = (uid: string, position: number, keys: Keys) => {
+    const at = pickedRef.current?.position ?? null;
+    const old = marksRef.current?.gen === viewRef.current.gen ? marksRef.current : at === null ? null : {ranges: [[at, at]] as [number, number][], from: at, at};
+    if (!old || (!keys.shift && !keys.ctrl)) return select(uid, position);
+    const m = marked(old, position, keys);
+    setMarks(size(m) === 1 && at !== null && covers(m, at) ? null : {...m, gen: viewRef.current.gen});
+  };
+  const markAll = () => {
+    const v = viewRef.current;
+    if (v.total > 0) setMarks({ranges: [[0, v.total - 1]], from: 0, at: pickedRef.current?.position ?? 0, gen: v.gen});
+  };
   const select = (uid: string, position: number | null) => {
+    setMarks(null);
     setPicked({uid, position});
     wanted.current = uid;
     // While a template is edited, the entry is what it is seen with.
@@ -460,7 +562,10 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
     void change(() => api.reorder(project, entry.headword, order, entry.uid));
   };
   /** A step can be a whole import, so it shows its progress, unless something else does. */
-  const step = (title: string, f: typeof api.undo) => void change(() => (job ? f(project, () => {}).result : run(title, progress => f(project, progress))));
+  const step = (title: string, f: typeof api.undo) => {
+    setLeft([]);
+    void change(() => (job ? f(project, () => {}).result : run(title, progress => f(project, progress))));
+  };
   const undo = () => step('Undoing', api.undo);
   const redo = () => step('Redoing', api.redo);
 
@@ -472,6 +577,7 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
       n: writable ? () => setAdding(true) : undefined,
       p: () => filterRef.current?.select(),
       B: job ? undefined : () => void build(),
+      H: () => show('replace'),
     };
     const f = does[e.shiftKey ? e.key.toUpperCase() : e.key.toLowerCase()];
     if (!f) return;
@@ -487,7 +593,10 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
   }, []);
 
   const editing = tab === 'entry' || tab === 'templates';
-  const covered = tab === 'entry' || tab === 'redirects';
+  const covered = tab === 'entry' || tab === 'redirects' || tab === 'replace';
+  const several = marks?.gen === view.gen ? marks : null;
+  const many = several ? size(several) : 0;
+  const removeMarked = () => void changeMarked('Deleting', (rows, show, progress) => api.deleteOf(project, rows, show, progress));
   const panel = (t: Tab, content: ReactNode) => visited.has(t) && <section className="panel" hidden={tab !== t} role="tabpanel" aria-label={TABS[t]}>{content}</section>;
   const place = entry ? entry.siblings.indexOf(entry.uid) : 0;
   const template = tab === 'templates' && partsDirty.includes(part) ? {part, text: texts[part]} : null;
@@ -501,7 +610,8 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
         <button onClick={redo} disabled={!writable || !covered || !state.redo || entryDirty} title={state.redo ? `Redo: ${state.redo}` : 'Nothing to redo'}>Redo</button>
         <span className="gap" />
         <button onClick={() => setAdding(true)} disabled={!writable} title="Ctrl+N">New entry</button>
-        <button onClick={() => entry && void change(() => api.remove(project, entry.uid))} disabled={!writable || !entry}>Delete entry</button>
+        {several ? <button onClick={removeMarked} disabled={!writable || !!job}>Delete {entries(many)}</button>
+          : <button onClick={() => entry && void change(() => api.remove(project, entry.uid))} disabled={!writable || !entry}>Delete entry</button>}
         <span className="gap" />
         <select value={profile} onChange={e => setProfile(e.target.value)} aria-label="Build profile">
           {state.profiles.map(p => <option key={p}>{p}</option>)}
@@ -528,6 +638,15 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
       )}
       {problem && <div className="notice error" role="alert">{problem}<button onClick={() => setProblem(null)} aria-label="Close">✕</button></div>}
       {note && <div className="notice" role="status">{note}<button onClick={() => setNote(null)} aria-label="Close">✕</button></div>}
+      {left.map(l => (
+        <div key={l.from} className="notice recovered" role="status">
+          <span>
+            Nothing has the headword “{l.from}” any more, but {leading(l.links)} still {l.links.links + l.links.redirects === 1 ? 'leads' : 'lead'} to it.
+            <button onClick={() => void relink(l.from, l.to)} disabled={!!job}>Change to “{l.to}”</button>
+            <button onClick={() => setLeft(all => all.filter(x => x.from !== l.from))}>Leave as is</button>
+          </span>
+        </div>
+      ))}
       {built && (
         <div className="notice good" role="status">
           <span>
@@ -558,7 +677,26 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
             </select>
             {filterProblem && <span className="bad" role="alert">{filterProblem}</span>}
           </div>
-          <EntryList ref={listRef} project={project} view={view} filter={viewFilter} selected={picked?.uid ?? null} position={picked?.position ?? null} onSelect={select} />
+          <EntryList ref={listRef} project={project} view={view} filter={viewFilter} selected={picked?.uid ?? null} position={several?.at ?? picked?.position ?? null} chosen={several ? i => covers(several, i) : undefined} onSelect={pickRow} onAll={markAll} />
+          {several && (
+            <footer className="marked" role="group" aria-label="Selected entries">
+              <span>{many.toLocaleString()} selected</span>
+              <select value="" disabled={!writable || !!job} aria-label="Status of the selected entries"
+                onChange={e => {
+                  const s = e.target.value as Status;
+                  void changeMarked('Setting the status', (rows, show, progress) => api.setStatusOf(project, rows, s, show, progress));
+                }}>
+                <option value="" hidden>Set status</option>
+                <option value="none">No status</option>
+                {(['draft', 'needs-review', 'done'] as const).map(s => <option key={s} value={s}>{STATUS[s]}</option>)}
+              </select>
+              <button disabled={!writable}
+                onClick={() => {
+                  setScope('selected');
+                  show('replace');
+                }}>Replace…</button>
+            </footer>
+          )}
           <footer>
             {view.total === state.entries ? `${state.entries.toLocaleString()} entries` : `${view.total.toLocaleString()} of ${state.entries.toLocaleString()} entries`}
             {state.redirects > 0 && `, ${state.redirects.toLocaleString()} redirects`}
@@ -576,6 +714,7 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
           {/* Monaco stays, also while no entry is open: starting it takes a moment. */}
           <div className="heading" hidden={!draft}>
             <input value={draft?.headword ?? ''} onChange={e => edit({headword: e.target.value})} readOnly={!writable} aria-label="Headword" spellCheck={false} />
+            <button onClick={() => void startRename()} disabled={!writable || !!job} title="Also changes the links and redirects that lead to it">Rename…</button>
             <select value={draft?.status ?? 'none'} onChange={e => edit({status: e.target.value as Status})} disabled={!writable} aria-label="Status">
               <option value="none">No status</option>
               {(['draft', 'needs-review', 'done'] as const).map(s => <option key={s} value={s}>{STATUS[s]}</option>)}
@@ -617,6 +756,14 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
           {!draft && tab === 'templates' && <p className="empty">Add an entry to see the templates with it.</p>}
         </section>
         {panel('redirects', <Redirects project={project} active={tab === 'redirects'} writable={writable} revision={state.revision} query={redirectQuery} onQuery={setRedirectQuery} current={entry} change={change} onFollow={followRedirect} />)}
+        {panel('replace', (
+          <Replace project={project} found={found} searches={searches} scope={scope} listed={view.total} selected={many} revision={state.revision} busy={!!job || !writable}
+            onScope={setScope} onFind={a => void find(a)} onFound={setFound} onReplace={f => void replaceFound(f)}
+            onEntry={uid => {
+              show('entry');
+              select(uid, null);
+            }} />
+        ))}
         {panel('media', <Media project={project} active={tab === 'media'} shared={shared} writable={writable} busy={!!job} run={run} onChange={() => setPage(n => n + 1)} />)}
         {panel('settings', (
           <Settings ref={settings} project={project} writable={writable} version={settingsVersion} run={run} onDirty={setSettingsDirty}
@@ -638,6 +785,7 @@ export function ProjectPane({project, first, list, active, shared, onRenamed, on
         )}
       </main>
       {source && <SourceDialog files={source.files} look={source.look} onCompare={r => void compare(source.files, r)} onClose={() => setSource(null)} />}
+      {renaming && <RenameDialog project={project} entry={renaming.entry} typed={renaming.typed} onRename={(h, all, follow) => rename(renaming.entry.uid, h, all, follow)} onClose={() => setRenaming(null)} />}
       {snapshots && <Snapshots project={project} writable={writable && !job} onRestore={restore} onClose={() => setSnapshots(false)} />}
       {adding && (
         <NewEntry onClose={() => setAdding(false)}

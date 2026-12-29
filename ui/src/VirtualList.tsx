@@ -231,7 +231,7 @@ export function VirtualList<R extends object>({label, view, fetch, id, draw, fil
     void go(to, {shift: e.shiftKey, ctrl: false});
   };
   return (
-    <div className="list" ref={list.ref} tabIndex={0} role="listbox" aria-multiselectable={!!chosen} aria-label={label} onKeyDown={key}>
+    <div className="list" ref={list.ref} tabIndex={0} role="listbox" aria-multiselectable={!!onAll} aria-label={label} onKeyDown={key}>
       <div style={{height: list.height, position: 'relative'}}>
         {list.rows.map(([i, y]) => {
           const row = rows.get(i);

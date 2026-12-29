@@ -1,6 +1,6 @@
 // Drives the real window with real mouse and keyboard input, through WebView2's debugging port.
 //   node tests/window/run.mjs [path of the program] [folder for pictures]
-// PART=words, recovery, tabs, large, solution, library or compare runs one part.
+// PART=words, recovery, tabs, large, solution, library, compare or bulk runs one part.
 // Everything is made in a temporary folder with a browser profile of its own.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -1263,7 +1263,148 @@ async function compare(dir) {
   ok('changes made elsewhere, giving up and a broken file');
 }
 
-const parts = [words, recovery, tabs, large, solution, library, compare].filter(f => !process.env.PART || f.name === process.env.PART);
+/** Several entries at once, finding and replacing, and renaming with the links. */
+async function bulk(dir) {
+  const file = path.join(dir, 'words.txt');
+  fs.writeFileSync(file, [['ant', '<p>red ant, see <a href="entry://bee">it</a></p>'], ['bee', 'red bee, red'], ['cat', 'Red <a href="entry://BEE#x">it</a>'], ['dog', 'blue'], ['emu', 'red'], ['wasp', '@@@LINK=bee']].map(([k, t]) => `${k}\n${t}\n</>\n`).join(''));
+  const app = await App.start(dir);
+  await importTexts(app, file, 5);
+  const dialog = () => app.js(`document.querySelector('dialog')?.innerText??''`);
+  const listed = (rows, what) => app.until(async () => (await app.rows()).join() === rows, what);
+  const marks = () => app.js(`${seen('aside .row')}.sort((a,b)=>a.dataset.row-b.dataset.row).map(r=>r.querySelector('.mark')?.textContent??'').join()`);
+  const selected = () => app.js(`${seen('aside .row.selected .head')}.map(e=>e.textContent).sort().join()`);
+  const pick = async (word, modifiers, list) => {
+    const [x, y] = await app.spot(app.row(word, list));
+    for (const type of ['mousePressed', 'mouseReleased']) await app.cdp('Input.dispatchMouseEvent', {type, x, y, button: 'left', clickCount: 1, modifiers});
+  };
+  const says = text => app.until(async () => (await app.notice()).includes(text), text);
+  const has = text => app.until(async () => (await app.panel()).includes(text), text);
+  const foundRows = () => app.js(`${seen('.found .row')}.sort((a,b)=>a.dataset.row-b.dataset.row).map(r=>r.innerText.replace(/\\s+/g,' ').trim()).join('|')`);
+  const sides = () => app.js(`[...document.querySelectorAll('.monaco-diff-editor .view-lines')].filter(e=>e.offsetParent).map(e=>e.innerText.replaceAll('\\u00a0',' ').trim()).join('|')`);
+  const count = () => app.js(`${seen('.marked span')}[0]?.textContent`);
+
+  await app.open('bee');
+  await app.write(' typed');
+  await pick('dog', 8);
+  await app.until(async () => (await selected()) === 'bee,cat,dog', 'three rows');
+  await pick('cat', 2);
+  await app.until(async () => (await selected()) === 'bee,dog', 'two rows');
+  assert.equal(await count(), '2 selected');
+  assert.equal(await app.headword(), 'bee', 'the editor keeps its entry');
+  await app.picture('selected');
+  // What was typed is saved first, and the rows are still the same.
+  await app.choose(app.field('Status of the selected entries'), 'done');
+  await app.until(async () => (await marks()) === ',Done,,Done,', 'their status');
+  assert.equal(await selected(), 'bee,dog');
+  assert.equal(await app.unsaved(), false);
+  await app.button('Delete 2 entries');
+  await listed('ant,cat,emu', 'what is left');
+  await app.button('Undo');
+  await listed('ant,bee,cat,dog,emu', 'all of them');
+  await app.button('Undo');
+  await app.until(async () => (await marks()) === ',,,,', 'no status');
+  await app.open('bee');
+  await app.until(async () => (await app.text()) === 'red bee, red typed', 'the text that was typed');
+  await app.button('Undo');
+  await app.until(async () => (await app.text()) === 'red bee, red', 'the text as imported');
+  await app.click(app.row('ant'));
+  await app.key('ArrowDown', 40, {shift: true});
+  await app.key('ArrowDown', 40, {shift: true});
+  await app.until(async () => (await selected()) === 'ant,bee,cat', 'rows selected with the keyboard');
+  ok('several rows: status, deleting and undo');
+
+  await app.button('Replace…');
+  await app.until(() => app.js(`!!${app.field('Find and replace')}`), 'the form');
+  const inputs = `${seen('.panel form input')}`;
+  assert.equal(await app.js(`${app.field('Entries to search')}.value`), 'selected');
+  await app.replace(`${inputs}[0]`, 'red');
+  await app.replace(`${inputs}[1]`, 'green');
+  await app.button('Find');
+  await has('Found in 2 entries.');
+  assert.equal(await foundRows(), 'ant|bee 2');
+  await app.choose(app.field('Entries to search'), 'all');
+  await app.click(`${inputs}[2]`);
+  assert.equal(await app.js(`${seen('.found')}.length&&${seen('.panel .bar.choose .primary')}[0].disabled`), true, 'these are the answer to another question');
+  await app.button('Find');
+  await has('Found in 4 entries.');
+  await app.click(app.row('bee', '.found'));
+  await app.until(async () => (await sides()) === 'red bee, red|green bee, green', 'the text before and after');
+  await app.picture('replace');
+  await pick('emu', 0, '.found');
+  await app.button('Leave out');
+  await app.until(async () => (await foundRows()) === 'ant|bee 2|cat|emu Left out', 'the one left out');
+  // Meanwhile one is edited.
+  await app.tab('Entry');
+  await app.open('cat');
+  await app.write(' red');
+  await app.key('H', 72, {ctrl: true, shift: true});
+  await app.button('Replace 4 in 3 entries');
+  await says('Nothing was changed yet');
+  assert.equal(await foundRows(), 'ant|bee 2|cat 2|emu Left out');
+  await app.button('Replace 5 in 3 entries');
+  await says('Replaced 5 in 3 entries.');
+  await app.tab('Entry');
+  await app.until(async () => (await app.text()) === 'green <a href="entry://BEE#x">it</a> green', 'the entry in the editor');
+  await app.open('emu');
+  await app.until(async () => (await app.text()) === 'red', 'the text that was left out');
+  await app.tab('Replace');
+  await app.click(`${inputs}[3]`);
+  await app.replace(`${inputs}[0]`, '(');
+  await app.button('Find');
+  await says('Unclosed group');
+  ok('finding and replacing, with edits meanwhile');
+
+  // Renaming, first in the dialog.
+  await app.tab('Entry');
+  await app.open('bee');
+  await app.previewSays('green bee');
+  await app.replace(app.field('Headword'), 'honey bee');
+  await app.button('Rename…');
+  await app.until(async () => (await dialog()).includes('2 links in 2 entries (ant, cat) and 1 redirect.'), 'what leads to it');
+  assert.deepEqual(await app.js(`[...document.querySelectorAll('dialog input')].map(i=>i.type==='checkbox'?i.checked:i.value)`), ['honey bee', true]);
+  await app.picture('rename');
+  await app.button('Rename');
+  await says('Renamed 1 entry to “honey bee”. Changed to follow: 2 links in 2 entries and 1 redirect.');
+  await listed('ant,cat,dog,emu,honey bee', 'its new place');
+  await app.open('cat');
+  await app.until(async () => (await app.text()) === 'green <a href="entry://honey bee#x">it</a> green', 'the link that followed');
+  // Then by typing, which leaves the links until the author says so.
+  await app.open('honey bee');
+  await app.replace(app.field('Headword'), 'bumblebee');
+  await app.key('s', 83, {ctrl: true});
+  await says('Nothing has the headword “honey bee” any more, but 2 links in 2 entries and 1 redirect still lead to it.');
+  await app.picture('links-left');
+  await app.button('Change to “bumblebee”');
+  await says('Changed to follow: 2 links in 2 entries and 1 redirect.');
+  assert.doesNotMatch(await app.notice(), /Nothing has the headword/);
+  await app.open('cat');
+  await app.until(async () => (await app.text()) === 'green <a href="entry://bumblebee#x">it</a> green', 'the link that followed');
+  await app.button('Undo');
+  await app.until(async () => (await app.text()).includes('entry://honey bee'), 'the links undone');
+  await app.button('Redo');
+  await app.until(async () => (await app.text()).includes('entry://bumblebee'), 'the links changed again');
+  ok('renaming with the links');
+
+  // Many headwords.
+  await app.tab('Replace');
+  await app.choose(app.field('Search in'), 'headwords');
+  await app.replace(`${inputs}[0]`, '^(.)(.*)$');
+  await app.replace(`${inputs}[1]`, '$2$1');
+  await app.button('Find');
+  await has('Found in 5 headwords.');
+  assert.equal(await foundRows(), 'ant → nta|bumblebee → umblebeeb|cat → atc|dog → ogd|emu → mue');
+  await app.picture('replace-headwords');
+  await app.button('Rename 5 entries');
+  await says('Renamed 5 entries. Changed to follow: 2 links in 2 entries and 1 redirect.');
+  await listed('atc,mue,nta,ogd,umblebeeb', 'the new list');
+  await app.button('Undo');
+  await listed('ant,bumblebee,cat,dog,emu', 'the list as it was');
+  assert.deepEqual(app.errors, []);
+  await app.close();
+  ok('renaming many');
+}
+
+const parts = [words, recovery, tabs, large, solution, library, compare, bulk].filter(f => !process.env.PART || f.name === process.env.PART);
 const giveUp = why => {
   console.error(why);
   for (const a of running) a.process.kill();
