@@ -260,6 +260,15 @@ impl From<check::Check> for CheckResult {
     }
 }
 
+/// What is published, besides the build profile.
+#[derive(Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PublishChoices {
+    /// Leave out white space and comments that don't show.
+    pub minify: bool,
+    /// Put the media in too. They are only packed when they have changed.
+    pub media: bool,
+}
+
 /// A build that can be published, and what was found in it.
 #[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
 pub struct PublishCheck {
@@ -272,6 +281,14 @@ pub struct PublishCheck {
     pub needs_review: usize,
     /// The profile makes no full-text index.
     pub no_full_text: bool,
+    /// The dictionary has media, but they were left out.
+    pub no_media: bool,
+    /// The media are those of an earlier build, which haven't changed.
+    pub media_reused: bool,
+    /// It should have been minified, but its entries aren't plain HTML.
+    pub not_minified: bool,
+    /// Stylesheets with which it may show that the entries were minified.
+    pub keeps_space: Vec<String>,
 }
 
 struct View {
@@ -1049,18 +1066,29 @@ impl OpenProject {
     /// Builds the project as it is saved. The editor can go on meanwhile.
     pub fn build(&self, profile: Option<String>, job: &dyn Job) -> Result<Generation> {
         // Not while holding the project: a build opens it itself.
-        let b = build::build(&self.manifest, &BuildOptions { profile, out: None, check: false }, job)?;
+        let b = build::build(&self.manifest, &BuildOptions { profile, ..Default::default() }, job)?;
         Ok(Generation::from(&b))
     }
 
     // Publishing
 
     /// Builds the project as it is saved and checks just that, to be published next.
-    pub fn prepare_publish(&self, profile: Option<String>, job: &dyn Job) -> Result<PublishCheck> {
+    pub fn prepare_publish(&self, profile: Option<String>, choices: PublishChoices, job: &dyn Job) -> Result<PublishCheck> {
         *locked(&self.ready) = None;
-        let mut b = build::build(&self.manifest, &BuildOptions { profile, out: None, check: true }, job)?;
+        let mut b = build::build(&self.manifest, &BuildOptions { profile, out: None, check: true, no_media: !choices.media, minify: choices.minify }, job)?;
         let (found, r) = b.checked.take().ok_or_else(|| Error::Invalid("the build was not checked".into()))?;
-        let out = PublishCheck { build: Generation::from(&b), check: found.into(), unset: r.unset.into_iter().map(str::to_owned).collect(), draft: r.draft, needs_review: r.needs_review, no_full_text: r.no_full_text };
+        let out = PublishCheck {
+            build: Generation::from(&b),
+            check: found.into(),
+            unset: r.unset.into_iter().map(str::to_owned).collect(),
+            draft: r.draft,
+            needs_review: r.needs_review,
+            no_full_text: r.no_full_text,
+            no_media: r.no_media,
+            media_reused: b.media_reused,
+            not_minified: choices.minify && !b.minified,
+            keeps_space: r.keeps_space,
+        };
         *locked(&self.ready) = Some(b.generation);
         Ok(out)
     }

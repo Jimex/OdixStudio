@@ -8,7 +8,7 @@ use std::sync::{Mutex, PoisonError};
 
 use serde::Serialize;
 use studio_core::{
-    BuildStep, BulkDone, Cancel, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, Error, FoundRow, FoundTexts, FoundView, Generation, Group, ImportResult, Imported, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, PhoneAddress, PhoneView, Place, ProjectState, PublishCheck, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Reporter,
+    BuildStep, BulkDone, Cancel, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, Error, FoundRow, FoundTexts, FoundView, Generation, Group, ImportChoices, ImportResult, Imported, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, PhoneAddress, PhoneView, Place, ProjectState, PublishCheck, PublishChoices, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Reporter,
     Row, Rows, Search, Settings, SharedLacking, SharedMoved, SharedView, SnapshotInfo, SolutionView, SourceLook, SourceRelation, Status, Studio, TemplateText, Unsaved, Uuid,
 };
 use tauri::ipc::{Channel, Invoke};
@@ -153,8 +153,8 @@ fn create_project(studio: State<Studio>, folder: PathBuf, title: String, add: bo
 
 #[allow(clippy::too_many_arguments)] // They are what the interface sends.
 #[tauri::command(async)]
-fn import_project(studio: State<Studio>, jobs: State<Jobs>, sources: Vec<PathBuf>, folder: PathBuf, expand_compact: bool, add: bool, job: u32, progress: Channel<JobProgress>) -> Answer<ImportResult> {
-    jobs.run(job, progress, |j| studio.import(&sources, &folder, expand_compact, add, j))
+fn import_project(studio: State<Studio>, jobs: State<Jobs>, sources: Vec<PathBuf>, folder: PathBuf, choices: ImportChoices, add: bool, job: u32, progress: Channel<JobProgress>) -> Answer<ImportResult> {
+    jobs.run(job, progress, |j| studio.import(&sources, &folder, choices, add, j))
 }
 
 #[tauri::command(async)]
@@ -270,9 +270,9 @@ fn build(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, profile: Optio
 
 /// Builds and checks what is to be published. Nothing outside the project's folder changes.
 #[tauri::command(async)]
-fn prepare_publish(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, profile: Option<String>, job: u32, progress: Channel<JobProgress>) -> Answer<PublishCheck> {
+fn prepare_publish(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, profile: Option<String>, choices: PublishChoices, job: u32, progress: Channel<JobProgress>) -> Answer<PublishCheck> {
     let project = studio.project(project)?;
-    jobs.run(job, progress, |j| project.prepare_publish(profile, j))
+    jobs.run(job, progress, |j| project.prepare_publish(profile, choices, j))
 }
 
 /// Puts what was prepared in a new folder in `to`.

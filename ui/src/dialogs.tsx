@@ -1,6 +1,6 @@
 // Dialogs.
 import {open} from '@tauri-apps/plugin-dialog';
-import type {SolutionView} from './types';
+import type {ImportChoices, SolutionView} from './types';
 import {type FormEvent, type ReactNode, useEffect, useRef, useState} from 'react';
 
 export function Dialog({title, action, ready, onSubmit, onClose, children}: {
@@ -99,19 +99,31 @@ export function NewLibrary({beside, onCreate, onClose}: {beside: string; onCreat
   );
 }
 
-export function ImportProject({sources, into, onImport, onClose}: {sources: string[]; into: Into; onImport: (folder: string, expandCompact: boolean, add: boolean) => void; onClose: () => void}) {
+/** A checkbox that says what it does. */
+export function Option({checked, onChange, text, about}: {checked: boolean; onChange: (on: boolean) => void; text: string; about: string}) {
+  return (
+    <label className="check option">
+      <input type="checkbox" checked={checked} onChange={e => onChange(e.target.checked)} />
+      <span>{text}<small>{about}</small></span>
+    </label>
+  );
+}
+
+export function ImportProject({sources, into, onImport, onClose}: {sources: string[]; into: Into; onImport: (folder: string, choices: ImportChoices, add: boolean) => void; onClose: () => void}) {
   const name = stem(sources[0]);
   const [folder, setFolder] = useState(`${into?.folder ?? parent(sources[0])}\\${name} project`);
   const [add, setAdd] = useState(!!into);
-  const [expand, setExpand] = useState(false);
+  const [choices, setChoices] = useState<ImportChoices>({expand_compact: false, find_shared: true, format: false});
+  const box = (name: keyof ImportChoices, text: string, about: string) => (
+    <Option checked={choices[name]} onChange={on => setChoices({...choices, [name]: on})} text={text} about={about} />
+  );
   return (
-    <Dialog title="Import into a new project" action="Import" ready={!!folder.trim()} onSubmit={() => onImport(folder.trim(), expand, add)} onClose={onClose}>
+    <Dialog title="Import into a new project" action="Import" ready={!!folder.trim()} onSubmit={() => onImport(folder.trim(), choices, add)} onClose={onClose}>
       <p className="files">{sources.map(s => <span key={s}>{s}</span>)}</p>
       <FolderField value={folder} name={name} onChange={setFolder} />
-      <label className="check">
-        <input type="checkbox" checked={expand} onChange={e => setExpand(e.target.checked)} />
-        Write out MDict’s numbered styles in every entry
-      </label>
+      {box('find_shared', 'Detect shared content', 'Moves styles, scripts and HTML that all entries begin or end with into the templates.')}
+      {box('format', 'Format the HTML', 'Puts blocks on lines of their own, so that entries are easier to read and edit. The pages look the same, unless a style sheet makes blocks flow like text. Newer versions you import later are formatted too.')}
+      {box('expand_compact', 'Write out MDict’s numbered styles in every entry', 'Only for dictionaries in MDict’s compact HTML, which can’t be formatted without this.')}
       <IntoField into={into} add={add} onChange={setAdd} />
     </Dialog>
   );

@@ -9,7 +9,7 @@ use odix_project::{Edit, EntryStatus, Manifest, Project, Target, Uuid};
 use odix_tools::job::NoJob;
 use odix_workspace::Workspace;
 
-use crate::{BuildStep, Cancel, Changed, Choice, ComparedList, ComparisonView, Draft, Error, Group, Match, OpenProject, RedirectTarget, Reporter, Rows, Search, SourceRelation, Status, StepState, Studio, Unsaved};
+use crate::{BuildStep, Cancel, Changed, Choice, ComparedList, ComparisonView, Draft, Error, Group, ImportChoices, Match, OpenProject, PublishChoices, RedirectTarget, Reporter, Rows, Search, SourceRelation, Status, StepState, Studio, Unsaved};
 
 /// A folder under the system temp folder, deleted on drop.
 struct Dir(PathBuf);
@@ -294,7 +294,7 @@ fn a_project_opened_alone_gets_a_solution() {
 
     // Importing opens the new project and closes the old one, which is then free again.
     let src = dir.write("words.txt", "ant\n1\n</>\nbee\n@@@LINK=ant\n</>\n");
-    let r = studio.import(&[src], &dir.join("second"), false, false, &NoJob).unwrap();
+    let r = studio.import(&[src], &dir.join("second"), AS_BEFORE, false, &NoJob).unwrap();
     assert_eq!((r.entries, r.redirects, r.solution.projects.len()), (1, 1, 1));
     assert!(studio.project(first).is_err());
     let again = Studio::default();
@@ -391,7 +391,7 @@ fn a_solution_holds_several_open_projects() {
     assert_eq!(studio.new_solution(&dir.join("all.odixsln")).unwrap_err().code(), "exists");
     let b = studio.create_project(&dir.join("b"), "B", true).unwrap().project;
     let src = dir.write("c.txt", "ant\n1\n</>\n");
-    let c = studio.import(&[src], &dir.join("c"), false, true, &NoJob).unwrap().project;
+    let c = studio.import(&[src], &dir.join("c"), AS_BEFORE, true, &NoJob).unwrap().project;
     // Each is edited on its own.
     studio.project(b).unwrap().add("bee").unwrap();
     assert_eq!([a, b, c].map(|id| studio.project(id).unwrap().list().total), [0, 1, 1]);
@@ -741,6 +741,40 @@ fn the_check_names_what_is_wrong() {
     assert_eq!((c.problems, c.nowhere, c.nowhere_count, c.circles), (4, vec!["x \u{2192} nothing".to_owned()], 1, vec!["y \u{2192} z".to_owned(), "z \u{2192} y".to_owned()]));
 }
 
+const AS_BEFORE: ImportChoices = ImportChoices { expand_compact: false, find_shared: true, format: false };
+const WHOLE: PublishChoices = PublishChoices { minify: false, media: true };
+
+#[test]
+fn what_is_imported_and_published_can_be_chosen() {
+    let dir = Dir::new();
+    let texts = ["ant", "bee"].map(|w| format!("{w}\n<div><p>{w}</p><p>an {w}</p></div>\n</>\n")).concat();
+    let src = [dir.write("words.txt", &texts)];
+    let studio = Studio::default();
+    let import = |to: &str, choices| {
+        let r = studio.import(&src, &dir.join(to), choices, false, &NoJob).unwrap();
+        studio.project(r.project).unwrap()
+    };
+    let first = |p: &OpenProject| {
+        let uid = p.list().first[0].0;
+        p.entry(uid).unwrap().unwrap().text
+    };
+    assert_eq!(first(&import("a", AS_BEFORE)), "ant</p><p>an ant");
+    assert_eq!(first(&import("b", ImportChoices { find_shared: false, ..AS_BEFORE })), "<div><p>ant</p><p>an ant</p></div>");
+    let p = import("c", ImportChoices { find_shared: false, format: true, ..AS_BEFORE });
+    assert_eq!(first(&p), "<div>\n  <p>ant</p>\n  <p>an ant</p>\n</div>");
+
+    dir.write("c/resources/a.css", "p { white-space: pre-line }");
+    std::fs::create_dir(dir.join("out")).unwrap();
+    let c = p.prepare_publish(None, PublishChoices { minify: true, media: false }, &NoJob).unwrap();
+    assert_eq!((c.no_media, c.media_reused, c.not_minified, c.keeps_space.as_slice()), (true, false, false, &["a.css".to_owned()][..]));
+    let folder = p.publish(&dir.join("out"), "2026-12-30", &NoJob).unwrap();
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    let o = odix_core::Odix::open(Path::new(&folder).join("words.odix")).unwrap();
+    assert_eq!(o.entry_raw(0).unwrap(), b"<div>\n<p>ant</p>\n<p>an ant</p>\n</div>");
+    let c = p.prepare_publish(None, WHOLE, &NoJob).unwrap();
+    assert!(!c.no_media && c.build.zip.is_some() && c.keeps_space.is_empty());
+}
+
 #[test]
 fn what_was_checked_is_published() {
     let dir = Dir::new();
@@ -748,7 +782,7 @@ fn what_was_checked_is_published() {
     std::fs::create_dir(dir.join("out")).unwrap();
     let names = || std::fs::read_dir(dir.join("out")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
     assert_eq!(p.publish(&dir.join("out"), "2026-12-29", &NoJob).unwrap_err().code(), "invalid", "nothing was prepared");
-    let c = p.prepare_publish(Some("draft".into()), &NoJob).unwrap();
+    let c = p.prepare_publish(Some("draft".into()), WHOLE, &NoJob).unwrap();
     assert_eq!((c.check.problems, c.check.dead_links_count, c.check.dead_links[0].word.as_str()), (1, 1, "wasp"));
     assert_eq!((c.unset, c.draft, c.needs_review, c.no_full_text), (vec!["author".to_owned(), "licence".into(), "languages".into()], 0, 0, true));
     assert!(names().is_empty() && p.published_folder().is_err());
@@ -759,7 +793,7 @@ fn what_was_checked_is_published() {
     assert_eq!(odix_core::Odix::open(Path::new(&folder).join("example.odix")).unwrap().header.entry_count, 2);
     assert!(p.publish(&dir.join("out"), "2026-12-29", &NoJob).is_err(), "once for each check");
     // Another build of the profile takes its place before it is published.
-    p.prepare_publish(Some("draft".into()), &NoJob).unwrap();
+    p.prepare_publish(Some("draft".into()), WHOLE, &NoJob).unwrap();
     p.build(Some("draft".into()), &NoJob).unwrap();
     assert_eq!(p.publish(&dir.join("out"), "2026-12-29", &NoJob).unwrap_err().code(), "build-gone");
     std::fs::remove_dir_all(&folder).unwrap();
@@ -903,7 +937,7 @@ fn imported(dir: &Dir, entries: &[(&str, &str)]) -> (Studio, Arc<OpenProject>) {
     dir.write("v1.txt", source(entries));
     dir.write("s.css", "p{}");
     let studio = Studio::default();
-    let r = studio.import(&[dir.join("v1.txt")], &dir.join("p"), false, false, &NoJob).unwrap();
+    let r = studio.import(&[dir.join("v1.txt")], &dir.join("p"), AS_BEFORE, false, &NoJob).unwrap();
     let p = studio.project(r.project).unwrap();
     (studio, p)
 }

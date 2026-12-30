@@ -1,18 +1,21 @@
 // Publishing: where to, and what was found.
 import {open} from '@tauri-apps/plugin-dialog';
 import {useState} from 'react';
-import {Dialog} from './dialogs';
-import type {PublishCheck} from './types';
+import {Dialog, Option} from './dialogs';
+import type {PublishCheck, PublishChoices} from './types';
 import {count, entries} from './words';
 
+// By project, on this computer only: a path means nothing on another.
 const FOLDERS = 'publish-folders';
-const folders = (): Record<string, string> => {
+const CHOICES = 'publish-choices';
+function kept<T>(name: string): Record<string, T> {
   try {
-    return JSON.parse(localStorage.getItem(FOLDERS) ?? '{}') as Record<string, string>;
+    return JSON.parse(localStorage.getItem(name) ?? '{}') as Record<string, T>;
   } catch {
     return {};
   }
-};
+}
+const keep = <T,>(name: string, project: string, value: T) => localStorage.setItem(name, JSON.stringify({...kept<T>(name), [project]: value}));
 
 /** Today where the author is, as 2026-12-29. */
 export function today(): string {
@@ -21,17 +24,18 @@ export function today(): string {
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
 }
 
-export function PublishDialog({project, profiles, chosen, onPublish, onClose}: {project: string; profiles: string[]; chosen: string; onPublish: (to: string, profile: string) => void; onClose: () => void}) {
-  const [to, setTo] = useState(folders()[project] ?? '');
+export function PublishDialog({project, profiles, chosen, onPublish, onClose}: {project: string; profiles: string[]; chosen: string; onPublish: (to: string, profile: string, choices: PublishChoices) => void; onClose: () => void}) {
+  const [to, setTo] = useState(kept<string>(FOLDERS)[project] ?? '');
+  const [choices, setChoices] = useState<PublishChoices>(kept<PublishChoices>(CHOICES)[project] ?? {minify: false, media: true});
   const [profile, setProfile] = useState(profiles.includes('release') ? 'release' : chosen);
   const browse = async () => {
     const dir = await open({directory: true, title: 'Where should the finished files go?', defaultPath: to || undefined});
     if (dir) setTo(dir);
   };
   const publish = () => {
-    // On this computer only: a path means nothing on another.
-    localStorage.setItem(FOLDERS, JSON.stringify({...folders(), [project]: to.trim()}));
-    onPublish(to.trim(), profile);
+    keep(FOLDERS, project, to.trim());
+    keep(CHOICES, project, choices);
+    onPublish(to.trim(), profile, choices);
   };
   return (
     <Dialog title="Publish" action="Publish" ready={!!to.trim() && !!profile} onSubmit={publish} onClose={onClose}>
@@ -48,6 +52,8 @@ export function PublishDialog({project, profiles, chosen, onPublish, onClose}: {
           {profiles.map(p => <option key={p}>{p}</option>)}
         </select>
       </label>
+      <Option checked={choices.media} onChange={media => setChoices({...choices, media})} text="Pack the media" about="Media that haven’t changed since the last build aren’t packed again. Without this, only the .odix file is published, and readers go on using the .res.zip they have." />
+      <Option checked={choices.minify} onChange={minify => setChoices({...choices, minify})} text="Minify the HTML" about="Leaves out white space and comments that don’t show. Edits that readers made in DictTango are tied to the exact text, so changing this setting later separates them from their entries." />
       <p className="hint">Studio checks and builds the dictionary, then puts it in a new folder with today’s date in this one. What is there already stays. If there are problems, it asks first.</p>
     </Dialog>
   );
@@ -63,6 +69,10 @@ export function remarks(c: PublishCheck): string {
   if (c.draft) parts.push(`${entries(c.draft)} ${c.draft === 1 ? 'is a draft' : 'are drafts'}.`);
   if (c.needs_review) parts.push(`${entries(c.needs_review)} ${c.needs_review === 1 ? 'needs' : 'need'} review.`);
   if (c.check.dead_links_count) parts.push(`${count(c.check.dead_links_count, 'linked word has', 'linked words have')} no entry.`);
+  if (c.no_media) parts.push('The media were left out, so readers need the .res.zip they already have.');
+  if (c.media_reused) parts.push('The media haven’t changed, so they weren’t packed again.');
+  if (c.not_minified) parts.push('The entries aren’t plain HTML, so they weren’t minified.');
+  if (c.keeps_space.length) parts.push(`White space shows as it is written with ${c.keeps_space.length === 1 ? 'the style sheet' : 'the style sheets'} ${c.keeps_space.join(', ')}, so minifying may show; look at some entries.`);
   if (c.no_full_text) parts.push(`The profile “${c.build.profile}” makes no full-text index.`);
   return parts.join(' ');
 }

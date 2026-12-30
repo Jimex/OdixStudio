@@ -1,7 +1,7 @@
 // The backend's commands. Every one about a project names it: the backend has no current project.
 import {Channel, invoke} from '@tauri-apps/api/core';
 import type {
-  BuildStep, BulkDone, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, FoundRow, FoundTexts, FoundView, Generation, Group, Imported, ImportResult, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, PhoneAddress, PhoneView, ProjectState, PublishCheck, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Row, Rows, Search, Settings, SharedLacking, SharedMoved, SharedPlace, SharedView, SnapshotInfo,
+  BuildStep, BulkDone, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, FoundRow, FoundTexts, FoundView, Generation, Group, Imported, ImportChoices, ImportResult, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, PhoneAddress, PhoneView, ProjectState, PublishCheck, PublishChoices, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Row, Rows, Search, Settings, SharedLacking, SharedMoved, SharedPlace, SharedView, SnapshotInfo,
   SolutionView, SourceLook, SourceRelation, Status, TemplateText, Unsaved,
 } from './types';
 
@@ -58,8 +58,8 @@ export const api = {
   /** `add` puts it into the open Solution; otherwise it is opened alone. */
   createProject: (folder: string, title: string, add: boolean) => invoke<NewProject>('create_project', {folder, title, add}),
   openProject: (path: string, progress: (p: JobProgress) => void) => start<SolutionView>('open_project', {path}, progress),
-  importProject: (sources: string[], folder: string, expandCompact: boolean, add: boolean, progress: (p: JobProgress) => void) =>
-    start<ImportResult>('import_project', {sources, folder, expandCompact, add}, progress),
+  importProject: (sources: string[], folder: string, choices: ImportChoices, add: boolean, progress: (p: JobProgress) => void) =>
+    start<ImportResult>('import_project', {sources, folder, choices, add}, progress),
   build: (project: string, profile: string, progress: (p: JobProgress) => void) => start<Generation>('build', {project, profile}, progress),
   cancel: (job: number) => invoke<void>('cancel_job', {job}),
 
@@ -117,7 +117,7 @@ export const api = {
   saveSettings: (project: string, settings: Settings, progress: (p: JobProgress) => void) => start<void>('save_settings', {project, settings}, progress),
   reloadSettings: (project: string, progress: (p: JobProgress) => void) => start<void>('reload_settings', {project}, progress),
   /** Builds and checks what `publish` then puts in a new folder in `to`. */
-  preparePublish: (project: string, profile: string, progress: (p: JobProgress) => void) => start<PublishCheck>('prepare_publish', {project, profile}, progress),
+  preparePublish: (project: string, profile: string, choices: PublishChoices, progress: (p: JobProgress) => void) => start<PublishCheck>('prepare_publish', {project, profile, choices}, progress),
   /** Gives the new folder. */
   publish: (project: string, to: string, day: string, progress: (p: JobProgress) => void) => start<string>('publish', {project, to, day}, progress),
   openPublished: (project: string) => invoke<void>('open_published', {project}),

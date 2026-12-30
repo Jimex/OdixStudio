@@ -24,7 +24,7 @@ import {Settings, type SettingsHandle} from './Settings';
 import {Shared} from './Shared';
 import {Snapshots, when} from './Snapshots';
 import {type Doc, TextEditor} from './TextEditor';
-import type {BulkDone, Changed, CheckResult, ComparisonView, Draft, EntryDetail, FoundView, Generation, JobProgress, LinksView, ListView, Match, ProjectState, PublishCheck, Recovered, Rows, SharedView, SourceLook, SourceRelation, Status, Unsaved} from './types';
+import type {BulkDone, Changed, CheckResult, ComparisonView, Draft, EntryDetail, FoundView, Generation, JobProgress, LinksView, ListView, Match, ProjectState, PublishCheck, PublishChoices, Recovered, Rows, SharedView, SourceLook, SourceRelation, Status, Unsaved} from './types';
 import type {Keys, ListHandle} from './VirtualList';
 import {entries, followed, leading} from './words';
 
@@ -625,7 +625,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
   };
 
   // Not in the queue of `act`, so that the editor can go on meanwhile.
-  const publish = async (to: string, profile: string) => {
+  const publish = async (to: string, profile: string, choices: PublishChoices) => {
     setPublishing(false);
     setPublished(null);
     setReady(null);
@@ -634,7 +634,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
     if (!(await save())) return;
     try {
       const {revision} = await api.state(project);
-      const check = await run('Checking and building', progress => api.preparePublish(project, profile, progress));
+      const check = await run('Checking and building', progress => api.preparePublish(project, profile, choices, progress));
       setChecked({result: check.check, revision});
       if (check.check.problems) setReady({check, to});
       else await put(check, to);
@@ -933,7 +933,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
       {source && <SourceDialog files={source.files} look={source.look} onCompare={r => void compare(source.files, r)} onClose={() => setSource(null)} />}
       {renaming && <RenameDialog project={project} entry={renaming.entry} typed={renaming.typed} onRename={(h, all, follow) => rename(renaming.entry.uid, h, all, follow)} onClose={() => setRenaming(null)} />}
       {snapshots && <Snapshots project={project} writable={writable && !job} onRestore={restore} onClose={() => setSnapshots(false)} />}
-      {publishing && <PublishDialog project={project} profiles={state.profiles} chosen={state.default_profile} onPublish={(to, p) => void publish(to, p)} onClose={() => setPublishing(false)} />}
+      {publishing && <PublishDialog project={project} profiles={state.profiles} chosen={state.default_profile} onPublish={(to, p, choices) => void publish(to, p, choices)} onClose={() => setPublishing(false)} />}
       {adding && (
         <NewEntry onClose={() => setAdding(false)}
           onAdd={headword => {

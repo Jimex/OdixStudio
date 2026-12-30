@@ -141,6 +141,9 @@ class App {
     await this.clickAt(x, y);
   }
   /** By its text, or by its name where it shows only a sign. */
+  /** The options of the open dialog that are ticked. */
+  ticked = () => this.js(`[...document.querySelectorAll('dialog .option')].filter(l=>l.querySelector('input').checked).map(l=>l.querySelector('span').firstChild.textContent)`);
+  tick = text => this.click(`[...document.querySelectorAll('dialog .option')].find(l=>l.querySelector('span').firstChild.textContent===${JSON.stringify(text)}).querySelector('input')`);
   button = text => this.click(`${seen('button')}.find(b=>(b.getAttribute('aria-label')??b.textContent)===${JSON.stringify(text)}&&!b.disabled&&(!document.querySelector('dialog')||b.closest('dialog')))`);
   /** Chooses in the menu that the button `name` opens. */
   async from(name, text) {
@@ -438,10 +441,13 @@ async function words(dir) {
 }
 
 const texts = (file, entries) => fs.writeFileSync(file, entries.map(e => `${e}\r\n</>\r\n`).join(''));
-async function importTexts(app, file, count) {
+async function importTexts(app, file, count, ...options) {
   app.dialogs.push([file]);
   await app.begin('Import…');
   await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the dialog');
+  assert.deepEqual(await app.ticked(), ['Detect shared content']);
+  for (const o of options) await app.tick(o);
+  if (options.length) await app.picture('import');
   await app.button('Import');
   await app.until(async () => (await app.js(`${seen('footer')}[0]?.textContent??''`)).startsWith(`${count} entries`), 'the imported entries');
   await app.until(async () => (await app.rows()).length > 0, 'the list');
@@ -1573,13 +1579,17 @@ async function shared(dir) {
 async function publish(dir) {
   const inDir = (...p) => path.join(dir, ...p);
   const file = inDir('words.txt');
-  texts(file, ['ant\r\n<p>an ant</p>', 'bee\r\n<p>a <img src="bee.png"> bee, see <a href="entry://wasp">wasp</a></p>']);
+  texts(file, ['ant\r\n<p>an ant</p>', 'bee\r\n<div><p>a <img src="bee.png"> bee, see <a href="entry://wasp">wasp</a></p><p>more</p></div>']);
   fs.mkdirSync(inDir('out'));
   fs.writeFileSync(inDir('out', 'mine.txt'), 'mine');
   const out = () => fs.readdirSync(inDir('out')).sort();
   const app = await App.start(dir);
-  await importTexts(app, file, 2);
+  await importTexts(app, file, 2, 'Format the HTML', 'Detect shared content');
   const project = inDir('words project');
+  await app.open('bee');
+  // The editor wraps the long line.
+  await app.until(async () => /^<div>\n  <p>a <img [^]*<\/p>\n  <p>more<\/p>\n<\/div>$/.test(await app.text()), 'the formatted text');
+  ok('import with formatted HTML, without looking for shared content');
   const says = part => app.until(async () => (await app.notice()).includes(part), part, 30000);
   const quiet = () => app.until(() => app.js(`!document.querySelector('.job')`), 'the end of the job', 30000);
   const ask = async () => {
@@ -1624,11 +1634,37 @@ async function publish(dir) {
   // Repaired: published at once, in the same folder, which is remembered.
   fs.mkdirSync(path.join(project, 'resources'), {recursive: true});
   fs.writeFileSync(path.join(project, 'resources', 'bee.png'), 'x');
+  // A file that was only just written could change once more, so its package isn't used again.
+  const old = new Date(Date.now() - 60000);
+  fs.utimesSync(path.join(project, 'resources', 'bee.png'), old, old);
   await ask();
   assert.equal(await given(), `${inDir('out')}|release`);
   await app.button('Publish');
   await says(`${first} (2)`);
   assert.deepEqual([out(), fs.readdirSync(inDir('out', `${first} (2)`))], [['mine.txt', first, `${first} (2)`], ['words.odix', 'words.res.zip']]);
+
+  // The same media again, and entries without what doesn't show.
+  await quiet();
+  assert(!(await app.notice()).includes('packed again'));
+  await ask();
+  assert.deepEqual(await app.ticked(), ['Pack the media']);
+  await app.tick('Minify the HTML');
+  await app.picture('publish-options');
+  await app.button('Publish');
+  await says('The media haven’t changed, so they weren’t packed again.');
+  await says(`${first} (3)`);
+  const zip = n => fs.readFileSync(inDir('out', `${first} (${n})`, 'words.res.zip'));
+  assert(zip(2).equals(zip(3)));
+  // Then none. Both choices are remembered.
+  await quiet();
+  await ask();
+  assert.deepEqual(await app.ticked(), ['Pack the media', 'Minify the HTML']);
+  await app.tick('Pack the media');
+  await app.button('Publish');
+  await says('The media were left out, so readers need the .res.zip they already have.');
+  await says(`${first} (4)`);
+  assert.deepEqual(fs.readdirSync(inDir('out', `${first} (4)`)), ['words.odix']);
+  ok('publishing minified, with the media of the last time and without any');
 
   // Refused, and overtaken by another build.
   await quiet();
@@ -1649,7 +1685,7 @@ async function publish(dir) {
   await quiet();
   await app.button('Publish anyway');
   await says('Nothing was published: the project was built again meanwhile');
-  assert.equal(out().length, 3);
+  assert.equal(out().length, 5);
   assert(!(await app.notice()).includes('Not published yet'));
   assert.equal(fs.readFileSync(inDir('out', 'mine.txt'), 'utf8'), 'mine');
   assert.deepEqual(app.errors, []);

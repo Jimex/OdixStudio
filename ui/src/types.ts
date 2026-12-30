@@ -251,6 +251,16 @@ library_problems: Array<string>,
  */
 dead_links: Array<DeadLink>, dead_links_count: number, };
 
+export type PublishChoices = { 
+/**
+ * Leave out white space and comments that don't show.
+ */
+minify: boolean, 
+/**
+ * Put the media in too. They are only packed when they have changed.
+ */
+media: boolean, };
+
 export type PublishCheck = { build: Generation, check: CheckResult, 
 /**
  * Those of `author`, `licence` and `languages` that the settings leave empty.
@@ -263,7 +273,23 @@ draft: number, needs_review: number,
 /**
  * The profile makes no full-text index.
  */
-no_full_text: boolean, };
+no_full_text: boolean, 
+/**
+ * The dictionary has media, but they were left out.
+ */
+no_media: boolean, 
+/**
+ * The media are those of an earlier build, which haven't changed.
+ */
+media_reused: boolean, 
+/**
+ * It should have been minified, but its entries aren't plain HTML.
+ */
+not_minified: boolean, 
+/**
+ * Stylesheets with which it may show that the entries were minified.
+ */
+keeps_space: Array<string>, };
 
 export type PhoneAddress = { ip: string, name: string, };
 
@@ -354,6 +380,20 @@ sources: Array<MediaSource>,
 used_by: string[], };
 
 export type NewProject = { solution: SolutionView, project: string, };
+
+export type ImportChoices = { 
+/**
+ * Write out MDict's numbered styles in every entry.
+ */
+expand_compact: boolean, 
+/**
+ * Move what all entries share into the templates.
+ */
+find_shared: boolean, 
+/**
+ * Lay the entries' HTML out in lines.
+ */
+format: boolean, };
 
 export type ImportResult = { solution: SolutionView, project: string, entries: number, redirects: number, warnings: Array<string>, };
 

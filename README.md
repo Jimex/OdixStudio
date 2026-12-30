@@ -4,7 +4,7 @@ A desktop editor for dictionaries in the [ODIX format](../odix/README.md). It wo
 
 What works so far:
 
-- create, open and import projects
+- create, open and import projects. An import can move what entries share into the templates, and format their HTML
 - Solutions (`.odixsln`): several projects open side by side, in groups and in an order of your own; a project can also be opened alone
 - Build All: the projects of a Solution one after another, while you go on editing
 - shared libraries (`.odixlib`): stylesheets, fonts and other media that several projects use, all of them or a part
@@ -18,7 +18,7 @@ What works so far:
 - snapshots to go back to, and unsaved texts brought back after a crash
 - the project check, and builds with progress and cancelling
 - the preview on a phone: in its browser, over Wi-Fi or a USB cable, while you edit
-- publish: check and build in one go, then the finished files in a new dated folder in one you choose
+- publish: check and build in one go, then the finished files in a new dated folder in one you choose. The HTML can be minified, and media are packed only when they have changed, or left out
 
 Not yet: MDict's numbered styles and custom data in the settings, which stay as they were imported.
 

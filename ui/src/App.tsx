@@ -399,9 +399,9 @@ export function App() {
       case 'import':
         return (
           <ImportProject sources={asked.sources} into={into} onClose={onClose}
-            onImport={(folder, expand, add) =>
+            onImport={(folder, choices, add) =>
               void make(add, async () => {
-                const r = await run('Importing', progress => api.importProject(asked.sources, folder, expand, add, progress));
+                const r = await run('Importing', progress => api.importProject(asked.sources, folder, choices, add, progress));
                 setNotes([`Imported ${r.entries.toLocaleString()} entries and ${r.redirects.toLocaleString()} redirects.`, ...r.warnings]);
                 return r;
               })

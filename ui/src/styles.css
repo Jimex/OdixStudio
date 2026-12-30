@@ -298,6 +298,7 @@ dialog .body { padding: 20px 22px 18px; overflow: auto; }
 dialog .body h2 { margin: 0 0 16px; font-size: 19px; font-weight: 600; }
 dialog label:not(.line) { display: block; margin-bottom: 14px; }
 dialog label.check { display: flex; align-items: flex-start; }
+dialog .option small { display: block; margin-top: 2px; font-size: 12px; line-height: 1.45; color: var(--quiet); text-wrap: pretty; }
 dialog .hint { margin-inline: 0; line-height: 1.5; text-wrap: pretty; }
 dialog label select, dialog label input:not([type='checkbox'], [type='radio']) { width: 100%; min-height: 32px; margin-top: 5px; }
 dialog label input:not([type='checkbox'], [type='radio']) { display: block; }

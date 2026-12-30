@@ -11,7 +11,7 @@ use odix_project::{snapshot, Error, Manifest, Project, Uuid};
 use odix_tools::job::Job;
 use odix_workspace::solution::{Item, OnError, EXTENSION, LIBRARY};
 use odix_workspace::{Outcome, State, Workspace};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::media::{copy_files, Listing, MediaFiles, MediaSource};
@@ -110,6 +110,17 @@ pub struct NewProject {
     pub solution: SolutionView,
     #[ts(type = "string")]
     pub project: Uuid,
+}
+
+/// How a new project's entries are imported.
+#[derive(Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImportChoices {
+    /// Write out MDict's numbered styles in every entry.
+    pub expand_compact: bool,
+    /// Move what all entries share into the templates.
+    pub find_shared: bool,
+    /// Lay the entries' HTML out in lines.
+    pub format: bool,
 }
 
 #[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
@@ -340,11 +351,12 @@ impl Studio {
 
     /// Imports an MDX file or source texts into a new or empty folder and opens the project: in the
     /// open Solution, or alone.
-    pub fn import(&self, sources: &[PathBuf], folder: &Path, expand_compact: bool, add: bool, job: &dyn Job) -> Result<ImportResult> {
+    pub fn import(&self, sources: &[PathBuf], folder: &Path, choices: ImportChoices, add: bool, job: &dyn Job) -> Result<ImportResult> {
         if add {
             saved(&locked(&self.opened))?;
         }
-        let (project, r) = import(sources, folder, &ImportOptions { expand_compact }, job)?;
+        let ImportChoices { expand_compact, find_shared, format } = choices;
+        let (project, r) = import(sources, folder, &ImportOptions { expand_compact, find_shared, format }, job)?;
         let new = self.show_new(project, add)?;
         Ok(ImportResult { solution: new.solution, project: new.project, entries: r.entries, redirects: r.redirects, warnings: r.warnings })
     }

@@ -27,12 +27,12 @@ pub use list::{ListView, Match, Row};
 pub use media::{LibraryEntry, LibraryFolder, LibraryUse, Media, MediaFile, MediaFiles, MediaSource};
 pub use phone::{phone_addresses, PhoneAddress, PhoneView, QrCode};
 pub use preview::{Preview, CLICKS, PREVIEW_CSP};
-pub use project::{Changed, CheckResult, DeadLink, Draft, EntryDetail, Generation, OpenProject, MissingFile, ProjectState, PublishCheck, SnapshotInfo, Status, TemplateText};
+pub use project::{Changed, CheckResult, DeadLink, Draft, EntryDetail, Generation, OpenProject, MissingFile, ProjectState, PublishCheck, PublishChoices, SnapshotInfo, Status, TemplateText};
 pub use redirects::{RedirectRow, RedirectTarget, RedirectView};
 pub use replace::{BulkDone, FoundRow, FoundTexts, FoundView, LinksView, Replaced, Rows, Search};
 pub use settings::{BuildProfile, Settings};
 pub use shared::{SharedDone, SharedLacking, SharedMoved, SharedPart, SharedTemplate, SharedView};
-pub use studio::{BuildAllSettings, BuildStep, GroupItem, ImportResult, LibraryView, NewProject, ProjectItem, SolutionView, StepState, Studio};
+pub use studio::{BuildAllSettings, BuildStep, GroupItem, ImportChoices, ImportResult, LibraryView, NewProject, ProjectItem, SolutionView, StepState, Studio};
 
 pub use odix_project::shared::Place;
 pub use odix_project::update::{Choice, Group};
@@ -85,6 +85,7 @@ mod bindings {
         add(crate::MissingFile::decl());
         add(crate::DeadLink::decl());
         add(crate::CheckResult::decl());
+        add(crate::PublishChoices::decl());
         add(crate::PublishCheck::decl());
         add(crate::PhoneAddress::decl());
         add(crate::QrCode::decl());
@@ -97,6 +98,7 @@ mod bindings {
         add(crate::BuildStep::decl());
         add(crate::LibraryView::decl());
         add(crate::NewProject::decl());
+        add(crate::ImportChoices::decl());
         add(crate::ImportResult::decl());
         add(crate::JobProgress::decl());
         // Types of `odix-project`, by the names it gives them.
