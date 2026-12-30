@@ -42,6 +42,7 @@
     "allow-position",
     "allow-find-link",
     "allow-save-entry",
+    "allow-format-html",
     "allow-add-entry",
     "allow-delete-entry",
     "allow-reorder",

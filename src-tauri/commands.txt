@@ -28,6 +28,7 @@ entry
 position
 find_link
 save_entry
+format_html
 add_entry
 delete_entry
 reorder

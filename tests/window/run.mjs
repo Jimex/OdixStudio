@@ -140,10 +140,10 @@ class App {
     const [x, y] = await this.spot(find);
     await this.clickAt(x, y);
   }
-  /** By its text, or by its name where it shows only a sign. */
   /** The options of the open dialog that are ticked. */
   ticked = () => this.js(`[...document.querySelectorAll('dialog .option')].filter(l=>l.querySelector('input').checked).map(l=>l.querySelector('span').firstChild.textContent)`);
   tick = text => this.click(`[...document.querySelectorAll('dialog .option')].find(l=>l.querySelector('span').firstChild.textContent===${JSON.stringify(text)}).querySelector('input')`);
+  /** By its text, or by its name where it shows only a sign. */
   button = text => this.click(`${seen('button')}.find(b=>(b.getAttribute('aria-label')??b.textContent)===${JSON.stringify(text)}&&!b.disabled&&(!document.querySelector('dialog')||b.closest('dialog')))`);
   /** Chooses in the menu that the button `name` opens. */
   async from(name, text) {
@@ -159,8 +159,8 @@ class App {
   panel = () => this.js(`${seen('.panel')}[0]?.innerText??''`);
   field = label => `${seen(`[aria-label="${label}"]`)}[0]`;
   type = text => this.cdp('Input.insertText', {text});
-  async key(key, code, {ctrl = false, shift = false} = {}) {
-    const p = {key, code: key.length === 1 ? `Key${key.toUpperCase()}` : key, windowsVirtualKeyCode: code, modifiers: (ctrl ? 2 : 0) + (shift ? 8 : 0)};
+  async key(key, code, {ctrl = false, shift = false, alt = false} = {}) {
+    const p = {key, code: key.length === 1 ? `Key${key.toUpperCase()}` : key, windowsVirtualKeyCode: code, modifiers: (alt ? 1 : 0) + (ctrl ? 2 : 0) + (shift ? 8 : 0)};
     await this.cdp('Input.dispatchKeyEvent', {type: 'rawKeyDown', ...p});
     await this.cdp('Input.dispatchKeyEvent', {type: 'keyUp', ...p});
   }
@@ -172,6 +172,17 @@ class App {
   }
   /** Chooses in a drop-down list, whose own menu isn't part of the page. */
   choose = (find, value) => this.js(`(()=>{const s=${find};Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(s,${JSON.stringify(value)});s.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+  /** Opens the menu of the text editor in view; returns what is in it and its background. */
+  async editorMenu() {
+    const [x, y] = await this.js(`(()=>{const r=(${this.editor}).getBoundingClientRect();return [r.x+30,r.y+12]})()`);
+    for (const type of ['mousePressed', 'mouseReleased']) await this.cdp('Input.dispatchMouseEvent', {type, x, y, button: 'right', clickCount: 1});
+    const menu = `[...document.querySelectorAll('.shadow-root-host')].map(h=>h.shadowRoot.querySelector('.monaco-menu-container')).find(m=>m)`;
+    await this.until(() => this.js(`!!${menu}`), 'the menu of the editor');
+    // Monaco takes no clicks in a menu that has only just opened.
+    await wait(500);
+    const seen = await this.js(`(()=>{const m=${menu};return {items:[...m.querySelectorAll('.action-label')].map(a=>a.textContent).filter(t=>t),back:getComputedStyle(m.querySelector('.monaco-scrollable-element')).backgroundColor}})()`);
+    return {...seen, item: text => `[...${menu}.querySelectorAll('.action-label')].find(a=>a.textContent===${JSON.stringify(text)})`};
+  }
   /** The text editor that is in view. */
   editor = `[...document.querySelectorAll('.monaco .view-lines')].find(e=>e.offsetParent)`;
   /** Puts the cursor at the end of the text and types. */
@@ -292,6 +303,27 @@ async function words(dir) {
   await app.button('Redo');
   await app.until(async () => /typed$/.test(await app.text()), 'the text made again');
   ok('leaving an entry saves it; undo and redo');
+
+  const typed = await app.text();
+  await app.write('<div><p>one</p><p>two</p></div>');
+  const menu = await app.editorMenu();
+  assert(menu.items.includes('Format HTML'), `in the menu: ${menu.items}`);
+  assert.match(menu.back, /^rgb\(/, 'the menu must not be transparent');
+  await app.picture('editor-menu');
+  await app.click(menu.item('Format HTML'));
+  const laidOut = `${typed}<div>\n  <p>one</p>\n  <p>two</p>\n</div>`;
+  await app.until(async () => (await app.text()) === laidOut, 'the formatted text');
+  await app.key('z', 90, {ctrl: true});
+  await app.until(async () => (await app.text()) === `${typed}<div><p>one</p><p>two</p></div>`, 'the text before formatting');
+  await app.key('End', 35, {ctrl: true});
+  await app.key('f', 70, {shift: true, alt: true});
+  await app.until(async () => (await app.text()) === laidOut, 'the text formatted with the keys');
+  // The cursor is still at the end.
+  await app.type('!');
+  await app.until(async () => (await app.text()) === `${laidOut}!`, 'typing after formatting');
+  await app.button('Revert');
+  await app.until(async () => (await app.text()) === typed, 'the saved text again');
+  ok('formatting from the menu of the editor');
 
   await app.replace(app.field('Headword'), 'zebra');
   await app.previewSays('typed');

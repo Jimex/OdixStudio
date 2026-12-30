@@ -72,6 +72,8 @@ export const api = {
   findLink: (project: string, link: string) => invoke<string | null>('find_link', {project, link}),
 
   save: (project: string, draft: Draft) => invoke<Changed>('save_entry', {project, draft}),
+  /** Lays HTML out in lines, as an import does. */
+  formatHtml: (text: string) => invoke<string>('format_html', {text}),
   add: (project: string, headword: string) => invoke<Changed>('add_entry', {project, headword}),
   remove: (project: string, uid: string) => invoke<Changed>('delete_entry', {project, uid}),
   reorder: (project: string, headword: string, order: string[], show: string) => invoke<Changed>('reorder', {project, headword, order, show}),

@@ -22,6 +22,7 @@ mod tests;
 
 pub use compare::{Choices, Chosen, ComparedList, ComparedMedia, ComparedRow, ComparedTexts, ComparisonView, EarlierImport, GroupCount, Imported, Names, Outcome, SourceLook, SourceRelation};
 pub use drafts::{Recovered, Unsaved};
+pub use odix_project::layout::format as format_html;
 pub use jobs::{Cancel, JobProgress, Reporter};
 pub use list::{ListView, Match, Row};
 pub use media::{LibraryEntry, LibraryFolder, LibraryUse, Media, MediaFile, MediaFiles, MediaSource};

@@ -197,6 +197,12 @@ fn save_entry(studio: State<Studio>, project: Uuid, draft: Draft) -> Answer<Chan
     Ok(studio.project(project)?.save(&draft)?)
 }
 
+/// The text laid out in lines, as an import does it.
+#[tauri::command(async)]
+fn format_html(text: String) -> String {
+    studio_core::format_html(&text)
+}
+
 #[tauri::command(async)]
 fn add_entry(studio: State<Studio>, project: Uuid, headword: String) -> Answer<Changed> {
     Ok(studio.project(project)?.add(&headword)?)
@@ -696,6 +702,7 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         position,
         find_link,
         save_entry,
+        format_html,
         add_entry,
         delete_entry,
         reorder,
