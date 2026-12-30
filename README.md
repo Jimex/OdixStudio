@@ -49,6 +49,8 @@ The ODIX repository must be checked out beside this one, in a folder named `odix
 
 Needs stable Rust (MSVC), Node 22 and WebView2, which Windows 11 has.
 
+The finished `odix-studio.exe` is one file that needs nothing beside it, only WebView2. The Visual C++ runtime is built in (`.cargo/config.toml`).
+
 ```sh
 npm --prefix ui install
 npm --prefix ui run tauri dev                   # run it, with the interface reloading as you edit
