@@ -132,7 +132,7 @@ You can also type into the headword field itself. That changes only this entry. 
 A redirect leads from one word to an entry: whoever looks up *kitty* gets *cat*. Enter the **Key** and what it **Leads to**, and press **Add redirect**. Click a redirect in the list to change or delete it.
 
 - If several entries have the target headword, all of them are shown. To lead to one of them only, open it in the editor and tick **Only the entry “…” that is open in the editor**.
-- **#part** marks a redirect that leads to a part of the entry. It comes from an import and stays when you change the key or the target; it can't be typed here yet.
+- **Anchor** leads to a part of the entry: enter the `id` of an element in the entry's HTML, such as `noun` for `<div id="noun">`. The list shows it as **#noun**. Leave it empty to lead to the start. Nothing checks whether the entry has such an element; if it doesn't, the entry opens at its start.
 - **leads nowhere** marks a redirect whose target no entry has. A build leaves it out.
 
 ## Find and replace

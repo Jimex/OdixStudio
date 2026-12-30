@@ -84,8 +84,8 @@ export const api = {
 
   redirects: (project: string, query: string, show: string | null) => invoke<RedirectView>('redirects', {project, query, show}),
   redirectRows: (project: string, gen: number, start: number, count: number) => invoke<RedirectRow[] | null>('redirect_rows', {project, gen, start, count}),
-  addRedirect: (project: string, key: string, target: RedirectTarget) => invoke<[string, Changed]>('add_redirect', {project, key, target}),
-  setRedirect: (project: string, uid: string, key: string, target: RedirectTarget) => invoke<Changed>('set_redirect', {project, uid, key, target}),
+  addRedirect: (project: string, key: string, target: RedirectTarget, anchor: string) => invoke<[string, Changed]>('add_redirect', {project, key, target, anchor}),
+  setRedirect: (project: string, uid: string, key: string, target: RedirectTarget, anchor: string) => invoke<Changed>('set_redirect', {project, uid, key, target, anchor}),
   deleteRedirect: (project: string, uid: string) => invoke<Changed>('delete_redirect', {project, uid}),
 
   templates: (project: string) => invoke<TemplateText[]>('templates', {project}),

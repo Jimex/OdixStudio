@@ -589,12 +589,12 @@ fn redirects_are_listed_changed_and_undone() {
     let to = |h: &str| RedirectTarget::Headword(h.into());
     let list = |q: &str| p.redirects(q, None).unwrap().first.into_iter().map(|r| (r.key, r.target, r.leads)).collect::<Vec<_>>();
     let row = |k: &str, t: &str, leads| (k.to_owned(), t.to_owned(), leads);
-    let (one, r) = p.add_redirect("emmet", to("ANT")).unwrap();
+    let (one, r) = p.add_redirect("emmet", to("ANT"), "").unwrap();
     assert_eq!((r.entries_changed, r.entry, r.state.redirects, r.state.undo.as_deref()), (false, None, 1, Some("Add redirect \u{201c}emmet\u{201d}")));
-    let (two, _) = p.add_redirect("drone", RedirectTarget::Entry(b)).unwrap();
-    p.add_redirect("pismire", to("emmet")).unwrap();
-    p.add_redirect("self", to("Self")).unwrap();
-    p.add_redirect("gone", to("nothing")).unwrap();
+    let (two, _) = p.add_redirect("drone", RedirectTarget::Entry(b), "").unwrap();
+    p.add_redirect("pismire", to("emmet"), "").unwrap();
+    p.add_redirect("self", to("Self"), "").unwrap();
+    p.add_redirect("gone", to("nothing"), "").unwrap();
     assert_eq!(list(""), [row("drone", "bee", true), row("emmet", "ANT", true), row("gone", "nothing", false), row("pismire", "emmet", true), row("self", "Self", false)]);
     // By key and by target.
     assert_eq!(list("EMM"), [row("emmet", "ANT", true), row("pismire", "emmet", true)]);
@@ -608,16 +608,43 @@ fn redirects_are_listed_changed_and_undone() {
     assert_eq!(list("drone"), [row("drone", "", false)]);
     p.undo(false, &NoJob).unwrap();
 
-    let r = p.set_redirect(one, "pismire2", to("wasp")).unwrap();
+    let r = p.set_redirect(one, "pismire2", to("wasp"), "").unwrap();
     assert_eq!((list("pismire2"), list("ant")), (vec![row("pismire2", "wasp", true)], vec![]));
-    assert_eq!(p.set_redirect(one, "pismire2", to("wasp")).unwrap().state, r.state);
+    assert_eq!(p.set_redirect(one, "pismire2", to("wasp"), "").unwrap().state, r.state);
     let r = p.undo(false, &NoJob).unwrap();
     assert!(!r.entries_changed && r.entry.is_none() && list("ant") == [row("emmet", "ANT", true)]);
     p.delete_redirect(two).unwrap();
     assert_eq!((list("drone"), p.state().unwrap().redirects), (vec![], 4));
     assert_eq!(p.delete_redirect(two).unwrap_err().code(), "not-found");
-    assert_eq!(p.add_redirect(" ", to("Ant")).unwrap_err().code(), "invalid");
+    assert_eq!(p.add_redirect(" ", to("Ant"), "").unwrap_err().code(), "invalid");
     assert_eq!(p.find("pismire").unwrap(), Some(a));
+}
+
+#[test]
+fn the_anchor_of_a_redirect_is_typed_and_undone() {
+    let dir = Dir::new();
+    let (p, [_, b]) = project(&dir, [("ant", "1"), ("bee", "2")]);
+    let to = |h: &str| RedirectTarget::Headword(h.into());
+    let shown = || p.redirects("", None).unwrap().first.into_iter().map(|r| (r.key, r.target, r.anchor.unwrap_or_default())).collect::<Vec<_>>();
+    let row = |k: &str, t: &str, a: &str| vec![(k.to_owned(), t.to_owned(), a.to_owned())];
+    let (uid, r) = p.add_redirect("emmet", to("ant"), " #part 1 ").unwrap();
+    assert_eq!((shown(), r.state.undo.as_deref()), (row("emmet", "ant", "part 1"), Some("Add redirect \u{201c}emmet\u{201d}")));
+    // Adding is one step, and so is changing all of it.
+    p.undo(false, &NoJob).unwrap();
+    assert_eq!(shown(), []);
+    p.redo(false, &NoJob).unwrap();
+    p.set_redirect(uid, "drone", RedirectTarget::Entry(b), "two").unwrap();
+    assert_eq!(shown(), row("drone", "bee", "two"));
+    p.undo(false, &NoJob).unwrap();
+    assert_eq!(shown(), row("emmet", "ant", "part 1"));
+    // The anchor alone; the same again is no change.
+    let r = p.set_redirect(uid, "emmet", to("ant"), "two").unwrap();
+    assert_eq!((shown(), p.set_redirect(uid, "emmet", to("ant"), "#two").unwrap().state), (row("emmet", "ant", "two"), r.state));
+    p.set_redirect(uid, "emmet", to("ant"), "#").unwrap();
+    assert_eq!(shown(), row("emmet", "ant", ""));
+    assert_eq!(p.set_redirect(uid, "emmet", to("ant"), "a\nb").unwrap_err().code(), "invalid");
+    assert_eq!(p.add_redirect("x", to("ant"), "a\tb").unwrap_err().code(), "invalid");
+    assert_eq!(shown(), row("emmet", "ant", ""));
 }
 
 #[test]
@@ -734,9 +761,9 @@ fn the_check_names_what_is_wrong() {
     p.add_media_files("resources", &[dir.write("yes.png", "x")], false).unwrap();
     let c = p.check(&NoJob).unwrap();
     assert_eq!((c.problems, c.entries, c.missing_media.iter().map(|m| (m.path.as_str(), m.links, m.first.as_str())).collect::<Vec<_>>()), (1, 2, vec![("no.png", 1, "ant")]));
-    p.add_redirect("x", RedirectTarget::Headword("nothing".into())).unwrap();
-    p.add_redirect("y", RedirectTarget::Headword("z".into())).unwrap();
-    p.add_redirect("z", RedirectTarget::Headword("y".into())).unwrap();
+    p.add_redirect("x", RedirectTarget::Headword("nothing".into()), "").unwrap();
+    p.add_redirect("y", RedirectTarget::Headword("z".into()), "").unwrap();
+    p.add_redirect("z", RedirectTarget::Headword("y".into()), "").unwrap();
     let c = p.check(&NoJob).unwrap();
     assert_eq!((c.problems, c.nowhere, c.nowhere_count, c.circles), (4, vec!["x \u{2192} nothing".to_owned()], 1, vec!["y \u{2192} z".to_owned(), "z \u{2192} y".to_owned()]));
 }
@@ -974,9 +1001,9 @@ fn anchors_of_redirects_are_kept_or_left_out() {
     let p = import("q", true);
     assert_eq!(shown(&p), ("ant".to_owned(), Some("a".to_owned())));
     // Another key leaves the place alone, and a comparison names both places.
-    p.set_redirect(row(&p).uid, "emmets", RedirectTarget::Headword("ant".into())).unwrap();
+    p.set_redirect(row(&p).uid, "emmets", RedirectTarget::Headword("ant".into()), "a").unwrap();
     assert_eq!(row(&p).anchor.as_deref(), Some("a"));
-    p.set_redirect(row(&p).uid, "emmet", RedirectTarget::Headword("ant".into())).unwrap();
+    p.set_redirect(row(&p).uid, "emmet", RedirectTarget::Headword("ant".into()), "a").unwrap();
     let v = p.compare(newer.to_vec(), SourceRelation::Newer { import: 1 }, &NoJob).unwrap();
     assert_eq!(groups(&v), [(false, Group::Same, 1, 0), (true, Group::Conflict, 1, 0)]);
     let l = p.compared(true, Group::Conflict, "", Match::Contains).unwrap();
@@ -1211,7 +1238,7 @@ fn what_is_found_is_chosen_from_and_replaced() {
 fn headwords_are_renamed_with_their_links() {
     let dir = Dir::new();
     let (p, [ant, _, bee, _]) = project(&dir, [("ant (x)", "<a href=\"entry://bee (x)\">b</a>"), ("(x)", ""), ("bee (x)", "<a href=\"entry://ant (x)\">a</a>"), ("bee", "")]);
-    p.add_redirect("emmet", RedirectTarget::Headword("ant (x)".into())).unwrap();
+    p.add_redirect("emmet", RedirectTarget::Headword("ant (x)".into()), "").unwrap();
     let search = Search { headwords: true, regex: true, ..look(r" ?\(x\)$", "") };
     let v = p.search(search.clone(), &NoJob).unwrap().unwrap();
     assert_eq!((v.total, v.unfit, v.first.iter().map(|r| r.new.clone().unwrap()).collect::<Vec<_>>()), (2, 1, vec!["ant".into(), "bee".into()]));
@@ -1404,7 +1431,7 @@ fn a_phone_is_shown_the_entry_in_the_editor_and_nothing_else() {
     let ant = new(&p, "ant", "<img src=\"/a.png\"> <a href=\"entry://bee\">x</a>");
     let bee = new(&p, "bee", "a saved bee");
     new(&p, "bee", "another bee");
-    p.add_redirect("Biene \u{e9}", RedirectTarget::Headword("bee".into())).unwrap();
+    p.add_redirect("Biene \u{e9}", RedirectTarget::Headword("bee".into()), "").unwrap();
     let cat = new(&other, "cat", "secret cat");
     dir.write("first/resources/a.css", "0123456789");
     p.media();

@@ -204,6 +204,12 @@ pub struct DeadLink {
     pub first: String,
 }
 
+/// An anchor as an author types it, without spaces around it and the `#` before it.
+fn typed_anchor(s: &str) -> Option<String> {
+    let s = s.trim();
+    Some(s.strip_prefix('#').unwrap_or(s).trim()).filter(|a| !a.is_empty()).map(str::to_owned)
+}
+
 /// What an author has to repair. Long lists are cut to [`MAX_ROWS`]; the counts are of all.
 #[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
 pub struct CheckResult {
@@ -1127,17 +1133,26 @@ impl OpenProject {
         locked(&self.redirects).rows(&index, &rules, gen, start, count.min(MAX_ROWS))
     }
 
-    /// Adds a redirect and returns its id with the change.
-    pub fn add_redirect(&self, key: &str, target: RedirectTarget) -> Result<(Uuid, Changed)> {
+    /// Adds a redirect and returns its id with the change. `anchor` is the place in the entry, as it
+    /// was typed: with or without its `#`, or empty for the entry's start.
+    pub fn add_redirect(&self, key: &str, target: RedirectTarget, anchor: &str) -> Result<(Uuid, Changed)> {
         let uid = Uuid::now_v7();
-        let edit = Edit::AddRedirect { uid, key: key.into(), target: target.into() };
-        Ok((uid, self.apply(&mut locked(&self.project), &format!("Add redirect \u{201c}{key}\u{201d}"), &[edit], BTreeSet::new(), None)?))
+        let mut edits = vec![Edit::AddRedirect { uid, key: key.into(), target: target.into() }];
+        edits.extend(typed_anchor(anchor).map(|a| Edit::SetAnchor { uid, anchor: Some(a) }));
+        Ok((uid, self.apply(&mut locked(&self.project), &format!("Add redirect \u{201c}{key}\u{201d}"), &edits, BTreeSet::new(), None)?))
     }
 
-    pub fn set_redirect(&self, uid: Uuid, key: &str, target: RedirectTarget) -> Result<Changed> {
+    pub fn set_redirect(&self, uid: Uuid, key: &str, target: RedirectTarget, anchor: &str) -> Result<Changed> {
         let mut project = locked(&self.project);
         let (old, target) = (project.db().redirect(uid)?.ok_or(Error::NotFound(uid))?, Target::from(target));
-        let edits = if old.key == key && old.target == target { vec![] } else { vec![Edit::SetRedirect { uid, key: key.into(), target }] };
+        let anchor = typed_anchor(anchor);
+        let mut edits = Vec::new();
+        if old.key != key || old.target != target {
+            edits.push(Edit::SetRedirect { uid, key: key.into(), target });
+        }
+        if old.anchor != anchor {
+            edits.push(Edit::SetAnchor { uid, anchor });
+        }
         self.apply(&mut project, &format!("Edit redirect \u{201c}{key}\u{201d}"), &edits, BTreeSet::new(), None)
     }
 

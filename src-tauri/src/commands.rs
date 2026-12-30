@@ -362,13 +362,13 @@ fn redirect_rows(studio: State<Studio>, project: Uuid, gen: u64, start: usize, c
 }
 
 #[tauri::command(async)]
-fn add_redirect(studio: State<Studio>, project: Uuid, key: String, target: RedirectTarget) -> Answer<(Uuid, Changed)> {
-    Ok(studio.project(project)?.add_redirect(&key, target)?)
+fn add_redirect(studio: State<Studio>, project: Uuid, key: String, target: RedirectTarget, anchor: String) -> Answer<(Uuid, Changed)> {
+    Ok(studio.project(project)?.add_redirect(&key, target, &anchor)?)
 }
 
 #[tauri::command(async)]
-fn set_redirect(studio: State<Studio>, project: Uuid, uid: Uuid, key: String, target: RedirectTarget) -> Answer<Changed> {
-    Ok(studio.project(project)?.set_redirect(uid, &key, target)?)
+fn set_redirect(studio: State<Studio>, project: Uuid, uid: Uuid, key: String, target: RedirectTarget, anchor: String) -> Answer<Changed> {
+    Ok(studio.project(project)?.set_redirect(uid, &key, target, &anchor)?)
 }
 
 #[tauri::command(async)]

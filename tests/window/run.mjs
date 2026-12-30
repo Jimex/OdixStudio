@@ -589,6 +589,11 @@ async function tabs(dir) {
   await app.replace(app.field('Redirect target'), 'BEE');
   await app.button('Add redirect');
   await app.until(async () => (await line('buzz')) === 'buzz → BEE', 'the new redirect');
+  await app.click(app.row('buzz', '.panel'));
+  await app.until(async () => (await app.js(`${app.field('Redirect key')}.value`)) === 'buzz', 'the new redirect in the form');
+  await app.replace(app.field('Redirect anchor'), '#wing');
+  await app.button('Save redirect');
+  await app.until(async () => (await line('buzz')) === 'buzz → BEE #wing' && (await app.js(`${app.field('Redirect anchor')}.value`)) === 'wing', 'the anchor, also in the form');
   await app.click(app.row('gone', '.panel'));
   await app.until(async () => (await app.js(`${app.field('Redirect target')}.value`)) === 'nowhere', 'the redirect in the form');
   await app.replace(app.field('Redirect target'), 'buzz');

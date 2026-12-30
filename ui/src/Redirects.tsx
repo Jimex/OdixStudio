@@ -15,7 +15,8 @@ const draw = (r: RedirectRow) => (
     {!r.leads && <span className="mark bad">leads nowhere</span>}
   </>
 );
-const NEW = {uid: null as string | null, key: '', target: '', entry: null as string | null};
+const NEW = {uid: null as string | null, key: '', target: '', anchor: '', entry: null as string | null};
+const formOf = (r: RedirectRow) => ({uid: r.uid, key: r.key, target: r.target, anchor: r.anchor ?? '', entry: r.entry});
 
 export function Redirects({project, active, writable, revision, query, onQuery, current, change, onFollow}: {
   project: string;
@@ -50,7 +51,7 @@ export function Redirects({project, active, writable, revision, query, onQuery, 
         const row = uid && seen.current !== revision ? v.position === null ? null : (await fetch(v.gen, v.position, 1))?.[0] : undefined;
         if (call !== calls.current) return;
         seen.current = revision;
-        if (row !== undefined) setForm(row ? {uid: row.uid, key: row.key, target: row.target, entry: row.entry} : NEW);
+        if (row !== undefined) setForm(row ? formOf(row) : NEW);
         setView(v);
         setShown(query);
         setPosition(v.position);
@@ -66,8 +67,8 @@ export function Redirects({project, active, writable, revision, query, onQuery, 
     e.preventDefault();
     if (!ready) return;
     void change(async () => {
-      if (form.uid) return api.setRedirect(project, form.uid, form.key, target);
-      const [, r] = await api.addRedirect(project, form.key.trim(), target);
+      if (form.uid) return api.setRedirect(project, form.uid, form.key, target, form.anchor);
+      const [, r] = await api.addRedirect(project, form.key.trim(), target, form.anchor);
       // Ready for the next one that leads to the same place.
       setForm(f => ({...f, key: ''}));
       keyField.current?.focus();
@@ -89,6 +90,7 @@ export function Redirects({project, active, writable, revision, query, onQuery, 
       <form className="bar" onSubmit={submit}>
         <label>Key<input ref={keyField} value={form.key} onChange={e => setForm({...form, key: e.target.value})} readOnly={!writable} aria-label="Redirect key" spellCheck={false} /></label>
         <label>Leads to<input value={form.target} onChange={e => setForm({...form, target: e.target.value})} readOnly={!writable || !!form.entry} aria-label="Redirect target" spellCheck={false} /></label>
+        <label title="The id of an element in the entry. Empty: the entry’s start.">Anchor<input value={form.anchor} onChange={e => setForm({...form, anchor: e.target.value})} readOnly={!writable} placeholder="Start of the entry" aria-label="Redirect anchor" spellCheck={false} /></label>
         <button className="primary" disabled={!ready}>{form.uid ? 'Save redirect' : 'Add redirect'}</button>
         {form.uid && <button type="button" onClick={start} disabled={!writable}>New redirect</button>}
         {form.uid && <button type="button" onClick={remove} disabled={!writable}>Delete redirect</button>}
@@ -104,7 +106,7 @@ export function Redirects({project, active, writable, revision, query, onQuery, 
       <div className="filter"><input type="search" value={query} onChange={e => onQuery(e.target.value)} placeholder="Filter by key or target" aria-label="Filter redirects" spellCheck={false} /></div>
       <VirtualList label="Redirects" view={view} fetch={fetch} id={id} draw={draw} filter={shown} selected={form.uid} position={position} onOpen={r => onFollow(r.target, r.entry)}
         onSelect={(r, i) => {
-          setForm({uid: r.uid, key: r.key, target: r.target, entry: r.entry});
+          setForm(formOf(r));
           setPosition(i);
         }} />
       <footer>{view.total.toLocaleString()} {view.total === 1 ? 'redirect' : 'redirects'}</footer>
