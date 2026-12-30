@@ -1,6 +1,10 @@
 # ODIX Studio
 
-A desktop editor for dictionaries in the [ODIX format](../odix/README.md). It works on dictionary projects (`.odixproj`), whose contract is `docs/project-format.md` in the ODIX repository. Windows only for now.
+English · [简体中文](README.zh-CN.md)
+
+A desktop editor for dictionaries in the [ODIX format](https://github.com/Jimex/Odix). It works on dictionary projects (`.odixproj`), whose contract is `docs/project-format.md` in the ODIX repository. Windows only for now.
+
+The [user manual](docs/manual.md) shows how to use it, with pictures.
 
 What works so far:
 
