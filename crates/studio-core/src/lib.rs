@@ -17,6 +17,7 @@ mod settings;
 mod shared;
 mod speex;
 mod studio;
+mod user;
 #[cfg(test)]
 mod tests;
 
@@ -31,9 +32,10 @@ pub use preview::{Preview, CLICKS, PREVIEW_CSP};
 pub use project::{Changed, CheckResult, DeadLink, Draft, EntryDetail, Generation, OpenProject, MissingFile, ProjectState, PublishCheck, PublishChoices, SnapshotInfo, Status, TemplateText};
 pub use redirects::{RedirectRow, RedirectTarget, RedirectView};
 pub use replace::{BulkDone, FoundRow, FoundTexts, FoundView, LinksView, Replaced, Rows, Search};
-pub use settings::{BuildProfile, Settings};
+pub use settings::{BuildProfile, NumberedStyle, Settings, StyleUse};
 pub use shared::{SharedDone, SharedLacking, SharedMoved, SharedPart, SharedTemplate, SharedView};
 pub use studio::{BuildAllSettings, BuildStep, GroupItem, ImportChoices, ImportResult, LibraryView, NewProject, ProjectItem, SolutionView, StepState, Studio};
+pub use user::{UserFile, UserFiles};
 
 pub use odix_project::shared::Place;
 pub use odix_project::update::{Choice, Group};
@@ -82,7 +84,11 @@ mod bindings {
         add(crate::MediaFile::decl());
         add(crate::MediaFiles::decl());
         add(crate::BuildProfile::decl());
+        add(crate::NumberedStyle::decl());
         add(crate::Settings::decl());
+        add(crate::StyleUse::decl());
+        add(crate::UserFile::decl());
+        add(crate::UserFiles::decl());
         add(crate::MissingFile::decl());
         add(crate::DeadLink::decl());
         add(crate::CheckResult::decl());

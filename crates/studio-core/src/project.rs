@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime};
 
-use odix_core::HostPage;
+use odix_core::{ContentType, HostPage};
 use odix_project::build::{self, BuildOptions, Built};
 use odix_project::bulk::{link_words, links_to, Links};
 use odix_project::library::LibraryFile;
@@ -15,7 +15,7 @@ use odix_project::snapshot::{self, Snapshot};
 use odix_project::shared::Place;
 use odix_project::update::{Choice, Group};
 use odix_project::publish::publish;
-use odix_project::{check, media, path, Database, Edit, EntryStatus, Error, Import, Manifest, Mode, Project, Target, Uuid};
+use odix_project::{check, media, path, styles, Database, Edit, EntryStatus, Error, Import, Manifest, Mode, Project, Target, Uuid};
 use odix_tools::job::{check as check_job, Job, NoJob};
 use odix_tools::{resources, templates};
 use serde::{Deserialize, Serialize};
@@ -28,9 +28,10 @@ use crate::media::{content_type, copy_files, library_folder, LibraryFolder, List
 use crate::preview::{base_path, host_page, Preview, Renderer};
 use crate::redirects::{RedirectRow, RedirectTarget, RedirectView, Redirects};
 use crate::replace::{no_finding, BulkDone, Finding, FoundRow, FoundTexts, FoundView, LinksView, Replaced, Rows, Search};
-use crate::settings::Settings;
+use crate::settings::{changed_styles, styles_of, NumberedStyle, Settings, StyleUse};
 use crate::shared::{no_sharing, SharedDone, SharedLacking, SharedMoved, SharedView, Sharing};
 use crate::speex::to_wav;
+use crate::user::{UserFiles, UserFolder};
 use crate::{locked, Result};
 
 /// Rows sent along with a new view of the list.
@@ -1344,10 +1345,64 @@ impl OpenProject {
 
     /// Other key rules or another content type make the keys and hashes of all entries anew.
     pub fn save_settings(&self, s: &Settings, job: &dyn Job) -> Result<()> {
+        let old = self.settings();
+        if s.content == ContentType::HtmlCompact && old.styles.iter().any(|x| s.styles.iter().all(|y| y.number != x.number)) {
+            let used = self.style_use(&s.styles, job)?.used;
+            if let Some((n, entries)) = used.iter().find(|(n, _)| old.styles.iter().any(|x| x.number == *n) && s.styles.iter().all(|y| y.number != *n)) {
+                return Err(Error::Invalid(format!("style {n} can't be removed, because {} it", if *entries == 1 { "an entry uses".into() } else { format!("{entries} entries use") })));
+            }
+        }
         let mut project = locked(&self.project);
         let mut m = project.manifest().clone();
         s.put_into(&mut m)?;
         self.change_manifest(&mut project, m, job)
+    }
+
+    /// Which entries use the numbered styles, and how many would look different with these.
+    pub fn style_use(&self, list: &[NumberedStyle], job: &dyn Job) -> Result<StyleUse> {
+        let changed = {
+            let project = locked(&self.project);
+            let old = &project.manifest().dictionary.compact_styles;
+            changed_styles(old, &styles_of(list, old)?)
+        };
+        // Not while holding the project: this takes a while.
+        let found = styles::usage(&self.manifest, &changed, job)?;
+        Ok(StyleUse { used: found.entries.into_iter().collect(), changed: found.any_of })
+    }
+
+    // The author's own files. Undo and snapshots don't cover them.
+
+    pub fn user_files(&self) -> Result<UserFiles> {
+        UserFolder::of(self.folder()).list()
+    }
+
+    /// The folder they are in.
+    pub fn user_folder(&self) -> PathBuf {
+        UserFolder::of(self.folder()).dir
+    }
+
+    /// Copies files into the folder. Gives the names that are there already; nothing is copied then,
+    /// unless `replace`.
+    pub fn add_user_files(&self, files: &[PathBuf], replace: bool) -> Result<Vec<String>> {
+        self.session()?;
+        UserFolder::of(self.folder()).add(files, replace)
+    }
+
+    /// Puts what is in another file in the place of one of them.
+    pub fn replace_user_file(&self, name: &str, from: &Path) -> Result<()> {
+        self.session()?;
+        UserFolder::of(self.folder()).replace(name, from)
+    }
+
+    /// Gives one of them another name, which may have folders in it.
+    pub fn rename_user_file(&self, name: &str, to: &str) -> Result<()> {
+        self.session()?;
+        UserFolder::of(self.folder()).rename(name, to)
+    }
+
+    pub fn remove_user_file(&self, name: &str) -> Result<()> {
+        self.session()?;
+        UserFolder::of(self.folder()).remove(name)
     }
 
     /// Reads the settings again after another program changed them.

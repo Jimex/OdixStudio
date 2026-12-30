@@ -1,7 +1,7 @@
 // Drives the real window with real mouse and keyboard input, through WebView2's debugging port.
 //   node tests/window/run.mjs [path of the program] [folder for pictures]
 // SCHEME=dark or light shows it so, whatever the system does.
-// PART=words, recovery, tabs, large, solution, library, compare, bulk, shared, publish or phone runs one part.
+// PART=words, recovery, tabs, large, solution, library, compare, bulk, shared, styles, publish or phone runs one part.
 // Everything is made in a temporary folder with a browser profile of its own.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -1608,6 +1608,87 @@ async function shared(dir) {
 }
 
 /** The last check, and the finished files in a folder. */
+async function styles(dir) {
+  const inDir = (...p) => path.join(dir, ...p);
+  fs.writeFileSync(inDir('words.txt'), 'ant\n`1`one\n</>\nbee\n`1`two`2`x\n</>\ncat\n`7`three\n</>\n');
+  fs.writeFileSync(inDir('words.meta.json'), JSON.stringify({title: 'Words', content: 'html-compact', casefold: 'full', compact_styles: {1: ['<b>', '</b>'], 2: ['<i>', '</i>'], 3: ['<u>', '</u>']}}));
+  const app = await App.start(dir);
+  await importTexts(app, inDir('words.txt'), 3);
+  const project = inDir('words project');
+  const manifest = () => JSON.parse(fs.readFileSync(path.join(project, 'words.odixproj'), 'utf8')).dictionary;
+  await app.open('ant');
+  await app.previewSays('one');
+  const html = async () => app.js('document.body.innerHTML', await app.previewSession()).catch(() => '');
+  assert.match(await html(), /<b>one<\/b>/);
+
+  await app.tab('Settings');
+  const dirty = () => app.js(`!!${seen('[role=tab] .dot')}.length`);
+  const problem = () => app.js(`${seen('.notice.error')}.map(n=>n.innerText).join()`);
+  const counts = () => app.js(`${seen('.styles .count')}.map(e=>e.textContent)`);
+  await app.until(async () => (await counts()).join() === '2 entries,1 entry,not used', 'the counts');
+  assert.deepEqual(await app.js(`[1,2,3].map(n=>document.querySelector('[aria-label="Remove style '+n+'"]').disabled)`), [true, true, false]);
+  assert.match(await app.panel(), /Style 7 is missing, and 1 entry uses it/);
+  await app.button('Remove style 3');
+  await app.button('Add style 7');
+  await app.replace(app.field('HTML before a text in style 7'), '<s>');
+  await app.replace(app.field('HTML after a text in style 7'), '</s>');
+  await app.replace(app.field('HTML before a text in style 1'), '<em>');
+  await app.replace(app.field('HTML after a text in style 1'), '</em>');
+  await app.picture('styles');
+  app.dialogs.push('Cancel');
+  await app.button('Save settings');
+  await app.until(async () => !app.dialogs.length && (await dirty()), 'the question');
+  await wait(200);
+  assert.deepEqual([manifest().compact_styles[1], await problem()], [['<b>', '</b>'], '']);
+  app.dialogs.push('Save');
+  await app.button('Save settings');
+  await app.until(async () => !(await dirty()) && (await counts()).join() === '2 entries,1 entry,1 entry', 'the new styles');
+  assert.deepEqual(manifest().compact_styles, {1: ['<em>', '</em>'], 2: ['<i>', '</i>'], 7: ['<s>', '</s>']});
+  await app.tab('Entry');
+  await app.until(async () => (await html()).includes('<em>one</em>'), 'the new style in the preview');
+  await app.tab('Settings');
+  ok('numbered styles: counts, a question before saving, and the preview');
+
+  const custom = `document.querySelector('.panel:not([hidden]) textarea.code')`;
+  await app.js(`${custom}.scrollIntoView({block:'center'})`);
+  await app.replace(custom, '{"edition": }');
+  await app.button('Save settings');
+  await app.until(async () => (await problem()).includes('JSON object'), 'the refusal');
+  await app.replace(custom, '{"edition": 2}');
+  await app.button('Save settings');
+  await app.until(async () => !(await dirty()) && !(await problem()), 'the properties saved');
+  assert.deepEqual(manifest().custom, {edition: 2});
+
+  fs.writeFileSync(inDir('map.json'), 'one');
+  app.dialogs.push([inDir('map.json')]);
+  const user = `document.querySelector('[aria-label="Your own files"]')`;
+  await app.js(`${user}.scrollIntoView({block:'end'})`);
+  await app.button('Add files…');
+  await app.until(() => app.js(`${user}.innerText.includes('map.json')`), 'the file');
+  fs.writeFileSync(inDir('map.json'), 'other');
+  app.dialogs.push([inDir('map.json')], 'Replace');
+  await app.button('Add files…');
+  await app.until(() => fs.readFileSync(path.join(project, 'user', 'map.json'), 'utf8') === 'other', 'the file replaced');
+  await app.js(`${user}.scrollIntoView({block:'end'})`);
+  await app.button('Rename map.json');
+  await app.replace(app.field('New name of map.json'), 'data/map 2.json');
+  await app.button('Rename');
+  await app.until(() => app.js(`${user}.innerText.includes('data/map 2.json')`), 'the new name');
+  assert(fs.existsSync(path.join(project, 'user', 'data', 'map 2.json')) && !fs.existsSync(path.join(project, 'user', 'map.json')));
+  await app.picture('own-files');
+  app.dialogs.push('Cancel');
+  await app.button('Delete data/map 2.json');
+  await app.until(() => !app.dialogs.length, 'the question');
+  await wait(200);
+  assert(fs.existsSync(path.join(project, 'user', 'data', 'map 2.json')));
+  app.dialogs.push('Delete');
+  await app.button('Delete data/map 2.json');
+  await app.until(() => app.js(`!${user}.innerText.includes('map 2')`), 'the file gone');
+  assert.deepEqual([fs.readdirSync(path.join(project, 'user')), app.errors], [[], []]);
+  await app.close();
+  ok('the author\u2019s own properties and files');
+}
+
 async function publish(dir) {
   const inDir = (...p) => path.join(dir, ...p);
   const file = inDir('words.txt');
@@ -1901,7 +1982,7 @@ async function phone(dir) {
   ok('a phone: another project, and the end');
 }
 
-const parts = [words, recovery, tabs, large, solution, library, compare, bulk, shared, publish, phone].filter(f => !process.env.PART || f.name === process.env.PART);
+const parts = [words, recovery, tabs, large, solution, library, compare, bulk, shared, styles, publish, phone].filter(f => !process.env.PART || f.name === process.env.PART);
 const giveUp = why => {
   console.error(why);
   for (const a of running) a.process.kill();

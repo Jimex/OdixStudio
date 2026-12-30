@@ -199,6 +199,12 @@ fts: boolean,
  */
 verify: boolean, };
 
+export type NumberedStyle = { number: number, 
+/**
+ * The HTML before and after the text.
+ */
+open: string, close: string, };
+
 export type Settings = { title: string, description: string, languages: Array<string>, 
 /**
  * Empty: not given.
@@ -211,7 +217,41 @@ strip_chars: string,
 /**
  * The name of the built files, without an extension.
  */
-file_name: string, profiles: Array<BuildProfile>, default_profile: string, };
+file_name: string, profiles: Array<BuildProfile>, default_profile: string, 
+/**
+ * MDict's numbered styles, by their numbers.
+ */
+styles: Array<NumberedStyle>, 
+/**
+ * The author's own properties, as the text of a JSON object. Empty: none.
+ */
+custom: string, };
+
+export type StyleUse = { 
+/**
+ * Numbers and how many entries use them, also numbers without a style.
+ */
+used: Array<[number, number]>, 
+/**
+ * How many entries use one that was changed, added or taken out.
+ */
+changed: number, };
+
+export type UserFile = { 
+/**
+ * Its path in the folder, with forward slashes.
+ */
+name: string, size: number, };
+
+export type UserFiles = { total: number, 
+/**
+ * Of all of them.
+ */
+size: number, 
+/**
+ * The first of them.
+ */
+files: Array<UserFile>, };
 
 export type MissingFile = { path: string, links: number, 
 /**

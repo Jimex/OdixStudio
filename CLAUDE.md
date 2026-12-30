@@ -59,7 +59,8 @@ What counts as shared, what may go where and the moving are `odix-project`'s (`s
 
 - **Unsaved texts** go to `.work/session-<uuid>/` about a second after they change (`keep.ts`, `drafts.rs`) and are removed when they are saved. A folder of an earlier session that still exists means a crash. Anything new that can be typed and lost for longer than a moment needs a kind of `Unsaved`.
 - **Snapshots** are made and restored by `odix-project` (`snapshot.rs` there); Studio decides when. After a restore everything read from the project is read again (`reload` in `project.rs`, `refresh` in `ProjectPane.tsx`).
-- **Undo covers entries, redirects and what moving shared markup did to the templates.** Other changes to templates, and media and settings, are files.
+- **Undo covers entries, redirects and what moving shared markup did to the templates.** Other changes to templates, and media, settings and the author's own files (`user/`, `user.rs`), are files. Snapshots don't hold media or `user/` either, so replacing or deleting one of those files asks first.
+- **A numbered style that entries use can't be removed,** which `save_settings` checks, and changing one asks first with the number of entries: DictTango ties its users' edits to the finished HTML, which the styles are a part of.
 
 ## The preview
 

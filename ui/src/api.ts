@@ -1,8 +1,8 @@
 // The backend's commands. Every one about a project names it: the backend has no current project.
 import {Channel, invoke} from '@tauri-apps/api/core';
 import type {
-  BuildStep, BulkDone, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, FoundRow, FoundTexts, FoundView, Generation, Group, Imported, ImportChoices, ImportResult, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, PhoneAddress, PhoneView, ProjectState, PublishCheck, PublishChoices, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Row, Rows, Search, Settings, SharedLacking, SharedMoved, SharedPlace, SharedView, SnapshotInfo,
-  SolutionView, SourceLook, SourceRelation, Status, TemplateText, Unsaved,
+  BuildStep, BulkDone, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, FoundRow, FoundTexts, FoundView, Generation, Group, Imported, ImportChoices, ImportResult, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, NumberedStyle, PhoneAddress, PhoneView, ProjectState, PublishCheck, PublishChoices, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Row, Rows, Search, Settings, SharedLacking, SharedMoved, SharedPlace, SharedView, SnapshotInfo,
+  SolutionView, SourceLook, SourceRelation, Status, StyleUse, TemplateText, Unsaved, UserFiles,
 } from './types';
 
 /** An error of the backend: a code that stays the same, and a text. */
@@ -118,6 +118,15 @@ export const api = {
   settings: (project: string) => invoke<Settings>('settings', {project}),
   saveSettings: (project: string, settings: Settings, progress: (p: JobProgress) => void) => start<void>('save_settings', {project, settings}, progress),
   reloadSettings: (project: string, progress: (p: JobProgress) => void) => start<void>('reload_settings', {project}, progress),
+  /** Which entries use MDict's numbered styles, and how many would look different with these. */
+  styleUse: (project: string, styles: NumberedStyle[], progress: (p: JobProgress) => void) => start<StyleUse>('style_use', {project, styles}, progress),
+  userFiles: (project: string) => invoke<UserFiles>('user_files', {project}),
+  /** Gives the names that are there already; nothing is copied then, unless `replace`. */
+  addUserFiles: (project: string, files: string[], replace: boolean) => invoke<string[]>('add_user_files', {project, files, replace}),
+  replaceUserFile: (project: string, name: string, from: string) => invoke<void>('replace_user_file', {project, name, from}),
+  renameUserFile: (project: string, name: string, to: string) => invoke<void>('rename_user_file', {project, name, to}),
+  removeUserFile: (project: string, name: string) => invoke<void>('remove_user_file', {project, name}),
+  openUserFolder: (project: string) => invoke<void>('open_user_folder', {project}),
   /** Builds and checks what `publish` then puts in a new folder in `to`. */
   preparePublish: (project: string, profile: string, choices: PublishChoices, progress: (p: JobProgress) => void) => start<PublishCheck>('prepare_publish', {project, profile, choices}, progress),
   /** Gives the new folder. */

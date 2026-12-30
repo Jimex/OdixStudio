@@ -14,13 +14,12 @@ What works so far:
 - find styles, scripts and tags that entries share at their start and end, and move them into the templates
 - rename a headword together with the links and redirects that lead to it
 - redirects, the shared templates, media sources and the dictionary's settings
+- MDict's numbered styles, with how many entries use each, and data of your own: a JSON object and whole files that a build puts into the dictionary
 - undo and redo of entries, redirects and moved markup, also after a restart
 - snapshots to go back to, and unsaved texts brought back after a crash
 - the project check, and builds with progress and cancelling
 - the preview on a phone: in its browser, over Wi-Fi or a USB cable, while you edit
 - publish: check and build in one go, then the finished files in a new dated folder in one you choose. The HTML can be minified, and media are packed only when they have changed, or left out
-
-Not yet: MDict's numbered styles and custom data in the settings, which stay as they were imported.
 
 ## The preview on a phone
 
@@ -60,4 +59,4 @@ cargo test -p odix-studio
 node tests/window/run.mjs target/release/odix-studio.exe
 ```
 
-`tests/window/run.mjs` opens eleven windows, and Edge in the background, for about 45 seconds; `PART=words`, `recovery`, `tabs`, `large`, `solution`, `library`, `compare`, `bulk`, `shared`, `publish` or `phone` runs one part. It uses temporary folders and browser profiles of its own.
+`tests/window/run.mjs` opens twelve windows, and Edge in the background, for about 45 seconds; `PART=words`, `recovery`, `tabs`, `large`, `solution`, `library`, `compare`, `bulk`, `shared`, `styles`, `publish` or `phone` runs one part. It uses temporary folders and browser profiles of its own.

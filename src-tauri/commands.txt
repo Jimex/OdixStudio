@@ -76,6 +76,13 @@ open_library_folder
 settings
 save_settings
 reload_settings
+style_use
+user_files
+add_user_files
+replace_user_file
+rename_user_file
+remove_user_file
+open_user_folder
 check
 set_status_of
 delete_of

@@ -899,7 +899,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
         ))}
         {panel('media', <Media project={project} active={tab === 'media'} shared={shared} writable={writable} busy={!!job} run={run} onChange={() => setPage(n => n + 1)} />)}
         {panel('settings', (
-          <Settings ref={settings} project={project} writable={writable} version={settingsVersion} run={run} onDirty={setSettingsDirty}
+          <Settings ref={settings} project={project} active={tab === 'settings'} revision={state.revision} writable={writable} version={settingsVersion} run={run} onDirty={setSettingsDirty}
             onSaved={async () => {
               await refresh();
               setSettingsVersion(n => n + 1);

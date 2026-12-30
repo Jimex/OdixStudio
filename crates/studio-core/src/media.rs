@@ -173,18 +173,21 @@ pub(crate) fn copy_files(to: &Path, files: &[PathBuf], replace: bool) -> Result<
     }
     std::fs::create_dir_all(to).map_err(|e| Error::Io(to.into(), e))?;
     for (from, to) in named {
-        // A file that is copied onto itself would end up empty.
-        if to.canonicalize().is_ok_and(|t| from.canonicalize().is_ok_and(|f| f == t)) {
-            continue;
-        }
-        let new = to.with_file_name(format!(".{}.new", Uuid::now_v7()));
-        let r = std::fs::copy(from, &new).and_then(|_| std::fs::rename(&new, &to));
-        if let Err(e) = r {
-            let _ = std::fs::remove_file(&new);
-            return Err(Error::Io(from.clone(), e));
-        }
+        put_file(from, &to, &to.with_file_name(format!(".{}.new", Uuid::now_v7())))?;
     }
     Ok(Vec::new())
+}
+
+/// Copies a file, by way of `new`, so that `to` is never there in part.
+pub(crate) fn put_file(from: &Path, to: &Path, new: &Path) -> Result<()> {
+    // A file that is copied onto itself would end up empty.
+    if to.canonicalize().is_ok_and(|t| from.canonicalize().is_ok_and(|f| f == t)) {
+        return Ok(());
+    }
+    std::fs::copy(from, new).and_then(|_| std::fs::rename(new, to)).map_err(|e| {
+        let _ = std::fs::remove_file(new);
+        Error::Io(from.into(), e)
+    })
 }
 
 enum Source {

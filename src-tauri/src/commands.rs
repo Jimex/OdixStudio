@@ -8,8 +8,8 @@ use std::sync::{Mutex, PoisonError};
 
 use serde::Serialize;
 use studio_core::{
-    BuildStep, BulkDone, Cancel, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, Error, FoundRow, FoundTexts, FoundView, Generation, Group, ImportChoices, ImportResult, Imported, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, PhoneAddress, PhoneView, Place, ProjectState, PublishCheck, PublishChoices, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Reporter,
-    Row, Rows, Search, Settings, SharedLacking, SharedMoved, SharedView, SnapshotInfo, SolutionView, SourceLook, SourceRelation, Status, Studio, TemplateText, Unsaved, Uuid,
+    BuildStep, BulkDone, Cancel, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, Error, FoundRow, FoundTexts, FoundView, Generation, Group, ImportChoices, ImportResult, Imported, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, NumberedStyle, PhoneAddress, PhoneView, Place, ProjectState, PublishCheck, PublishChoices, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Reporter,
+    Row, Rows, Search, Settings, SharedLacking, SharedMoved, SharedView, SnapshotInfo, SolutionView, SourceLook, SourceRelation, Status, Studio, StyleUse, TemplateText, Unsaved, UserFiles, Uuid,
 };
 use tauri::ipc::{Channel, Invoke};
 use tauri::{State, Wry};
@@ -499,6 +499,44 @@ fn save_settings(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, settin
     jobs.run(job, progress, |j| project.save_settings(&settings, j))
 }
 
+/// Which entries use MDict's numbered styles, and how many would look different with these.
+#[tauri::command(async)]
+fn style_use(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, styles: Vec<NumberedStyle>, job: u32, progress: Channel<JobProgress>) -> Answer<StyleUse> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.style_use(&styles, j))
+}
+
+/// The author's own files, which become the `USER` section.
+#[tauri::command(async)]
+fn user_files(studio: State<Studio>, project: Uuid) -> Answer<UserFiles> {
+    Ok(studio.project(project)?.user_files()?)
+}
+
+#[tauri::command(async)]
+fn add_user_files(studio: State<Studio>, project: Uuid, files: Vec<PathBuf>, replace: bool) -> Answer<Vec<String>> {
+    Ok(studio.project(project)?.add_user_files(&files, replace)?)
+}
+
+#[tauri::command(async)]
+fn replace_user_file(studio: State<Studio>, project: Uuid, name: String, from: PathBuf) -> Answer<()> {
+    Ok(studio.project(project)?.replace_user_file(&name, &from)?)
+}
+
+#[tauri::command(async)]
+fn rename_user_file(studio: State<Studio>, project: Uuid, name: String, to: String) -> Answer<()> {
+    Ok(studio.project(project)?.rename_user_file(&name, &to)?)
+}
+
+#[tauri::command(async)]
+fn remove_user_file(studio: State<Studio>, project: Uuid, name: String) -> Answer<()> {
+    Ok(studio.project(project)?.remove_user_file(&name)?)
+}
+
+#[tauri::command(async)]
+fn open_user_folder(studio: State<Studio>, project: Uuid) -> Answer<()> {
+    show_folder(studio.project(project)?.user_folder())
+}
+
 #[tauri::command(async)]
 fn reload_settings(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, job: u32, progress: Channel<JobProgress>) -> Answer<()> {
     let project = studio.project(project)?;
@@ -750,6 +788,13 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         settings,
         save_settings,
         reload_settings,
+        style_use,
+        user_files,
+        add_user_files,
+        replace_user_file,
+        rename_user_file,
+        remove_user_file,
+        open_user_folder,
         check,
         set_status_of,
         delete_of,

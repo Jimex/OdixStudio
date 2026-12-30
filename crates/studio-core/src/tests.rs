@@ -1560,3 +1560,89 @@ fn addresses_for_a_phone_are_in_a_network() {
         assert!(a.ip.is_ipv4() && !a.ip.is_loopback() && !a.name.is_empty());
     }
 }
+
+#[test]
+fn custom_data_is_edited() {
+    let dir = Dir::new();
+    let (p, _) = project(&dir, [("ant", "1")]);
+    let mut s = p.settings();
+    assert_eq!((s.custom.as_str(), p.user_files().unwrap().total), ("", 0));
+    s.custom = r#" {"edition": 2, "ids": ["a"]} "#.into();
+    p.save_settings(&s, &NoJob).unwrap();
+    assert_eq!(p.settings().custom, "{\n  \"edition\": 2,\n  \"ids\": [\n    \"a\"\n  ]\n}");
+    for bad in ["[1]", "{\"a\": }", "x"] {
+        let e = p.save_settings(&crate::Settings { custom: bad.into(), ..s.clone() }, &NoJob).unwrap_err();
+        assert!(e.code() == "invalid" && e.to_string().contains("JSON object"), "{e}");
+    }
+    p.save_settings(&crate::Settings { custom: " ".into(), ..s.clone() }, &NoJob).unwrap();
+    assert_eq!(p.settings().custom, "");
+    p.save_settings(&s, &NoJob).unwrap();
+
+    let names = || p.user_files().unwrap().files.into_iter().map(|f| (f.name, f.size)).collect::<Vec<_>>();
+    let own = |name: &str, size| (name.to_owned(), size);
+    let new = [dir.write("new/a.json", "one"), dir.write("new/b.txt", "four")];
+    assert_eq!(p.add_user_files(&new, false).unwrap(), Vec::<String>::new());
+    let other = [dir.write("other/b.txt", "other"), dir.write("other/c.txt", "x")];
+    assert_eq!((p.add_user_files(&other, false).unwrap(), names()), (vec!["b.txt".to_owned()], vec![own("a.json", 3), own("b.txt", 4)]));
+    p.add_user_files(&other[..1], true).unwrap();
+    p.rename_user_file("a.json", " data/maps/A.json").unwrap();
+    // Only another case, which Windows takes for the same file.
+    p.rename_user_file("data/maps/A.json", "data/maps/a.json").unwrap();
+    assert_eq!(names(), [own("b.txt", 5), own("data/maps/a.json", 3)]);
+    p.replace_user_file("data/maps/a.json", &other[1]).unwrap();
+    // Onto itself: it stays.
+    p.replace_user_file("b.txt", &dir.join("p/user/b.txt")).unwrap();
+    assert_eq!(names(), [own("b.txt", 5), own("data/maps/a.json", 1)]);
+    for (name, to) in [("b.txt", "data/maps/a.json"), ("b.txt", "data"), ("b.txt", "../b.txt"), ("b.txt", "c:/x"), ("b.txt", ""), ("none", "x")] {
+        assert_eq!(p.rename_user_file(name, to).unwrap_err().code(), "invalid", "{name} {to}");
+    }
+    assert!(p.remove_user_file("../example.odixproj").is_err() && p.remove_user_file("data").is_err() && p.add_user_files(&[dir.write("new/data", "x")], true).is_err());
+
+    // Both are in the finished file, and nothing else is.
+    let built = p.build(None, &NoJob).unwrap();
+    let odix = Odix::open(built.odix).unwrap();
+    assert_eq!((odix.user_items().unwrap().len(), odix.user_item("data/maps/a.json").unwrap().unwrap().to_vec()), (2, b"x".to_vec()));
+    assert_eq!(odix.meta.custom["edition"], 2);
+
+    p.remove_user_file("data/maps/a.json").unwrap();
+    assert_eq!((names(), dir.join("p/user/data").exists()), (vec![own("b.txt", 5)], false));
+    assert_eq!(std::fs::read_dir(dir.join("p/.work")).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("user-")).count(), 0);
+}
+
+#[test]
+fn numbered_styles_are_edited() {
+    let dir = Dir::new();
+    let src = dir.write("words.txt", "ant\n`1`one`2`x\n</>\nbee\n`1`two\n</>\ncat\n`7`three\n</>\n");
+    dir.write("words.meta.json", r#"{"title": "x", "content": "html-compact", "casefold": "full", "compact_styles": {"1": ["<b>", "</b>"], "2": ["<i>", "</i>"], "10": ["<u>", "</u>"]}}"#);
+    let studio = Studio::default();
+    let id = studio.import(&[src], &dir.join("w"), AS_BEFORE, false, &NoJob).unwrap().project;
+    let p = studio.project(id).unwrap();
+    let ant = p.list().first[0].0;
+    let shown = |text: &str| page(&p, &draft(&p, ant)).contains(text);
+    let old = p.settings();
+    assert_eq!(old.styles.iter().map(|s| s.number).collect::<Vec<_>>(), [1, 2, 10]);
+    let u = p.style_use(&old.styles, &NoJob).unwrap();
+    assert_eq!((u.used, u.changed), (vec![(1, 2), (2, 1), (7, 1)], 0));
+    assert!(shown("<b>one</b><i>x</i>"));
+
+    let style = |number, open: &str, close: &str| crate::NumberedStyle { number, open: open.into(), close: close.into() };
+    let with = |styles: Vec<crate::NumberedStyle>| crate::Settings { styles, ..old.clone() };
+    // Without the one nobody uses, and with one for the number that had none.
+    let new = with(vec![style(7, "<s>", "</s>"), style(1, "<b>", "</b>"), style(2, "<em>", "</em>")]);
+    assert_eq!(p.style_use(&new.styles, &NoJob).unwrap().changed, 2);
+    p.save_settings(&new, &NoJob).unwrap();
+    assert_eq!(p.settings().styles.iter().map(|s| s.number).collect::<Vec<_>>(), [1, 2, 7]);
+    assert!(shown("<b>one</b><em>x</em>"));
+
+    for (bad, why) in [
+        (vec![style(1, "<b>", "</b>")], "style 2 can't be removed, because an entry uses it"),
+        (vec![style(2, "", ""), style(7, "", "")], "style 1 can't be removed, because 2 entries use it"),
+        (vec![style(1, "", ""), style(1, "", ""), style(2, "", ""), style(7, "", "")], "two styles"),
+        (vec![style(1, "<b>\n", ""), style(2, "", ""), style(7, "", "")], "one line"),
+        (vec![style(0, "", ""), style(1, "", ""), style(2, "", ""), style(7, "", "")], "between 1 and 255"),
+    ] {
+        let e = p.save_settings(&with(bad), &NoJob).unwrap_err();
+        assert!(e.code() == "invalid" && e.to_string().contains(why), "{e}");
+    }
+    assert_eq!(p.settings().styles.len(), 3);
+}

@@ -1,8 +1,11 @@
 // The dictionary's settings, from the project's manifest.
+import {ask} from '@tauri-apps/plugin-dialog';
 import {type ReactNode, type Ref, useEffect, useImperativeHandle, useState} from 'react';
 import {api, failure} from './api';
 import type {Run} from './jobs';
+import {Styles} from './Styles';
 import type {Settings as Values} from './types';
+import {UserFiles} from './UserFiles';
 
 export interface SettingsHandle {
   /** Saves what was changed. Fails with a text. */
@@ -16,8 +19,22 @@ const Field = ({label, hint, children}: {label: string; hint?: string; children:
   </label>
 );
 
-export function Settings({project, writable, version, run, onDirty, onSaved, ref}: {
+/** Why a text can't be the author's own properties. The backend looks again when it saves. */
+function notAnObject(text: string): string | null {
+  if (!text.trim()) return null;
+  try {
+    const v: unknown = JSON.parse(text);
+    return typeof v === 'object' && v !== null && !Array.isArray(v) ? null : 'It has to be an object: { … }';
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
+export function Settings({project, active, revision, writable, version, run, onDirty, onSaved, ref}: {
   project: string;
+  active: boolean;
+  /** Of the entries. */
+  revision: number;
   writable: boolean;
   /** Changes when they were changed elsewhere. */
   version: number;
@@ -30,6 +47,7 @@ export function Settings({project, writable, version, run, onDirty, onSaved, ref
   const [s, setS] = useState<Values | null>(null);
   const [languages, setLanguages] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
+  const [used, setUsed] = useState<Map<number, number> | null>(null);
   const show = (v: Values) => {
     setSaved(v);
     setS(v);
@@ -40,15 +58,35 @@ export function Settings({project, writable, version, run, onDirty, onSaved, ref
   const now = s && {...s, languages: languages === saved?.languages.join(', ') ? s.languages : languages.split(',').map(l => l.trim()).filter(Boolean)};
   const dirty = JSON.stringify(now) !== JSON.stringify(saved);
   useEffect(() => onDirty(dirty), [dirty]);
+  const compact = saved?.content === 'html-compact';
+  useEffect(() => {
+    if (!active || !compact) return;
+    const count = api.styleUse(project, saved!.styles, () => {});
+    let wanted = true;
+    count.result.then(u => wanted && setUsed(new Map(u.used)), e => wanted && setProblem(failure(e).message));
+    return () => {
+      wanted = false;
+      void api.cancel(count.id);
+    };
+  }, [active, compact, project, version, revision]);
+  /** Entries whose HTML changes no longer fit the edits that readers made to them. */
+  const maySave = async (v: Values) => {
+    if (v.content !== 'html-compact' || JSON.stringify(v.styles) === JSON.stringify(saved!.styles)) return true;
+    const {changed} = await run('Looking for the entries that use the styles', progress => api.styleUse(project, v.styles, progress));
+    if (!changed) return true;
+    const which = changed === 1 ? '1 entry uses' : `${changed.toLocaleString()} entries use`;
+    return ask(`${which} the styles you changed.\n\nOnce you publish, edits that readers made to ${changed === 1 ? 'this entry' : 'these entries'} in DictTango no longer match the new text. Undo doesn\u2019t cover this change.`, {title: 'ODIX Studio', kind: 'warning', okLabel: 'Save', cancelLabel: 'Cancel'});
+  };
   const save = async () => {
     if (!now || !dirty) return;
     setProblem(null);
     try {
+      if (!(await maySave(now))) throw {code: 'cancelled', message: 'cancelled'};
       await run('Saving the settings', progress => api.saveSettings(project, now, progress));
       await onSaved();
     } catch (e) {
       const x = failure(e);
-      setProblem(x.code === 'changed-on-disk' ? 'Another program changed the settings meanwhile. “Revert” reads them again; what you changed here is then lost.' : x.message);
+      if (x.code !== 'cancelled') setProblem(x.code === 'changed-on-disk' ? 'Another program changed the settings meanwhile. “Revert” reads them again; what you changed here is then lost.' : x.message);
       throw e;
     }
   };
@@ -66,9 +104,11 @@ export function Settings({project, writable, version, run, onDirty, onSaved, ref
   if (!s || !saved) return problem && <div className="notice error" role="alert">{problem}</div>;
   const set = (part: Partial<Values>) => setS({...s, ...part});
   const text = (name: 'title' | 'author' | 'licence' | 'strip_chars' | 'file_name') => <input value={s[name]} onChange={e => set({[name]: e.target.value})} spellCheck={false} />;
+  const notJson = notAnObject(s.custom);
   const keys = s.casefold !== saved.casefold || s.strip_marks !== saved.strip_marks || s.strip_chars !== saved.strip_chars;
   return (
-    <form className="scroll" onSubmit={e => {
+    <div className="scroll">
+    <form onSubmit={e => {
       e.preventDefault();
       void save().catch(() => {});
     }}>
@@ -94,6 +134,12 @@ export function Settings({project, writable, version, run, onDirty, onSaved, ref
           </select>
         </Field>
         </div>
+        {compact && s.content === 'html-compact' && (
+          <>
+            <h2>Numbered styles</h2>
+            <Styles styles={s.styles} saved={saved.styles} used={used} onChange={styles => set({styles})} />
+          </>
+        )}
         <h2>Looking words up</h2>
         {keys && <div className="notice">The new rules are applied to every headword and redirect when you save.</div>}
         <div className="card">
@@ -126,7 +172,16 @@ export function Settings({project, writable, version, run, onDirty, onSaved, ref
           );
         })}
         </div>
+        <h2>Your own properties</h2>
+        <div className="card">
+        <Field label="JSON" hint={'An object such as {"edition": 2}, for your own app. Every reader loads it with the dictionary, so keep it to a few kilobytes and put larger data in files.'}>
+          <textarea className="code" rows={Math.min(16, Math.max(4, s.custom.split('\n').length))} value={s.custom} onChange={e => set({custom: e.target.value})} spellCheck={false} />
+          {notJson && <small className="bad">{notJson}</small>}
+        </Field>
+        </div>
       </fieldset>
     </form>
+    <UserFiles project={project} active={active} writable={writable} />
+    </div>
   );
 }

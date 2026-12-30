@@ -7,7 +7,7 @@ import type {SnapshotInfo} from './types';
 
 const time = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'short'});
 export const when = (at: string | number) => time.format(new Date(at));
-const size = (bytes: number) => (bytes < 1e6 ? `${Math.ceil(bytes / 1e3)} KB` : `${(bytes / 1e6).toFixed(bytes < 1e7 ? 1 : 0)} MB`);
+export const size = (bytes: number) => (bytes < 1e6 ? `${Math.ceil(bytes / 1e3)} KB` : `${(bytes / 1e6).toFixed(bytes < 1e7 ? 1 : 0)} MB`);
 
 export function Snapshots({project, writable, onRestore, onClose}: {project: string; writable: boolean; onRestore: (name: string) => void; onClose: () => void}) {
   const [all, setAll] = useState<SnapshotInfo[] | null>(null);

@@ -1,5 +1,7 @@
 //! The settings an author changes in the app. The manifest holds more, which stays as it is.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use odix_core::{CaseFold, ContentType};
 use odix_project::{Error, Manifest};
 use serde::{Deserialize, Serialize};
@@ -26,6 +28,56 @@ pub struct Settings {
     pub file_name: String,
     pub profiles: Vec<BuildProfile>,
     pub default_profile: String,
+    /// MDict's numbered styles, by their numbers.
+    pub styles: Vec<NumberedStyle>,
+    /// The author's own properties, as the text of a JSON object. Empty: none.
+    pub custom: String,
+}
+
+/// What a marker such as `` `3` `` in compact HTML stands for.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
+pub struct NumberedStyle {
+    pub number: u32,
+    /// The HTML before and after the text.
+    pub open: String,
+    pub close: String,
+}
+
+/// Which entries use the numbered styles.
+#[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
+pub struct StyleUse {
+    /// Numbers and how many entries use them, also numbers without a style.
+    pub used: Vec<(u32, usize)>,
+    /// How many entries use one that was changed, added or taken out.
+    pub changed: usize,
+}
+
+type Styles = BTreeMap<String, [String; 2]>;
+
+/// The highest number of a style in a dictionary.
+const MAX_STYLE: u32 = 255;
+
+/// The styles for the manifest that has `old` now.
+pub(crate) fn styles_of(list: &[NumberedStyle], old: &Styles) -> Result<Styles> {
+    let mut out = Styles::new();
+    for s in list {
+        let (n, name) = (s.number, s.number.to_string());
+        if !(1..=MAX_STYLE).contains(&n) && !old.contains_key(&name) {
+            return Err(Error::Invalid(format!("the number of a style must be between 1 and {MAX_STYLE}, not {n}")));
+        }
+        if [&s.open, &s.close].iter().any(|t| t.contains(['\r', '\n'])) {
+            return Err(Error::Invalid(format!("the HTML of style {n} must be in one line")));
+        }
+        if out.insert(name, [s.open.clone(), s.close.clone()]).is_some() {
+            return Err(Error::Invalid(format!("there are two styles with the number {n}")));
+        }
+    }
+    Ok(out)
+}
+
+/// The numbers whose style isn't the same in both.
+pub(crate) fn changed_styles(a: &Styles, b: &Styles) -> BTreeSet<u32> {
+    a.keys().chain(b.keys()).filter(|n| a.get(*n) != b.get(*n)).filter_map(|n| n.parse().ok()).collect()
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
@@ -55,6 +107,12 @@ impl Settings {
             file_name: m.file_name.clone(),
             profiles: m.profiles.iter().map(|(name, p)| BuildProfile { name: name.clone(), level: p.level, fts: p.fts, verify: p.verify }).collect(),
             default_profile: m.default_profile.clone(),
+            styles: {
+                let mut styles: Vec<_> = d.compact_styles.iter().filter_map(|(n, [open, close])| Some(NumberedStyle { number: n.parse().ok()?, open: open.clone(), close: close.clone() })).collect();
+                styles.sort_by_key(|s| s.number);
+                styles
+            },
+            custom: if d.custom.is_empty() { String::new() } else { serde_json::to_string_pretty(&d.custom).expect("it was JSON") },
         }
     }
 
@@ -70,6 +128,11 @@ impl Settings {
         if !m.profiles.contains_key(&self.default_profile) {
             return invalid("the default build profile doesn't exist");
         }
+        let custom = match self.custom.trim() {
+            "" => Default::default(),
+            text => serde_json::from_str(text).map_err(|e| Error::Invalid(format!("the author\u{2019}s own properties aren\u{2019}t a JSON object: {e}")))?,
+        };
+        let styles = styles_of(&self.styles, &m.dictionary.compact_styles)?;
         let given = |s: &str| Some(s.trim().to_owned()).filter(|s| !s.is_empty());
         let d = &mut m.dictionary;
         d.title = self.title.trim().into();
@@ -78,6 +141,8 @@ impl Settings {
         d.author = given(&self.author);
         d.licence = given(&self.licence);
         d.content = self.content;
+        d.compact_styles = styles;
+        d.custom = custom;
         d.casefold = self.casefold;
         d.strip_marks = self.strip_marks;
         let mut seen = std::collections::HashSet::new();
