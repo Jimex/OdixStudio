@@ -477,7 +477,7 @@ async function importTexts(app, file, count, ...options) {
   app.dialogs.push([file]);
   await app.begin('Import…');
   await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the dialog');
-  assert.deepEqual(await app.ticked(), ['Detect shared content']);
+  assert.deepEqual(await app.ticked(), ['Detect shared content', 'Keep anchors in redirects']);
   for (const o of options) await app.tick(o);
   if (options.length) await app.picture('import');
   await app.button('Import');

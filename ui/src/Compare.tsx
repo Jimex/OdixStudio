@@ -23,6 +23,7 @@ const GROUPS: Record<Group, [title: string, about: string]> = {
 };
 const REDIRECTS: Partial<Record<Group, string>> = {
   conflict: 'The project’s redirect with this key leads elsewhere.',
+  'changed-in-source': 'The source leads these to a place in the entry that the project doesn’t have.',
   new: 'The project has no redirect with this key.',
   gone: 'The source doesn’t have these any more.',
 };

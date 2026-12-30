@@ -113,7 +113,7 @@ export function ImportProject({sources, into, onImport, onClose}: {sources: stri
   const name = stem(sources[0]);
   const [folder, setFolder] = useState(`${into?.folder ?? parent(sources[0])}\\${name} project`);
   const [add, setAdd] = useState(!!into);
-  const [choices, setChoices] = useState<ImportChoices>({expand_compact: false, find_shared: true, format: false});
+  const [choices, setChoices] = useState<ImportChoices>({expand_compact: false, find_shared: true, format: false, link_anchors: true});
   const box = (name: keyof ImportChoices, text: string, about: string) => (
     <Option checked={choices[name]} onChange={on => setChoices({...choices, [name]: on})} text={text} about={about} />
   );
@@ -122,6 +122,7 @@ export function ImportProject({sources, into, onImport, onClose}: {sources: stri
       <p className="files">{sources.map(s => <span key={s}>{s}</span>)}</p>
       <FolderField value={folder} name={name} onChange={setFolder} />
       {box('find_shared', 'Detect shared content', 'Moves styles, scripts and HTML that all entries begin or end with into the templates.')}
+      {box('link_anchors', 'Keep anchors in redirects', 'A redirect like @@@LINK=word#part leads to that part of the entry. Without this, it leads to the start. Newer versions you import later are treated the same.')}
       {box('format', 'Format the HTML', 'Puts blocks on lines of their own, so that entries are easier to read and edit. The pages look the same, unless a style sheet makes blocks flow like text. Newer versions you import later are formatted too.')}
       {box('expand_compact', 'Write out MDict’s numbered styles in every entry', 'Only for dictionaries in MDict’s compact HTML, which can’t be formatted without this.')}
       <IntoField into={into} add={add} onChange={setAdd} />

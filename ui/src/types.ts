@@ -104,6 +104,10 @@ target: string,
  */
 entry: string | null, 
 /**
+ * The place in the entry it leads to: the `id` of an element there.
+ */
+anchor: string | null, 
+/**
  * Whether an entry or another redirect is there. A longer chain may still lead nowhere, which
  * the project check finds.
  */
@@ -433,7 +437,11 @@ find_shared: boolean,
 /**
  * Lay the entries' HTML out in lines.
  */
-format: boolean, };
+format: boolean, 
+/**
+ * Keep the places in entries that redirects like `@@@LINK=word#anchor` lead to.
+ */
+link_anchors: boolean, };
 
 export type ImportResult = { solution: SolutionView, project: string, entries: number, redirects: number, warnings: Array<string>, };
 

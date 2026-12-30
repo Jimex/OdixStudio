@@ -39,6 +39,8 @@ pub struct RedirectRow {
     /// The entry, when it leads to one entry only.
     #[ts(type = "string | null")]
     pub entry: Option<Uuid>,
+    /// The place in the entry it leads to: the `id` of an element there.
+    pub anchor: Option<String>,
     /// Whether an entry or another redirect is there. A longer chain may still lead nowhere, which
     /// the project check finds.
     pub leads: bool,
@@ -60,6 +62,7 @@ struct Item {
     norm_key: String,
     target: String,
     entry: Option<Uuid>,
+    anchor: Option<String>,
 }
 
 #[derive(Default)]
@@ -83,7 +86,7 @@ impl Redirects {
                 Target::Headword(h) => (h, None),
                 Target::Entry(uid) => (String::new(), Some(uid)),
             };
-            items.push(Item { uid: r.uid, key: r.key, norm_key: r.norm_key, target, entry });
+            items.push(Item { uid: r.uid, key: r.key, norm_key: r.norm_key, target, entry, anchor: r.anchor });
             Ok(())
         })?;
         for i in &mut items {
@@ -127,7 +130,7 @@ impl Redirects {
                     index.find(&r.target).is_some() || (key != r.norm_key && !key.is_empty() && self.items.get(at).is_some_and(|x| x.norm_key == key))
                 }
             };
-            RedirectRow { uid: r.uid, key: r.key.clone(), target: r.target.clone(), entry: r.entry, leads }
+            RedirectRow { uid: r.uid, key: r.key.clone(), target: r.target.clone(), entry: r.entry, anchor: r.anchor.clone(), leads }
         };
         (gen == self.gen).then(|| self.view.iter().skip(start).take(count).map(row).collect())
     }

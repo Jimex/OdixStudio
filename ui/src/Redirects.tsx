@@ -10,6 +10,7 @@ const draw = (r: RedirectRow) => (
     <span className="head">{r.key}</span>
     <span className="to">→</span>
     <span className="head">{r.target || 'a deleted entry'}</span>
+    {r.anchor !== null && <span className="mark" title="The place in the entry it leads to">#{r.anchor}</span>}
     {r.entry && <span className="mark">one entry</span>}
     {!r.leads && <span className="mark bad">leads nowhere</span>}
   </>

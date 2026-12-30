@@ -741,7 +741,7 @@ fn the_check_names_what_is_wrong() {
     assert_eq!((c.problems, c.nowhere, c.nowhere_count, c.circles), (4, vec!["x \u{2192} nothing".to_owned()], 1, vec!["y \u{2192} z".to_owned(), "z \u{2192} y".to_owned()]));
 }
 
-const AS_BEFORE: ImportChoices = ImportChoices { expand_compact: false, find_shared: true, format: false };
+const AS_BEFORE: ImportChoices = ImportChoices { expand_compact: false, find_shared: true, format: false, link_anchors: true };
 const WHOLE: PublishChoices = PublishChoices { minify: false, media: true };
 
 #[test]
@@ -952,6 +952,35 @@ fn groups(v: &ComparisonView) -> Vec<(bool, Group, usize, usize)> {
 
 fn find(p: &OpenProject, word: &str) -> Uuid {
     p.find(word).unwrap().unwrap()
+}
+
+#[test]
+fn anchors_of_redirects_are_kept_or_left_out() {
+    let dir = Dir::new();
+    let text = |part: &str| format!("ant\n<p id=\"a\">1</p><p id=\"b\">2</p>\n</>\nemmet\n@@@LINK=ant#{part}\n</>\n");
+    let src = [dir.write("v1.txt", text("a"))];
+    let newer = [dir.write("v2.txt", text("b"))];
+    let studio = Studio::default();
+    let import = |to: &str, link_anchors| {
+        let r = studio.import(&src, &dir.join(to), ImportChoices { link_anchors, ..AS_BEFORE }, false, &NoJob).unwrap();
+        studio.project(r.project).unwrap()
+    };
+    let row = |p: &OpenProject| p.redirects("", None).unwrap().first.remove(0);
+    let shown = |p: &OpenProject| (row(p).target, row(p).anchor);
+    let without = import("p", false);
+    assert_eq!(shown(&without), ("ant".to_owned(), None));
+    assert_eq!(groups(&without.compare(newer.to_vec(), SourceRelation::Newer { import: 1 }, &NoJob).unwrap()), [(false, Group::Same, 1, 0)]);
+    drop(without);
+    let p = import("q", true);
+    assert_eq!(shown(&p), ("ant".to_owned(), Some("a".to_owned())));
+    // Another key leaves the place alone, and a comparison names both places.
+    p.set_redirect(row(&p).uid, "emmets", RedirectTarget::Headword("ant".into())).unwrap();
+    assert_eq!(row(&p).anchor.as_deref(), Some("a"));
+    p.set_redirect(row(&p).uid, "emmet", RedirectTarget::Headword("ant".into())).unwrap();
+    let v = p.compare(newer.to_vec(), SourceRelation::Newer { import: 1 }, &NoJob).unwrap();
+    assert_eq!(groups(&v), [(false, Group::Same, 1, 0), (true, Group::Conflict, 1, 0)]);
+    let l = p.compared(true, Group::Conflict, "", Match::Contains).unwrap();
+    assert_eq!((l.first[0].target.as_deref(), l.first[0].here.as_deref()), (Some("ant#b"), Some("ant#a")));
 }
 
 #[test]

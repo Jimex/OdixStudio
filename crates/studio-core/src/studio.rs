@@ -121,6 +121,8 @@ pub struct ImportChoices {
     pub find_shared: bool,
     /// Lay the entries' HTML out in lines.
     pub format: bool,
+    /// Keep the places in entries that redirects like `@@@LINK=word#anchor` lead to.
+    pub link_anchors: bool,
 }
 
 #[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
@@ -355,8 +357,8 @@ impl Studio {
         if add {
             saved(&locked(&self.opened))?;
         }
-        let ImportChoices { expand_compact, find_shared, format } = choices;
-        let (project, r) = import(sources, folder, &ImportOptions { expand_compact, find_shared, format }, job)?;
+        let ImportChoices { expand_compact, find_shared, format, link_anchors } = choices;
+        let (project, r) = import(sources, folder, &ImportOptions { expand_compact, find_shared, format, link_anchors }, job)?;
         let new = self.show_new(project, add)?;
         Ok(ImportResult { solution: new.solution, project: new.project, entries: r.entries, redirects: r.redirects, warnings: r.warnings })
     }

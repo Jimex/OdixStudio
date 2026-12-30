@@ -324,7 +324,9 @@ impl Comparing {
                     Target::Headword(h) => h.clone(),
                     Target::Entry(_) => "one entry".into(),
                 });
-                return ComparedRow { id, word: r.key.clone(), target: Some(r.target.clone()), here, reason: None, choice: r.choice, allowed: ALL.into_iter().filter(|c| r.allows(*c)).collect() };
+                // Two places in the same entry would look the same without the anchor.
+                let here = here.map(|h| self.c.redirect_anchor(r).map_or(h.clone(), |a| format!("{h}#{a}")));
+                return ComparedRow { id, word: r.key.clone(), target: Some(r.leads_to()), here, reason: None, choice: r.choice, allowed: ALL.into_iter().filter(|c| r.allows(*c)).collect() };
             }
             let i = &self.c.items()[id];
             let reason = i.reason.and_then(|r| serde_json::to_value(r).ok()?.as_str().map(str::to_owned));

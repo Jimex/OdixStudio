@@ -59,6 +59,7 @@ Projects you had open before are listed there under **Recent**. Once something i
 The options of an import:
 
 - **Detect shared content** moves styles, scripts and HTML that all entries begin or end with into the [templates](#templates). Leave it on unless you want every entry exactly as it was.
+- **Keep anchors in redirects** is for redirects such as `@@@LINK=word#part`, which lead to a part of the entry. Without it, they lead to the start of the entry. A `#` that belongs to a headword, as in *C#*, is never taken for an anchor. Newer versions of the same source are treated as you chose here.
 - **Format the HTML** puts blocks on lines of their own, so that entries are easier to read. The pages look the same, unless a style sheet makes blocks flow like text.
 - **Write out MDict's numbered styles in every entry** is only for dictionaries in MDict's compact HTML. Without it, you edit [the styles](#numbered-styles) in one place.
 
@@ -131,6 +132,7 @@ You can also type into the headword field itself. That changes only this entry. 
 A redirect leads from one word to an entry: whoever looks up *kitty* gets *cat*. Enter the **Key** and what it **Leads to**, and press **Add redirect**. Click a redirect in the list to change or delete it.
 
 - If several entries have the target headword, all of them are shown. To lead to one of them only, open it in the editor and tick **Only the entry “…” that is open in the editor**.
+- **#part** marks a redirect that leads to a part of the entry. It comes from an import and stays when you change the key or the target; it can't be typed here yet.
 - **leads nowhere** marks a redirect whose target no entry has. A build leaves it out.
 
 ## Find and replace
