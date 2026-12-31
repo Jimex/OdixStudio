@@ -41,7 +41,17 @@ document.addEventListener('click',function(e){
   else if(h.indexOf(base+'entry/')===0)tell({odix:'entry',link:h.slice(base.length+6)});
 });
 addEventListener('scroll',function(){clearTimeout(late);late=setTimeout(function(){tell({odix:'scroll',y:scrollY})},80)},{passive:true});
-addEventListener('message',function(e){if(e.source===parent&&e.data&&e.data.odix==='scroll')scrollTo(0,e.data.y)});
+var element=function(id){return document.getElementById(id)||document.getElementsByName(id)[0]};
+var go=function(id){
+  var a=element(id);if(!a)try{a=element(decodeURIComponent(id))}catch(e){}
+  if(a)a.scrollIntoView({behavior:'instant'});
+};
+addEventListener('message',function(e){
+  if(e.source!==parent||!e.data)return;
+  if(e.data.odix==='scroll')scrollTo(0,e.data.y);
+  // Once more when the page is drawn: until then a page that was hidden may have no size.
+  if(e.data.odix==='anchor'){go(e.data.id);requestAnimationFrame(function(){go(e.data.id)})}
+});
 })()</script>"#;
 
 /// What a request to the preview's address gets.

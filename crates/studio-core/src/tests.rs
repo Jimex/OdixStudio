@@ -189,7 +189,15 @@ fn links_find_entries_as_a_reader_does() {
     p.db_mut().apply("add", &[e1, e2, e3, e4, redirect("pol", to("POLISH")), redirect("p", to("pol")), redirect("one", Target::Entry(c)), redirect("x", to("y")), redirect("y", to("x"))]).unwrap();
     let p = OpenProject::new(p).unwrap();
     for (link, want) in [("polish", Some(b)), ("Polish", Some(a)), ("POLISH", Some(a)), ("two%20words", Some(c)), ("two words#sense2", Some(c)), ("c%23", Some(d)), ("pol", Some(a)), ("p", Some(a)), ("ONE", Some(c)), ("polish/", Some(b)), ("x", None), ("gone", None), ("", None), ("%ff", None)] {
-        assert_eq!(p.find_link(link).unwrap(), want, "{link}");
+        assert_eq!(p.find_link(link).unwrap().map(|to| to.uid), want, "{link}");
+    }
+    // The place: the link's own, or else that of the first redirect that has one.
+    p.add_redirect("wing", RedirectTarget::Headword("pol".into()), "one").unwrap();
+    p.add_redirect("w", RedirectTarget::Headword("wing".into()), "").unwrap();
+    p.add_redirect("w2", RedirectTarget::Headword("wing".into()), "two").unwrap();
+    p.add_redirect("w3", RedirectTarget::Entry(c), "three").unwrap();
+    for (link, uid, anchor) in [("w", a, Some("one")), ("w2", a, Some("two")), ("w3", c, Some("three")), ("w#own", a, Some("own")), ("w#", a, Some("one")), ("w/#a%20b", a, Some("a%20b")), ("polish%23x", b, Some("x")), ("c%23", d, None), ("c%23#x", d, Some("x")), ("polish/", b, None)] {
+        assert_eq!(p.find_link(link).unwrap(), Some(crate::LinkedTo { uid, anchor: anchor.map(str::to_owned) }), "{link}");
     }
 }
 
@@ -759,13 +767,24 @@ fn the_check_names_what_is_wrong() {
     let dir = Dir::new();
     let (p, _) = project(&dir, [("ant", "<img src=\"/no.png\"><img src=\"/yes.png\">"), ("bee", "")]);
     p.add_media_files("resources", &[dir.write("yes.png", "x")], false).unwrap();
-    let c = p.check(&NoJob).unwrap();
+    let c = p.check(false, &NoJob).unwrap();
     assert_eq!((c.problems, c.entries, c.missing_media.iter().map(|m| (m.path.as_str(), m.links, m.first.as_str())).collect::<Vec<_>>()), (1, 2, vec![("no.png", 1, "ant")]));
     p.add_redirect("x", RedirectTarget::Headword("nothing".into()), "").unwrap();
     p.add_redirect("y", RedirectTarget::Headword("z".into()), "").unwrap();
     p.add_redirect("z", RedirectTarget::Headword("y".into()), "").unwrap();
-    let c = p.check(&NoJob).unwrap();
+    let c = p.check(false, &NoJob).unwrap();
     assert_eq!((c.problems, c.nowhere, c.nowhere_count, c.circles), (4, vec!["x \u{2192} nothing".to_owned()], 1, vec!["y \u{2192} z".to_owned(), "z \u{2192} y".to_owned()]));
+    // A place that isn't in the entry is named, but is no problem.
+    let to = || RedirectTarget::Headword("ant".into());
+    let entry = p.find("ant").unwrap().unwrap();
+    p.save(&Draft { text: "<p id=\"one\">1</p>".into(), ..draft(&p, entry) }).unwrap();
+    p.add_redirect("first", to(), "one").unwrap();
+    let (uid, _) = p.add_redirect("second", to(), "two").unwrap();
+    let c = p.check(true, &NoJob).unwrap();
+    assert_eq!((c.problems, c.missing_anchors, c.missing_anchors_count), (3, vec!["second \u{2192} ant#two".to_owned()], 1));
+    assert_eq!(p.check(false, &NoJob).unwrap().missing_anchors_count, 0, "not looked for");
+    p.set_redirect(uid, "second", to(), "one").unwrap();
+    assert_eq!(p.check(true, &NoJob).unwrap().missing_anchors_count, 0);
 }
 
 const AS_BEFORE: ImportChoices = ImportChoices { expand_compact: false, find_shared: true, format: false, link_anchors: true };
@@ -872,7 +891,7 @@ fn a_project_uses_part_of_a_library_and_makes_it_its_own() {
     drop(p);
     let p = OpenProject::open(&dir.join("p/example.odixproj"), &NoJob).unwrap();
     assert!(row(&p).problem.unwrap().contains("there is no such file") && use_of(&p).name.is_none() && use_of(&p).nothing.is_empty());
-    assert_eq!((p.check(&NoJob).unwrap().library_problems.len(), p.media_folder(link).unwrap_err().code()), (1, "library"));
+    assert_eq!((p.check(false, &NoJob).unwrap().library_problems.len(), p.media_folder(link).unwrap_err().code()), (1, "library"));
     assert!(!dir.join("shared").exists());
     let other = odix_project::library::create(&dir.join("other"), "Other").unwrap();
     assert_eq!(p.locate_library(id, &other.path).unwrap_err().code(), "invalid");
@@ -1529,7 +1548,7 @@ fn a_phone_is_shown_the_entry_in_the_editor_and_nothing_else() {
     let follow = |link: &str| serde_json::from_str::<serde_json::Value>(&get(port, &format!("{shell}entry/{}", hex(link)), "").1).unwrap();
     for link in ["bee", "bee#part", "Biene%20%C3%A9", "Biene \u{e9}/"] {
         let to = follow(link);
-        assert_eq!(to["entry"], bee.to_string(), "{link}");
+        assert_eq!((to["entry"].as_str(), to["anchor"].as_str()), (Some(&*bee.to_string()), link.strip_prefix("bee#")), "{link}");
         let (head, body) = get(port, to["path"].as_str().unwrap(), "");
         assert!(head.contains("sandbox allow-scripts") && body.contains("a saved bee") && body.contains("another bee") && body.contains(base), "{link}: {body}");
     }

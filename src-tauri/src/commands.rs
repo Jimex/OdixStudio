@@ -188,7 +188,7 @@ fn position(studio: State<Studio>, project: Uuid, uid: Uuid) -> Answer<Option<us
 }
 
 #[tauri::command(async)]
-fn find_link(studio: State<Studio>, project: Uuid, link: String) -> Answer<Option<Uuid>> {
+fn find_link(studio: State<Studio>, project: Uuid, link: String) -> Answer<Option<studio_core::LinkedTo>> {
     Ok(studio.project(project)?.find_link(&link)?)
 }
 
@@ -544,9 +544,9 @@ fn reload_settings(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, job:
 }
 
 #[tauri::command(async)]
-fn check(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, job: u32, progress: Channel<JobProgress>) -> Answer<CheckResult> {
+fn check(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, anchors: bool, job: u32, progress: Channel<JobProgress>) -> Answer<CheckResult> {
     let project = studio.project(project)?;
-    jobs.run(job, progress, |j| project.check(j))
+    jobs.run(job, progress, |j| project.check(anchors, j))
 }
 
 // Changing several entries at once. A result of nothing means that the rows are of an older list.

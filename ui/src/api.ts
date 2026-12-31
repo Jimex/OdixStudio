@@ -1,7 +1,7 @@
 // The backend's commands. Every one about a project names it: the backend has no current project.
 import {Channel, invoke} from '@tauri-apps/api/core';
 import type {
-  BuildStep, BulkDone, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, FoundRow, FoundTexts, FoundView, Generation, Group, Imported, ImportChoices, ImportResult, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, NumberedStyle, PhoneAddress, PhoneView, ProjectState, PublishCheck, PublishChoices, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Row, Rows, Search, Settings, SharedLacking, SharedMoved, SharedPlace, SharedView, SnapshotInfo,
+  BuildStep, BulkDone, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, FoundRow, FoundTexts, FoundView, Generation, Group, Imported, ImportChoices, ImportResult, JobProgress, LibraryFolder, LibraryView, LinkedTo, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, NumberedStyle, PhoneAddress, PhoneView, ProjectState, PublishCheck, PublishChoices, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Row, Rows, Search, Settings, SharedLacking, SharedMoved, SharedPlace, SharedView, SnapshotInfo,
   SolutionView, SourceLook, SourceRelation, Status, StyleUse, TemplateText, Unsaved, UserFiles,
 } from './types';
 
@@ -69,7 +69,7 @@ export const api = {
   rows: (project: string, gen: number, start: number, count: number) => invoke<Row[] | null>('rows', {project, gen, start, count}),
   entry: (project: string, uid: string) => invoke<EntryDetail | null>('entry', {project, uid}),
   position: (project: string, uid: string) => invoke<number | null>('position', {project, uid}),
-  findLink: (project: string, link: string) => invoke<string | null>('find_link', {project, link}),
+  findLink: (project: string, link: string) => invoke<LinkedTo | null>('find_link', {project, link}),
 
   save: (project: string, draft: Draft) => invoke<Changed>('save_entry', {project, draft}),
   /** Lays HTML out in lines, as an import does. */
@@ -132,7 +132,7 @@ export const api = {
   /** Gives the new folder. */
   publish: (project: string, to: string, day: string, progress: (p: JobProgress) => void) => start<string>('publish', {project, to, day}, progress),
   openPublished: (project: string) => invoke<void>('open_published', {project}),
-  check: (project: string, progress: (p: JobProgress) => void) => start<CheckResult>('check', {project}, progress),
+  check: (project: string, anchors: boolean, progress: (p: JobProgress) => void) => start<CheckResult>('check', {project, anchors}, progress),
 
   // Several entries at once. Null means that the rows are of an older list. `show` is the entry in the editor.
   setStatusOf: (project: string, rows: Rows, status: Status, show: string | null, progress: (p: JobProgress) => void) => start<Changed | null>('set_status_of', {project, rows, status, show}, progress),

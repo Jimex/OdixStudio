@@ -29,7 +29,8 @@ export function Redirects({project, active, writable, revision, query, onQuery, 
   /** The entry open in the editor. */
   current: {uid: string; headword: string} | null;
   change: (f: () => Promise<Changed>) => Promise<boolean>;
-  onFollow: (word: string, uid: string | null) => void;
+  /** `anchor`: empty where the redirect has none. */
+  onFollow: (word: string, uid: string | null, anchor: string) => void;
 }) {
   const [view, setView] = useState<RedirectView>({gen: 0, total: 0, first: [], position: null});
   const [shown, setShown] = useState('');
@@ -94,7 +95,7 @@ export function Redirects({project, active, writable, revision, query, onQuery, 
         <button className="primary" disabled={!ready}>{form.uid ? 'Save redirect' : 'Add redirect'}</button>
         {form.uid && <button type="button" onClick={start} disabled={!writable}>New redirect</button>}
         {form.uid && <button type="button" onClick={remove} disabled={!writable}>Delete redirect</button>}
-        {form.uid && <button type="button" onClick={() => onFollow(form.target, form.entry)}>Show entry</button>}
+        {form.uid && <button type="button" onClick={() => onFollow(form.target, form.entry, form.anchor.trim().replace(/^#/, ''))}>Show entry</button>}
         {(form.entry || current) && (
           <label className="check">
             <input type="checkbox" checked={!!form.entry} disabled={!writable} onChange={e => setForm(e.target.checked && current ? {...form, entry: current.uid, target: current.headword} : {...form, entry: null})} />
@@ -104,7 +105,7 @@ export function Redirects({project, active, writable, revision, query, onQuery, 
       </form>
       {problem && <div className="notice error" role="alert">{problem}</div>}
       <div className="filter"><input type="search" value={query} onChange={e => onQuery(e.target.value)} placeholder="Filter by key or target" aria-label="Filter redirects" spellCheck={false} /></div>
-      <VirtualList label="Redirects" view={view} fetch={fetch} id={id} draw={draw} filter={shown} selected={form.uid} position={position} onOpen={r => onFollow(r.target, r.entry)}
+      <VirtualList label="Redirects" view={view} fetch={fetch} id={id} draw={draw} filter={shown} selected={form.uid} position={position} onOpen={r => onFollow(r.target, r.entry, r.anchor ?? '')}
         onSelect={(r, i) => {
           setForm(formOf(r));
           setPosition(i);

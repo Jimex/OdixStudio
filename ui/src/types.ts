@@ -12,6 +12,13 @@ export type ListView = { gen: number, total: number,
  */
 first: Array<Row>, };
 
+export type LinkedTo = { uid: string, 
+/**
+ * The place in the entry, as the link or a redirect on the way has it: the `id` of an element,
+ * which need not be there.
+ */
+anchor: string | null, };
+
 export type EntryDetail = { uid: string, headword: string, status: Status, text: string, 
 /**
  * Unix time, ms.
@@ -293,7 +300,13 @@ library_problems: Array<string>,
 /**
  * These aren't counted as problems.
  */
-dead_links: Array<DeadLink>, dead_links_count: number, };
+dead_links: Array<DeadLink>, dead_links_count: number, 
+/**
+ * Redirects to a place that isn't in their entry, as `key → target#anchor`; one that gets there
+ * by way of another is there too. Not problems either: a script may make the element. Empty when
+ * they weren't looked for, as before publishing.
+ */
+missing_anchors: Array<string>, missing_anchors_count: number, };
 
 export type PublishChoices = { 
 /**

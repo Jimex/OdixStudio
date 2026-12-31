@@ -21,11 +21,10 @@ const seen = selector => `[...document.querySelectorAll(${JSON.stringify(selecto
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const ok = name => console.log(`ok   ${name}`);
 
+/** Not one the system chooses: it gives those to other connections too, maybe before the window has it. */
 const freePort = () => new Promise(r => {
-  const s = net.createServer().listen(0, '127.0.0.1', () => {
-    const {port} = s.address();
-    s.close(() => r(port));
-  });
+  const port = 20000 + Math.floor(Math.random() * 28000);
+  const s = net.createServer().once('error', () => r(freePort())).listen(port, '127.0.0.1', () => s.close(() => r(port)));
 });
 
 const running = new Set();
@@ -430,7 +429,7 @@ async function words(dir) {
   await app.click(`document.querySelector('.recent')`);
   await app.until(async () => (await app.rows()).length === 7, 'the project');
   await app.open('zebra');
-  assert.match(await app.text(), /typed at the end$/);
+  await app.until(async () => /typed at the end$/.test(await app.text()), 'the saved text');
   ok('closing saves, and the project opens again');
 
   // The hostile page: whatever it tries fails, and what a dictionary needs works.
@@ -490,7 +489,17 @@ async function recovery(dir) {
   const project = path.join(dir, 'words project');
   const manifest = path.join(project, 'words.odixproj');
   const sessions = () => fs.readdirSync(path.join(project, '.work')).filter(f => f.startsWith('session-'));
-  const kept = () => sessions().flatMap(s => fs.readdirSync(path.join(project, '.work', s)).filter(f => f.endsWith('.json')).map(f => fs.readFileSync(path.join(project, '.work', s, f), 'utf8')));
+  const read = () => sessions().flatMap(s => fs.readdirSync(path.join(project, '.work', s)).filter(f => f.endsWith('.json')).map(f => fs.readFileSync(path.join(project, '.work', s, f), 'utf8')));
+  const kept = () => {
+    for (let i = 0; ; i++) {
+      try {
+        return read();
+      } catch (e) {
+        // Studio replaced or deleted one of them since they were listed.
+        if (e.code !== 'ENOENT' || i === 20) throw e;
+      }
+    }
+  };
   texts(path.join(dir, 'words.txt'), ['ant\r\none', 'bee\r\ntwo', 'cat\r\nthree']);
   let app = await App.start(dir);
   await importTexts(app, path.join(dir, 'words.txt'), 3);
@@ -674,6 +683,50 @@ async function tabs(dir) {
   await app.tab('Check');
   await app.click(`document.querySelector('.panel:not([hidden]) button.line')`);
   await app.until(async () => (await app.headword()) === 'bee', 'the entry with the missing picture');
+  await app.tab('Check');
+  assert.doesNotMatch(await app.panel(), /lead to places/);
+  assert(!(await app.js(`${seen('.panel .option input')}[0].checked`)), 'anchors are looked for unasked');
+  await app.click(`${seen('.panel .option input')}[0]`);
+  await app.button('Check the project');
+  await app.until(async () => /2 redirects lead to places that aren’t in their entries/.test(await app.panel()), 'the missing places');
+  await app.picture('check-anchors');
+  await app.click(`${seen('.panel button.line')}.find(b=>b.textContent==='buzz → BEE#wing')`);
+  await app.until(() => app.js(`!!${app.row('buzz', '.panel')}`), 'the redirect with the missing place');
+  await app.click(app.row('buzz', '.panel'));
+  await app.until(async () => (await app.js(`${app.field('Redirect anchor')}.value`)) === 'wing', 'its anchor in the form');
+  // With the place in the entry, the preview goes there: on the page that is open, on a new one, and
+  // on the way over another redirect.
+  await app.tab('Entry');
+  await app.write('<div style="height:3000px">tall</div><p id="wing">a wing</p><div style="height:3000px">end</div>');
+  await app.previewSays('a wing');
+  const top = async () => {
+    const s = await app.previewSession();
+    return s && app.js(`document.getElementById('wing')?.getBoundingClientRect().top`, s).catch(() => undefined);
+  };
+  const atWing = async () => Math.abs((await top()) ?? 9999) < 2;
+  assert(!(await atWing()), 'nothing led to the wing yet');
+  await app.tab('Redirects');
+  await app.button('Show entry');
+  await app.until(atWing, 'the wing on the open page');
+  await app.write(' typed');
+  await app.previewSays('typed');
+  await app.until(atWing, 'the same place after typing');
+  await app.click(app.row('ant'));
+  await app.until(async () => (await app.headword()) === 'ant', 'another entry');
+  await app.tab('Redirects');
+  await app.replace(app.field('Filter redirects'), 'gone');
+  await app.until(async () => (await list()).join() === 'gone', 'the other redirect');
+  await app.click(app.row('gone', '.panel'));
+  await app.until(async () => (await app.js(`${app.field('Redirect target')}.value`)) === 'buzz', 'the other redirect in the form');
+  await app.button('Show entry');
+  await app.until(atWing, 'the wing on a new page');
+  // Opened from the list, it shows its start.
+  await app.click(app.row('ant'));
+  await app.previewSays('ant!');
+  await app.click(app.row('bee'));
+  await app.previewSays('a wing');
+  await wait(500);
+  assert(!(await atWing()), 'the place is for one time');
   ok('the check, and going to what it found');
   assert.deepEqual(app.errors, []);
   await app.close();
@@ -1863,10 +1916,10 @@ class PhoneBrowser extends App {
 async function phone(dir) {
   const inDir = (...p) => path.join(dir, ...p);
   const {left, server, udp} = await traps(dir);
-  const filler = Array.from({length: 80}, (_, i) => `<p>line ${i}</p>`).join('');
+  const filler = Array.from({length: 80}, (_, i) => `<p id="l${i}">line ${i}</p>`).join('');
   // Each step tries to go on to the next by itself, but only on the phone.
   const walk = Array.from({length: 8}, (_, i) => `walk ${i}\r\n<p>step ${i}</p><script>if(location.port)setInterval(()=>parent.postMessage({odix:'entry',link:'walk ${i + 1}'},'*'),50)</script>`);
-  texts(inDir('words.txt'), [`bee\r\n<p id="a"><a class="nap" href="entry://cat%20nap">see</a> <a class="none" href="entry://wasp">wasp</a> <a class="walk" href="entry://walk 0">walk</a></p><table><tr><td>cell</td></tr></table>${filler}`, 'cat nap\r\n<p>a nap</p>', ...walk]);
+  texts(inDir('words.txt'), [`bee\r\n<p id="a"><a class="nap" href="entry://cat%20nap">see</a> <a class="none" href="entry://wasp">wasp</a> <a class="walk" href="entry://walk 0">walk</a></p><table><tr><td>cell</td></tr></table>${filler}`, 'cat nap\r\n<p>a nap <a class="far" href="entry://bee#l40">far</a></p>', ...walk]);
   // On its own: an import gives the scripts an entry names to every page.
   texts(inDir('pets.txt'), [PET]);
   const app = await App.start(dir);
@@ -1925,8 +1978,18 @@ async function phone(dir) {
   await phone.shows('typed');
   await phone.js('history.forward()');
   await phone.shows('a nap');
+  // To a place in an entry, and back to where the pages were left.
+  await phone.tap('.far');
+  await phone.shows('line 79');
+  await phone.until(() => phone.inPage(`Math.abs(document.getElementById('l40').getBoundingClientRect().top)<2`), 'the place the link leads to');
+  await wait(300);
+  await phone.js('history.back()');
+  await phone.shows('a nap');
   await app.write(' again');
   await phone.shows('typed again');
+  await phone.until(() => phone.inPage('scrollY>100'), 'the place where the entry was left');
+  await phone.inPage('scrollTo(0,0)');
+  await wait(300);
   await phone.tap('.none');
   await phone.until(async () => (await phone.says()) === 'This word has no entry.', 'the word about a dead link');
   await phone.shows('typed again');

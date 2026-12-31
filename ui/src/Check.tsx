@@ -1,6 +1,7 @@
 // What the author has to repair.
-import type {ReactNode} from 'react';
+import {type ReactNode, useState} from 'react';
 import {failure} from './api';
+import {Option} from './dialogs';
 import type {CheckResult} from './types';
 
 const n = (count: number, one: string, many: string) => `${count.toLocaleString()} ${count === 1 ? one : many}`;
@@ -21,11 +22,12 @@ export function Check({result, stale, busy, onCheck, onRedirect, onPlace}: {
   /** The project was changed after the check. */
   stale: boolean;
   busy: boolean;
-  onCheck: () => void;
+  onCheck: (anchors: boolean) => void;
   onRedirect: (key: string) => void;
   /** A headword, or a template's file. */
   onPlace: (place: string) => void;
 }) {
+  const [anchors, setAnchors] = useState(false);
   const lines = (list: string[], total: number, go: (text: string) => void) => (
     <>
       {list.map((x, i) => <button key={i} className="line" onClick={() => go(x)}><span className="grow">{x}</span></button>)}
@@ -36,9 +38,10 @@ export function Check({result, stale, busy, onCheck, onRedirect, onPlace}: {
   return (
     <div className="scroll">
       <div className="bar">
-        <button className="primary" onClick={onCheck} disabled={busy}>Check the project</button>
+        <button className="primary" onClick={() => onCheck(anchors)} disabled={busy}>Check the project</button>
         {result && <b role="status">{result.problems ? n(result.problems, 'problem', 'problems') : 'No problems'} in {n(result.entries, 'entry', 'entries')} and {n(result.redirects, 'redirect', 'redirects')}</b>}
         {result && stale && <span className="quiet">The project has changed since this check.</span>}
+        <Option checked={anchors} onChange={setAnchors} text="Look for missing anchors" about="Redirects to a part of an entry that the entry doesn’t have. Takes longer in dictionaries with many such redirects." />
       </div>
       {!result && <p className="hint">Looks for redirects that lead nowhere, linked media that are missing, words nobody can look up, and links to words without an entry. Choose a line of the result to go there.</p>}
       {result && (
@@ -64,6 +67,7 @@ export function Check({result, stale, busy, onCheck, onRedirect, onPlace}: {
             ))}
             {result.dead_links_count > result.dead_links.length && <p className="hint">and {(result.dead_links_count - result.dead_links.length).toLocaleString()} more</p>}
           </Group>
+          <Group title={n(result.missing_anchors_count, 'redirect leads to a place that isn’t in its entry', 'redirects lead to places that aren’t in their entries')} count={result.missing_anchors_count} hint="The entry has no element with this id, so it opens at its start. Redirects that go by way of such a redirect are listed too. Not counted as a problem, since a script may make the element.">{lines(result.missing_anchors, result.missing_anchors_count, redirect)}</Group>
           <Group title="Words nobody can look up" count={result.entries_without_key + result.redirects_without_key} hint="Nothing is left of these words when the settings’ rules for looking up are applied.">
             <div className="line">{n(result.entries_without_key, 'entry', 'entries')}, {n(result.redirects_without_key, 'redirect', 'redirects')}</div>
           </Group>

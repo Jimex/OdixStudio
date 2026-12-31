@@ -74,6 +74,16 @@ impl From<Status> for EntryStatus {
 }
 
 /// An entry with its text.
+/// Where a link leads.
+#[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
+pub struct LinkedTo {
+    #[ts(type = "string")]
+    pub uid: Uuid,
+    /// The place in the entry, as the link or a redirect on the way has it: the `id` of an element,
+    /// which need not be there.
+    pub anchor: Option<String>,
+}
+
 #[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
 pub struct EntryDetail {
     #[ts(type = "string")]
@@ -236,13 +246,18 @@ pub struct CheckResult {
     /// These aren't counted as problems.
     pub dead_links: Vec<DeadLink>,
     pub dead_links_count: usize,
+    /// Redirects to a place that isn't in their entry, as `key → target#anchor`; one that gets there
+    /// by way of another is there too. Not problems either: a script may make the element. Empty when
+    /// they weren't looked for, as before publishing.
+    pub missing_anchors: Vec<String>,
+    pub missing_anchors_count: usize,
 }
 
 impl From<check::Check> for CheckResult {
     fn from(mut c: check::Check) -> CheckResult {
         let problems = c.problems();
-        let counts = (c.nowhere.len(), c.circles.len(), c.control_characters.len(), c.missing_media.len(), c.dead_links.len());
-        for v in [&mut c.nowhere, &mut c.circles, &mut c.control_characters] {
+        let counts = (c.nowhere.len(), c.circles.len(), c.control_characters.len(), c.missing_media.len(), c.dead_links.len(), c.missing_anchors.len());
+        for v in [&mut c.nowhere, &mut c.circles, &mut c.control_characters, &mut c.missing_anchors] {
             v.truncate(MAX_ROWS);
         }
         CheckResult {
@@ -263,6 +278,8 @@ impl From<check::Check> for CheckResult {
             library_problems: c.library_problems,
             dead_links: c.dead_links.into_iter().take(MAX_ROWS).map(|l| DeadLink { word: l.word, links: l.links, first: l.first }).collect(),
             dead_links_count: counts.4,
+            missing_anchors: c.missing_anchors,
+            missing_anchors_count: counts.5,
         }
     }
 }
@@ -453,11 +470,15 @@ impl OpenProject {
     }
 
     /// The entry a link leads to, as the preview reports it: what follows `entry://`, perhaps
-    /// percent-encoded and with a fragment. Redirects are followed.
-    pub fn find_link(&self, link: &str) -> Result<Option<Uuid>> {
-        for (word, _) in link_words(link) {
-            if let Some(uid) = self.find(&word)? {
-                return Ok(Some(uid));
+    /// percent-encoded and with a fragment. Redirects are followed, and the first anchor on the way
+    /// counts, as in a build.
+    pub fn find_link(&self, link: &str) -> Result<Option<LinkedTo>> {
+        for (word, end) in link_words(link) {
+            if let Some(mut to) = self.lead(&word)? {
+                let rest = link[end..].trim_start_matches('/');
+                let own = rest.strip_prefix('#').or_else(|| rest.strip_prefix("%23")).filter(|a| !a.is_empty());
+                to.anchor = own.map(str::to_owned).or(to.anchor);
+                return Ok(Some(to));
             }
         }
         Ok(None)
@@ -465,26 +486,32 @@ impl OpenProject {
 
     /// The first entry a reader would find under `word`.
     pub fn find(&self, word: &str) -> Result<Option<Uuid>> {
+        Ok(self.lead(word)?.map(|to| to.uid))
+    }
+
+    /// The same with the anchor of the first redirect on the way that has one.
+    fn lead(&self, word: &str) -> Result<Option<LinkedTo>> {
         let project = locked(&self.project);
         let index = self.index.read().unwrap_or_else(|e| e.into_inner());
         let rules = project.manifest().dictionary.key_rules();
-        let mut word = word.to_owned();
+        let (mut word, mut anchor) = (word.to_owned(), None);
         // As many steps as a chain of redirects may sensibly have; a circle ends here too.
         for _ in 0..16 {
             if let Some(uid) = index.find(&word) {
-                return Ok(Some(uid));
+                return Ok(Some(LinkedTo { uid, anchor }));
             }
             let (key, mut target) = (rules.normalize(&word), None);
             project.db().for_each_redirect(&mut |r| {
                 if target.is_none() && r.norm_key == key {
-                    target = Some(r.target);
+                    target = Some((r.target, r.anchor));
                 }
                 Ok(())
             })?;
+            let Some((target, place)) = target else { return Ok(None) };
+            anchor = anchor.or(place);
             match target {
-                Some(Target::Entry(uid)) => return Ok(project.db().entry(uid)?.map(|e| e.uid)),
-                Some(Target::Headword(h)) => word = h,
-                None => return Ok(None),
+                Target::Entry(uid) => return Ok(project.db().entry(uid)?.map(|e| LinkedTo { uid: e.uid, anchor })),
+                Target::Headword(h) => word = h,
             }
         }
         Ok(None)
@@ -699,10 +726,10 @@ impl OpenProject {
     }
 
     /// The entry a link leads to and its page, from what is saved.
-    pub(crate) fn linked_page(&self, link: &str, host: &HostPage) -> Result<Option<(Uuid, String)>> {
-        let Some(uid) = self.find_link(link)? else { return Ok(None) };
-        let entries = self.saved_entries(&locked(&self.project), uid)?;
-        Ok(entries.map(|e| (uid, self.render(&e, None, host))))
+    pub(crate) fn linked_page(&self, link: &str, host: &HostPage) -> Result<Option<(LinkedTo, String)>> {
+        let Some(to) = self.find_link(link)? else { return Ok(None) };
+        let entries = self.saved_entries(&locked(&self.project), to.uid)?;
+        Ok(entries.map(|e| (to, self.render(&e, None, host))))
     }
 
     /// All entries of an entry's headword, as a page needs them.
@@ -1427,10 +1454,11 @@ impl OpenProject {
         self.reload(&project)
     }
 
-    /// Looks for what the author has to repair in the project as it is saved.
-    pub fn check(&self, job: &dyn Job) -> Result<CheckResult> {
+    /// Looks for what the author has to repair in the project as it is saved. `anchors`: also for
+    /// redirects to places that aren't in their entry, which takes longer.
+    pub fn check(&self, anchors: bool, job: &dyn Job) -> Result<CheckResult> {
         // Not while holding the project: this takes a while.
-        Ok(check::check(&self.manifest, job)?.into())
+        Ok(check::check_with(&self.manifest, &check::CheckOptions { anchors }, job)?.into())
     }
 
     // Recovery

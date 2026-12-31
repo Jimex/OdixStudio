@@ -29,7 +29,7 @@ pub use list::{ListView, Match, Row};
 pub use media::{LibraryEntry, LibraryFolder, LibraryUse, Media, MediaFile, MediaFiles, MediaSource};
 pub use phone::{phone_addresses, PhoneAddress, PhoneView, QrCode};
 pub use preview::{Preview, CLICKS, PREVIEW_CSP};
-pub use project::{Changed, CheckResult, DeadLink, Draft, EntryDetail, Generation, OpenProject, MissingFile, ProjectState, PublishCheck, PublishChoices, SnapshotInfo, Status, TemplateText};
+pub use project::{Changed, CheckResult, DeadLink, Draft, EntryDetail, Generation, LinkedTo, OpenProject, MissingFile, ProjectState, PublishCheck, PublishChoices, SnapshotInfo, Status, TemplateText};
 pub use redirects::{RedirectRow, RedirectTarget, RedirectView};
 pub use replace::{BulkDone, FoundRow, FoundTexts, FoundView, LinksView, Replaced, Rows, Search};
 pub use settings::{BuildProfile, NumberedStyle, Settings, StyleUse};
@@ -65,6 +65,7 @@ mod bindings {
         add(crate::Match::decl());
         add(crate::Row::decl());
         add(crate::ListView::decl());
+        add(crate::LinkedTo::decl());
         add(crate::EntryDetail::decl());
         add(crate::Draft::decl());
         add(crate::Unsaved::decl());

@@ -75,7 +75,8 @@ function show(page){
   next=page;page.frame=f;f.className='next';f.setAttribute('sandbox','allow-scripts');f.src=page.path;
   f.onload=()=>{
     const y=places.get(page.entry);
-    if(y)f.contentWindow.postMessage({odix:'scroll',y},'*');
+    if(page.anchor)f.contentWindow.postMessage({odix:'anchor',id:page.anchor},'*');
+    else if(y)f.contentWindow.postMessage({odix:'scroll',y},'*');
     f.className='';document.documentElement.className=page.dark?'dark':'';
     if(shown)shown.frame.remove();
     shown=page;next=undefined;asking=false;show(wanted);
@@ -89,6 +90,8 @@ async function follow(link,again){
   if(mine!==turn)return;
   if(!page){asking=false;return mention('This word has no entry.')}
   if(!again)history.pushState({link},'');
+  // Going back leads to where the page was left.
+  else if(places.has(page.entry))page.anchor=null;
   show(page);
 }
 addEventListener('message',e=>{
@@ -510,11 +513,11 @@ impl Shared {
             (now.project.upgrade()?, now.dark)
         };
         let base = self.base(&project);
-        let (entry, html) = project.linked_page(link, &phone_page(&base, dark)).ok()??;
+        let (to, html) = project.linked_page(link, &phone_page(&base, dark)).ok()??;
         let mut now = locked(&self.now);
         now.linked += 1;
         let name = format!("l{}", now.linked);
-        let page = serde_json::json!({"path": format!("{base}page/{name}"), "entry": entry, "dark": dark});
+        let page = serde_json::json!({"path": format!("{base}page/{name}"), "entry": to.uid, "anchor": to.anchor, "dark": dark});
         now.keep(name, html);
         Some(page)
     }

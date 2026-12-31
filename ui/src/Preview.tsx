@@ -2,14 +2,17 @@
 // policy sent with the page keep it away from the editor, and nothing it says is trusted.
 import {useEffect, useRef, useState} from 'react';
 import {failure, PREVIEW} from './api';
+import type {LinkedTo} from './types';
 
 const DELAY = 250;
 
-export function Preview({id, make, onLink}: {
+export function Preview({id, make, place, onLink}: {
   /** What is shown: as long as it is the same, the page keeps its place when it changes. */
   id: string;
   /** Makes the page and gives its path. Another function is another page. */
   make: () => Promise<string>;
+  /** Where to scroll, once for each object: now, or when the page of that entry has loaded. */
+  place?: LinkedTo | null;
   onLink: (link: string) => void;
 }) {
   // The next page loads behind the one that is shown, so that typing doesn't make it flicker.
@@ -21,6 +24,7 @@ export function Preview({id, make, onLink}: {
   const clicks = useRef(new Map<string, MessagePort>());
   const scroll = useRef({uid: '', y: 0});
   const last = useRef('');
+  const reached = useRef<LinkedTo | null>(null);
   const link = useRef(onLink);
   link.current = onLink;
 
@@ -66,9 +70,22 @@ export function Preview({id, make, onLink}: {
     return () => removeEventListener('message', message);
   }, [pages]);
 
+  /** Leads the page in a frame to the place it is to show, if it hasn't been there yet. */
+  const lead = (page: {uid: string; path: string}) => {
+    if (!place?.anchor || place === reached.current || place.uid !== page.uid) return false;
+    reached.current = place;
+    frames.current.get(page.path)?.contentWindow?.postMessage({odix: 'anchor', id: place.anchor}, '*');
+    return true;
+  };
+  useEffect(() => {
+    const shown = pages.find(p => p.shown);
+    if (shown) lead(shown);
+  }, [place]);
+
   const loaded = (page: {uid: string; path: string; shown: boolean}) => {
     if (page.shown) return;
-    if (scroll.current.uid === page.uid) frames.current.get(page.path)?.contentWindow?.postMessage({odix: 'scroll', y: scroll.current.y}, '*');
+    if (lead(page)) scroll.current = {uid: page.uid, y: 0};
+    else if (scroll.current.uid === page.uid) frames.current.get(page.path)?.contentWindow?.postMessage({odix: 'scroll', y: scroll.current.y}, '*');
     else scroll.current = {uid: page.uid, y: 0};
     setPages(p => (p.some(x => x.path === page.path) ? [{...page, shown: true}] : p));
   };

@@ -24,7 +24,7 @@ import {Settings, type SettingsHandle} from './Settings';
 import {Shared} from './Shared';
 import {Snapshots, when} from './Snapshots';
 import {type Doc, TextEditor} from './TextEditor';
-import type {BulkDone, Changed, CheckResult, ComparisonView, Draft, EntryDetail, FoundView, Generation, JobProgress, LinksView, ListView, Match, ProjectState, PublishCheck, PublishChoices, Recovered, Rows, SharedView, SourceLook, SourceRelation, Status, Unsaved} from './types';
+import type {BulkDone, Changed, CheckResult, ComparisonView, Draft, EntryDetail, FoundView, Generation, JobProgress, LinkedTo, LinksView, ListView, Match, ProjectState, PublishCheck, PublishChoices, Recovered, Rows, SharedView, SourceLook, SourceRelation, Status, Unsaved} from './types';
 import type {Keys, ListHandle} from './VirtualList';
 import {entries, followed, leading} from './words';
 
@@ -463,6 +463,8 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
   };
 
   const wanted = useRef('');
+  /** The part of an entry that the last link or redirect led to. */
+  const [aim, setAim] = useState<LinkedTo | null>(null);
   /** Shows another entry, once everything typed until that moment is saved. */
   const go = async (uid: string) => {
     let e: EntryDetail | null, at: number | null;
@@ -491,15 +493,16 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
     const v = viewRef.current;
     if (v.total > 0) setMarks({ranges: [[0, v.total - 1]], from: 0, at: pickedRef.current?.position ?? 0, gen: v.gen});
   };
-  const select = (uid: string, position: number | null) => {
+  const select = (uid: string, position: number | null, anchor = '') => {
     setMarks(null);
     setPicked({uid, position});
     wanted.current = uid;
     if (!seenWith) show('entry');
     void act(async () => {
       // With an arrow key held down, only the last entry is worth loading.
-      if (wanted.current !== uid || entryRef.current?.uid === uid) return;
-      await go(uid);
+      if (wanted.current !== uid) return;
+      if (entryRef.current?.uid !== uid) await go(uid);
+      if (anchor && wanted.current === uid) setAim({uid, anchor});
     });
   };
 
@@ -519,11 +522,12 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
     }, e => n === filters.current && setFilterProblem(failure(e).message));
   };
 
-  const follow = (link: string) => {
+  /** `anchor`: the place in the entry, when it isn't the one the link leads to. */
+  const follow = (link: string, anchor = '') => {
     if (!seenWith) show('entry');
     void act(async () => {
-      const uid = await api.findLink(project, link);
-      if (!uid) {
+      const to = await api.findLink(project, link);
+      if (!to) {
         let word = link;
         try {
           word = decodeURIComponent(link);
@@ -532,13 +536,15 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
         }
         throw {code: 'no-entry', message: `No entry for “${word}”.`};
       }
+      const {uid} = to;
       wanted.current = uid;
       await go(uid);
+      if (wanted.current === uid) setAim({uid, anchor: anchor || to.anchor});
     });
   };
-  const followRedirect = (word: string, uid: string | null) => {
-    if (uid) select(uid, null);
-    else follow(encodeURIComponent(word));
+  const followRedirect = (word: string, uid: string | null, anchor: string) => {
+    if (uid) select(uid, null, anchor);
+    else follow(encodeURIComponent(word), anchor);
   };
   const showRedirect = (key: string) => {
     setRedirectQuery(key);
@@ -553,11 +559,11 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
       void act(async () => showPart(p));
     } else if (!place.startsWith('compact style ')) follow(encodeURIComponent(place));
   };
-  const check = async () => {
+  const check = async (anchors: boolean) => {
     if (!(await save())) return;
     try {
       const revision = (await api.state(project)).revision;
-      setChecked({result: await run('Checking the project', progress => api.check(project, progress)), revision});
+      setChecked({result: await run('Checking the project', progress => api.check(project, anchors, progress)), revision});
     } catch (e) {
       const f = failure(e);
       if (f.code !== 'cancelled') setProblem(f.message);
@@ -885,7 +891,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
           </section>
         )}
         <section className="side" hidden={!editing}>
-          {draft && <Preview id={draft.uid} make={makePage} onLink={follow} />}
+          {draft && <Preview id={draft.uid} make={makePage} place={aim} onLink={link => follow(link)} />}
           {!draft && tab === 'templates' && <p className="empty">Add an entry to see the templates with it.</p>}
         </section>
         {panel('redirects', <Redirects project={project} active={tab === 'redirects'} writable={writable} revision={state.revision} query={redirectQuery} onQuery={setRedirectQuery} current={entry} change={change} onFollow={followRedirect} />)}
@@ -905,7 +911,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
               setSettingsVersion(n => n + 1);
             }} />
         ))}
-        {panel('check', <Check result={checked?.result ?? null} stale={!!checked && checked.revision !== state.revision} busy={!!job} onCheck={() => void check()} onRedirect={showRedirect} onPlace={showPlace} />)}
+        {panel('check', <Check result={checked?.result ?? null} stale={!!checked && checked.revision !== state.revision} busy={!!job} onCheck={anchors => void check(anchors)} onRedirect={showRedirect} onPlace={showPlace} />)}
         {sharing && (
           <section className="panel" hidden={tab !== 'shared'} role="tabpanel" aria-label={TABS.shared}>
             <Shared project={project} view={sharing.view} entry={entry} names={PARTS} hidden={tab !== 'shared'} revision={state.revision} busy={!!job || !writable} run={run}

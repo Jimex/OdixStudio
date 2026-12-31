@@ -103,7 +103,7 @@ Upper and lower case and accents count as in the dictionary's [settings](#lookin
 
 ### Editing
 
-Click an entry to open it. Edit its text in the middle; the preview at the right shows the page as you type, with templates and media. Click a link there to open the entry it leads to, and a sound to play it.
+Click an entry to open it. Edit its text in the middle; the preview at the right shows the page as you type, with templates and media. Click a link there to open the entry it leads to, and a sound to play it. If the link or redirect leads to a part of the entry, the preview scrolls there.
 
 - **Saving:** an entry is saved when you open another one, before a build, when you close the window, or with Ctrl+S. **Revert** goes back to the saved text.
 - **New entry** (Ctrl+N) asks for a headword. Several entries may have the same one. They are shown on one page, and the arrows beside “1 of 2” change their order.
@@ -132,7 +132,7 @@ You can also type into the headword field itself. That changes only this entry. 
 A redirect leads from one word to an entry: whoever looks up *kitty* gets *cat*. Enter the **Key** and what it **Leads to**, and press **Add redirect**. Click a redirect in the list to change or delete it.
 
 - If several entries have the target headword, all of them are shown. To lead to one of them only, open it in the editor and tick **Only the entry “…” that is open in the editor**.
-- **Anchor** leads to a part of the entry: enter the `id` of an element in the entry's HTML, such as `noun` for `<div id="noun">`. The list shows it as **#noun**. Leave it empty to lead to the start. Nothing checks whether the entry has such an element; if it doesn't, the entry opens at its start.
+- **Anchor** leads to a part of the entry: enter the `id` of an element in the entry's HTML, such as `noun` for `<div id="noun">`. The list shows it as **#noun**. Leave it empty to lead to the start. If the entry has no such element, it opens at its start; the [check](#check) can list these redirects. **Show entry** opens the entry and scrolls the preview to that part.
 - **leads nowhere** marks a redirect whose target no entry has. A build leaves it out.
 
 ## Find and replace
@@ -231,6 +231,8 @@ This is for people who write an app of their own for a dictionary. **Your own pr
 ![The check](images/check.png)
 
 **Check the project** looks for redirects that lead nowhere or in a circle, media that are missing, problems with libraries, control characters in texts, and headwords nobody can look up. Links to words without an entry are only mentioned, because many dictionaries have them. Click a line to go to the place.
+
+Tick **Look for missing anchors** to also find redirects whose anchor isn't in the entry. It is off at first, because it takes longer in dictionaries with many such redirects. They are only mentioned, because a script may add the element. Publishing doesn't look for them.
 
 ### Build
 
