@@ -2,6 +2,7 @@
 // policy sent with the page keep it away from the editor, and nothing it says is trusted.
 import {useEffect, useRef, useState} from 'react';
 import {failure, PREVIEW} from './api';
+import {t} from './i18n';
 import type {LinkedTo} from './types';
 
 const DELAY = 250;
@@ -92,7 +93,7 @@ export function Preview({id, make, place, onLink}: {
   return (
     <div className="preview">
       {pages.map(p => (
-        <iframe key={p.path} title={p.shown ? 'Preview' : 'Next preview'} sandbox="allow-scripts" src={PREVIEW + p.path} className={p.shown ? '' : 'waiting'} onLoad={() => loaded(p)}
+        <iframe key={p.path} title={p.shown ? t('Preview') : t('Next preview')} sandbox="allow-scripts" src={PREVIEW + p.path} className={p.shown ? '' : 'waiting'} onLoad={() => loaded(p)}
           ref={el => {
             if (el) frames.current.set(p.path, el);
             else frames.current.delete(p.path);

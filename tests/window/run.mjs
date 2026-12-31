@@ -1,8 +1,10 @@
 // Drives the real window with real mouse and keyboard input, through WebView2's debugging port.
 //   node tests/window/run.mjs [path of the program] [folder for pictures]
 // SCHEME=dark or light shows it so, whatever the system does.
-// PART=words, recovery, tabs, large, solution, library, compare, bulk, shared, styles, publish or phone runs one part.
-// Everything is made in a temporary folder with a browser profile of its own.
+// PART=words, recovery, tabs, large, solution, library, compare, bulk, shared, styles, publish, phone or languages runs one part.
+// PART=manual takes the pictures of the manual: with LANGUAGE=en or zh-Hans, and in FOLDER, which must not exist yet and is
+// seen in them, so it shouldn't name anyone. It is deleted afterwards.
+// Everything else is made in a temporary folder with a browser profile of its own.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import dgram from 'node:dgram';
@@ -31,7 +33,7 @@ const running = new Set();
 
 /** The app with a browser profile in `dir`. */
 class App {
-  static async start(dir, {scale = 1, profile = 'profile'} = {}) {
+  static async start(dir, {scale = 1, profile = 'profile', language = 'en'} = {}) {
     const app = new App();
     const port = await freePort();
     app.dir = dir;
@@ -55,8 +57,16 @@ class App {
     // The system's dialogs can't be driven, so their answers are given here.
     await app.cdp('Fetch.enable', {patterns: [{urlPattern: 'http://ipc.localhost/plugin%3Adialog*'}]});
     await app.until(() => app.js('!!document.querySelector("button")'), 'the interface');
+    // It follows the system at first.
+    if ((await app.language()) !== language) {
+      await app.js(`localStorage.setItem('language',${JSON.stringify(language)});location.reload();0`);
+      await app.speaks(language);
+    }
     return app;
   }
+  language = () => this.js('document.documentElement.lang');
+  /** Waits for the interface in this language. */
+  speaks = language => this.until(() => this.js(`document.documentElement.lang===${JSON.stringify(language)}&&!!document.querySelector('button')`).catch(() => false), `the interface in ${language}`);
   async connect(target) {
     this.socket = new WebSocket(target.webSocketDebuggerUrl);
     await new Promise((r, e) => ((this.socket.onopen = r), (this.socket.onerror = e)));
@@ -194,7 +204,9 @@ class App {
   rows = (list = 'aside') => this.js(`${seen(`${list} .row`)}.sort((a,b)=>a.dataset.row-b.dataset.row).map(r=>(r.querySelector('.head')?.textContent??''))`);
   row = (text, list = 'aside') => `${seen(`${list} .row`)}.find(r=>(r.querySelector('.head')?.textContent??'')===${JSON.stringify(text)})`;
   picked = () => this.js(`${seen('aside .row.selected .head')}[0]?.textContent`);
-  headword = () => this.js(`${this.field('Headword')}?.value`);
+  /** Its field is found by its name, which depends on the language. */
+  headwordField = 'Headword';
+  headword = () => this.js(`${this.field(this.headwordField)}?.value`);
   text = () => this.js(`[...(${this.editor})?.querySelectorAll('.view-line')??[]].sort((a,b)=>parseInt(a.style.top)-parseInt(b.style.top)).map(l=>l.textContent.replaceAll('\\u00a0',' ')).join('\\n')`);
   unsaved = () => this.js(`${seen('.unsaved')}.length>0`);
   notice = () => this.js(`${seen('.notice')}.map(n=>n.innerText).join('\\n')`);
@@ -480,7 +492,7 @@ async function importTexts(app, file, count, ...options) {
   for (const o of options) await app.tick(o);
   if (options.length) await app.picture('import');
   await app.button('Import');
-  await app.until(async () => (await app.js(`${seen('footer')}[0]?.textContent??''`)).startsWith(`${count} entries`), 'the imported entries');
+  await app.until(async () => (await app.js(`${seen('footer')}[0]?.textContent??''`)).startsWith(count === 1 ? '1 entry' : `${count} entries`), 'the imported entries');
   await app.until(async () => (await app.rows()).length > 0, 'the list');
 }
 
@@ -884,7 +896,7 @@ async function solution(dir) {
   await app.button('Build');
   await app.click(node('Second'));
   await app.button('Build');
-  await app.until(async () => (await app.status()).includes('Built 1 entries'), 'the second build', 30000);
+  await app.until(async () => (await app.status()).includes('Built 1 entry'), 'the second build', 30000);
   await app.click(node('words'));
   await app.until(async () => (await app.status()).includes('Built 200 entries'), 'the first build', 30000);
   ok('two projects are edited and built side by side');
@@ -993,7 +1005,7 @@ async function solution(dir) {
   await app.button('Build All');
   await ends(['words: Built', 'Second: Built'], 'both builds');
   await shows(['▾ Main', '  words <', 'Second'], 'the saved project');
-  assert.match(await app.js(`document.querySelector('.build-all').innerText`), /profile “release”: 2 built\.[^]*200 entries: [^]*words\.odix[^]*1 entries: /);
+  assert.match(await app.js(`document.querySelector('.build-all').innerText`), /profile “release”: 2 built\.[^]*200 entries: [^]*words\.odix[^]*1 entry: /);
   assert(fs.existsSync(inDir('words project', 'build', 'release', '1', 'words.odix')) && fs.existsSync(inDir('Second', 'build', 'release', '1', 'Second.odix')));
   await app.picture('build-all');
   // Only one of them, with another profile.
@@ -2050,7 +2062,354 @@ async function phone(dir) {
   ok('a phone: another project, and the end');
 }
 
-const parts = [words, recovery, tabs, large, solution, library, compare, bulk, shared, styles, publish, phone].filter(f => !process.env.PART || f.name === process.env.PART);
+/** What of the interface can be read: texts, names, tooltips and placeholders, but not the author's own. */
+const READ = `(()=>{const out=[];const own='.monaco,.list,code,iframe,input,textarea,.recents,.files,svg,.explorer .name,.library-page h1';
+  const see=e=>e.getClientRects().length>0;
+  const walk=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
+  for(let n;(n=walk.nextNode());)if(n.data.trim()&&!n.parentElement.closest(own+',style,script')&&see(n.parentElement))out.push(n.data.trim());
+  for(const e of document.querySelectorAll('[aria-label],[title],[placeholder]'))if(!e.closest('.monaco')&&see(e))for(const a of ['aria-label','title','placeholder'])if(e.getAttribute(a))out.push(e.getAttribute(a));
+  return out})()`;
+/** Names and technical words that are the same in every language. */
+const SAME = /ODIX|Studio|HTML|MDict|MDX|MDD|ZIP|DictTango|JSON|Markdown|English|Language|Ctrl|Shift|LINK=word#part|\bword\b|\bpart\b|Wi-Fi|USB|Android|adb|Windows|zh-Han[st]|cafe|café|draft|release|edition|project_id|\.odixs?[a-z]*|\.res\.zip|resources|[A-Z]:\\\S.*/g;
+
+/** The interface in the other languages, and changing it. */
+async function languages(dir) {
+  const inDir = (...p) => path.join(dir, ...p);
+  texts(inDir('words.txt'), ['ant\r\n<p>ant <a href="entry://nothing">dead</a></p>', 'bee\r\n<p>bee</p>', 'emmet\r\n@@@LINK=ant', 'lost\r\n@@@LINK=nowhere']);
+  const app = await App.start(dir, {language: 'zh-Hans'});
+  const none = async where => {
+    const rest = (await app.js(READ)).filter(t => /[A-Za-z]{3,}/.test(t.replace(SAME, '').replace(/ant|bee|emmet|lost|nowhere|nothing|words/g, '')));
+    assert.deepEqual(rest, [], `English in ${await app.language()}, ${where}`);
+  };
+  await none('the first page');
+  await app.picture('zh-Hans-welcome');
+  app.dialogs.push([inDir('words.txt')]);
+  await app.button('导入…');
+  await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the dialog');
+  await none('the import');
+  await app.picture('zh-Hans-import');
+  await app.replace(`document.querySelector('dialog .field input')`, inDir('words project'));
+  await app.button('导入');
+  await app.until(async () => (await app.notice()).includes('已导入 2 个词条和 2 个重定向。'), 'the word about the import');
+  await app.click(app.row('ant'));
+  await app.previewSays('dead');
+  await app.write('<b>typed</b>');
+  await app.key('s', 83, {ctrl: true});
+  // A step's name comes from the backend, in English.
+  await app.until(() => app.js(`!!${seen('[aria-label="撤销"]')}.find(b=>b.title==='撤销：编辑“ant”')`), 'the name of the step');
+  assert((await app.editorMenu()).items.some(i => /[\u4e00-\u9fff]/.test(i) && i !== '整理 HTML'), 'Monaco speaks Chinese too');
+  await app.key('Escape', 27);
+  // So do errors.
+  await app.replace(app.field('筛选词头'), 'x(');
+  await app.choose(app.field('词头的匹配方式'), 'regex');
+  await app.until(async () => (await app.js(`document.querySelector('.filter .bad')?.textContent`)) === '分组没有结束，缺少 )', 'the problem of the filter');
+  await app.replace(app.field('筛选词头'), '');
+  ok('Simplified Chinese: import, undo, editor and errors');
+
+  /** Looks at every tab, with a check on the last, and at some dialogs. */
+  const walk = async (tabs, check, dialogs) => {
+    for (const t of tabs) {
+      await app.tab(t);
+      await wait(150);
+      await none(t);
+      if (t === tabs.at(-1)) {
+        await app.button(check);
+        await app.until(() => app.js(`document.querySelectorAll('.group').length===2`), 'what the check found');
+        await none('the result of the check');
+      }
+      await app.picture(`${await app.language()}-${tabs.indexOf(t)}`);
+    }
+    for (const [name, picture] of dialogs) {
+      await app.button(name);
+      await app.until(() => app.js(`!!document.querySelector('dialog')`), name);
+      await wait(150);
+      await none(name);
+      await app.picture(`${await app.language()}-${picture}`);
+      await app.key('Escape', 27);
+      await app.until(() => app.js(`!document.querySelector('dialog')`), 'the closed dialog');
+    }
+  };
+  await walk(['词条', '重定向', '替换', '模板', '媒体文件', '设置', '检查'], '检查项目', [['快照…', 'snapshots'], ['发布…', 'publish'], ['手机预览…', 'phone']]);
+  ok('Simplified Chinese: every tab');
+
+  // Another language: what was typed is saved, and everything is still open.
+  await app.tab('词条');
+  await app.write('<i>unsaved</i>');
+  await app.until(() => app.unsaved(), 'the unsaved text');
+  await app.from('文件', '语言（Language）…');
+  await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the dialog');
+  await none('the language');
+  await app.click(`[...document.querySelectorAll('dialog label')].find(l=>l.textContent==='繁體中文').querySelector('input')`);
+  await app.button('使用');
+  await app.speaks('zh-Hant');
+  await app.until(async () => (await app.rows()).length === 2, 'the project after the change');
+  await app.click(app.row('ant'));
+  await app.until(async () => (await app.text()).includes('<b>typed</b><i>unsaved</i>'), 'the text that was typed');
+  await walk(['詞條', '重新導向', '取代', '範本', '媒體檔案', '設定', '檢查'], '檢查專案', [['快照…', 'snapshots'], ['發佈…', 'publish'], ['手機預覽…', 'phone']]);
+  assert.equal(await app.js(`${seen('aside footer')}.at(-1).textContent`), '2 個詞條，2 個重新導向');
+  app.dialogs.push(inDir('All.odixsln'));
+  await app.from('檔案', '新增方案…');
+  await app.until(() => app.js(`!!document.querySelector('.explorer')`), 'the Solution');
+  await app.button('「全部建置」的設定');
+  await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the dialog');
+  await none('the Solution');
+  await app.picture('zh-Hant-solution');
+  await app.button('取消');
+  ok('Traditional Chinese, chosen in the File menu');
+
+  assert.deepEqual(app.errors, []);
+  await app.close();
+  // On the first page it is a list. The choice stays.
+  const again = await App.start(dir, {language: 'zh-Hant'});
+  await again.choose(`document.querySelector('.welcome select')`, 'en');
+  await again.speaks('en');
+  assert.equal(await again.js(`document.querySelector('.begin h2').textContent`), 'Begin');
+  await again.close();
+  ok('English again, chosen on the first page');
+}
+
+/** The pictures of the manual, with a made-up dictionary. */
+async function manual(dir) {
+  const language = process.env.LANGUAGE ?? 'en';
+  const root = path.resolve(process.env.FOLDER ?? '');
+  assert(process.env.FOLDER && !fs.existsSync(root), 'FOLDER must name a folder that does not exist yet');
+  const {TEXTS} = await import('../../ui/src/messages.ts');
+  const own = (en, hans) => (language === 'en' ? en : hans);
+  /** A text of the interface, as `t` in `i18n.ts` makes it. */
+  const T = (text, values = {}) => {
+    assert(text in TEXTS, `no such text: ${text}`);
+    return (language === 'en' ? text : TEXTS[text][0]).replace(/\{(\w+)(?:\|([^|}]*)\|([^}]*))?\}/g, (all, name, one, many) => (one === undefined ? values[name] ?? all : values[name] === 1 ? one : many));
+  };
+  const inRoot = (...p) => path.join(root, ...p);
+  const put = (name, text) => {
+    fs.mkdirSync(path.dirname(inRoot(name)), {recursive: true});
+    fs.writeFileSync(inRoot(name), text);
+  };
+  const entry = ([word, zh, text, example, see, more = '', last = '\n<p class="source">Little Animals</p>']) =>
+    `${word}\n<link rel="stylesheet" href="animals.css">\n<h2>${word} <span class="zh">${zh}</span></h2>\n<p>${text}</p>\n<p class="example">${example}</p>${more}\n<p>See also <a href="entry://${see}">${see}</a></p>${last}`;
+  const animals = [
+    ['ant', '蚂蚁', 'A small insect that lives in large groups.', 'The ant carried a crumb home.', 'insect'],
+    ['bee', '蜜蜂', 'A flying insect that makes honey.', 'A bee landed on the flower.', 'insect'],
+    ['bird', '鸟', 'An animal with feathers and wings.', 'The bird sang at dawn.', 'nest'],
+    ['cat', '猫', 'A small animal with soft fur, often kept as a pet.', 'The cat slept in the sun.', 'pet', '\n<p id="young">A young cat is a kitten.</p>'],
+    ['caterpillar', '毛虫', 'A small creature that turns into a butterfly.', 'The caterpillar ate the leaf.', 'insect'],
+    ['cow', '奶牛', 'A large farm animal that gives milk.', 'The cow stood by the gate.', 'farm'],
+    ['dog', '狗', 'An animal that people keep as a friend or a guard.', 'The dog ran after the ball.', 'pet'],
+    ['duck', '鸭子', 'A bird that swims on ponds.', 'The duck dived for food.', 'bird'],
+    ['farm', '农场', 'A place where animals and plants are raised.', 'They live on a farm.', 'cow'],
+    ['horse', '马', 'A large animal that people ride.', 'She rides a horse.', 'farm', '', ''],
+    ['insect', '昆虫', 'A small animal with six legs.', 'An insect sat on the wall.', 'ant'],
+    ['pet', '宠物', 'An animal that is kept at home.', 'Do you have a pet?', 'cat', '', ''],
+  ];
+  const redirects = ['ants\n@@@LINK=ant', 'bees\n@@@LINK=bee', 'cats\n@@@LINK=cat', 'kitten\n@@@LINK=cat#young', 'kitty\n@@@LINK=cat', 'dogs\n@@@LINK=dog', 'hound\n@@@LINK=dog#breeds', 'puppy\n@@@LINK=pup'];
+  const source = entries => [...entries.map(entry), ...redirects].map(e => `${e}\n</>\n`).join('');
+  const newer = animals.filter(([w]) => w !== 'farm').map(([w, zh, text, ...rest]) => [w, zh, w === 'cow' ? 'A large farm animal that is kept for its milk.' : w === 'dog' ? 'A loyal animal that people keep as a friend or a guard.' : text, ...rest]);
+  const css = 'body{font:16px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;margin:16px;color:#223}h2{margin:0 0 8px;color:#1b5e8c}.zh{font-size:.8em;color:#777;font-weight:400}.example{border-left:3px solid #8fc1e3;padding-left:10px;color:#456}.source{font-size:12px;color:#999}a{color:#1b5e8c}';
+  put('animals.txt', source(animals));
+  put('animals.css', css);
+  put('new version/animals.txt', source([...newer, ['frog', '青蛙', 'A small green animal that jumps and swims.', 'The frog jumped into the pond.', 'duck']]));
+  put('new version/animals.css', css);
+  put('styles/animals.css', css);
+  put('map.json', '{"cat": 1}');
+
+  const app = await App.start(dir, {language});
+  app.headwordField = T('Headword');
+  const dialog = () => app.until(() => app.js(`!!document.querySelector('dialog')`), 'the dialog');
+  const closed = () => app.until(() => app.js(`!document.querySelector('dialog')`), 'the closed dialog');
+  const press = (text, values) => app.button(T(text, values));
+  const tab = name => app.tab(T(name));
+  const notices = () => app.js(`${seen('.notice > button:last-child')}.forEach(b=>b.getAttribute('aria-label')===${JSON.stringify(T('Close'))}&&b.click())`);
+  /** With the pointer where it marks nothing, once nothing moves any more. */
+  const shot = async name => {
+    await app.cdp('Input.dispatchMouseEvent', {type: 'mouseMoved', x: 700, y: 850});
+    await wait(700);
+    await app.picture(name);
+  };
+  const pick = async (word, modifiers, list) => {
+    const [x, y] = await app.spot(app.row(word, list));
+    for (const type of ['mousePressed', 'mouseReleased']) await app.cdp('Input.dispatchMouseEvent', {type, x, y, button: 'left', clickCount: 1, modifiers});
+  };
+  const jobs = () => app.until(() => app.js(`!document.querySelector('.job')`), 'the end of the job', 30000);
+  const node = name => `[...document.querySelectorAll('.node')].find(n=>n.ariaLabel===${JSON.stringify(name)})`;
+  try {
+    await shot('welcome');
+    app.dialogs.push([inRoot('animals.txt')]);
+    await press('Import…');
+    await dialog();
+    await shot('import');
+    // So that there is something to move into the templates later.
+    await app.tick(T('Detect shared content'));
+    await press('Import');
+    await app.until(async () => (await app.rows()).length === 12, 'the entries');
+    await notices();
+    await app.open('cat');
+    await app.previewSays('kitten');
+    await shot('entry');
+
+    for (const w of ['dog', 'duck', 'farm', 'horse', 'cat']) await pick(w, 2);
+    await shot('selected');
+    await app.open('cat');
+    await press('Rename…');
+    await dialog();
+    await app.replace(`document.querySelector('dialog input')`, 'house cat');
+    await wait(1000);
+    await shot('rename');
+    await app.key('Escape', 27);
+    await closed();
+
+    await tab('Redirects');
+    await app.until(async () => (await app.rows('.panel:not([hidden])')).length === 8, 'the redirects');
+    await app.click(app.row('kitten', '.panel'));
+    await shot('redirects');
+
+    await tab('Replace');
+    const inputs = seen('.panel form input');
+    await app.replace(`${inputs}[0]`, 'small');
+    await app.replace(`${inputs}[1]`, 'little');
+    await press('Find');
+    await app.until(() => app.js(`${seen('.found .row')}.length===4`), 'what was found');
+    await app.click(app.row('cat', '.found'));
+    await shot('replace');
+
+    await tab('Templates');
+    await press('Find shared parts…');
+    await app.until(() => app.js(`${seen('.parts li')}.length>0`), 'the shared parts');
+    await app.click(app.row('cat'));
+    await shot('shared');
+    await app.click(`${seen('.panel .primary')}[0]`);
+    await jobs();
+    await app.until(async () => (await app.notice()).length > 0, 'the word about the move');
+    await notices();
+    await tab('Templates');
+    await app.until(() => app.js(`!!${app.field(T('Template'))}`), 'the templates');
+    await app.choose(app.field(T('Template')), 'page_head');
+    await shot('templates');
+    await tab('Media');
+    await app.until(async () => (await app.panel()).includes('animals.css'), 'the media');
+    await shot('media');
+    await tab('Settings');
+    await shot('settings');
+    const user = `document.querySelector('[aria-label=${JSON.stringify(T('Your own files'))}]')`;
+    await app.js(`${user}.scrollIntoView({block:'end'})`);
+    app.dialogs.push([inRoot('map.json')]);
+    await press('Add files…');
+    await app.until(() => app.js(`${user}.innerText.includes('map.json')`), 'the file');
+    await app.js(`${user}.scrollIntoView({block:'end'})`);
+    await shot('own-data');
+    await tab('Check');
+    await app.click(`${seen('.panel input[type=checkbox]')}[0]`);
+    await press('Check the project');
+    await app.until(() => app.js(`document.querySelectorAll('.group').length===3`), 'what the check found');
+    await shot('check');
+
+    await tab('Entry');
+    await app.open('dog');
+    await app.write('\n<p>Dogs can learn many tricks.</p>');
+    await app.key('s', 83, {ctrl: true});
+    await app.until(async () => !(await app.unsaved()), 'saving');
+    app.dialogs.push([inRoot('new version', 'animals.txt')]);
+    await press('Import into project…');
+    await dialog();
+    await shot('source');
+    await press('Compare');
+    await app.until(() => app.js(`${seen('.compared nav button')}.length>4`), 'the comparison');
+    await shot('compare');
+    await app.click(`${seen('.compared nav button')}[1]`);
+    await app.until(() => app.js(`document.querySelectorAll('.monaco-diff-editor .char-delete, .monaco-diff-editor .char-insert').length>0`), 'the marked differences');
+    await shot('conflict');
+    await press('Give up');
+    await app.until(() => app.js(`!document.querySelector('.compared')`), 'the end of the comparison');
+    await tab('Entry');
+    await app.previewSays('tricks');
+    await press('Snapshots…');
+    await dialog();
+    await shot('snapshots');
+    await press('Close');
+    await closed();
+    await press('Publish…');
+    await dialog();
+    await app.replace(`document.querySelector('dialog input')`, inRoot(own('Finished', '成品')));
+    await shot('publish');
+    await press('Publish');
+    await app.until(async () => (await app.notice()).includes(T('Not published yet.')), 'the question', 30000);
+    await jobs();
+    await shot('publish-problems');
+    await press('Don’t publish');
+
+    const [group, plants, library] = [own('Languages', '语言'), own('Plants', '植物'), own('Shared styles', '共享样式')];
+    app.dialogs.push(inRoot(own('My dictionaries.odixsln', '我的词典.odixsln')));
+    await app.from(T('File'), T('New Solution…'));
+    await app.until(() => app.js(`!!document.querySelector('.explorer')`), 'the Solution');
+    await press('New group…');
+    await dialog();
+    await app.type(group);
+    await press('Add');
+    await closed();
+    await app.until(() => app.js(`!!${node(group)}`), 'the group');
+    const into = async name => {
+      const [x, y] = await app.spot(node(name));
+      for (const type of ['mousePressed', 'mouseReleased']) await app.cdp('Input.dispatchMouseEvent', {type, x, y, button: 'right', clickCount: 1});
+      await app.until(() => app.js(`!!document.querySelector('.menu')`), 'the menu');
+      await press('Move to group…');
+      await dialog();
+      await app.choose(`document.querySelector('dialog select')`, await app.js(`[...document.querySelectorAll('dialog option')].find(o=>o.textContent.trim()===${JSON.stringify(group)}).value`));
+      await press('Move');
+      await closed();
+    };
+    await into('animals');
+    await app.from(T('File'), T('New project…'));
+    await dialog();
+    await app.type(plants);
+    await press('Create');
+    await app.until(() => app.js(`!!${node(plants)}`), 'the second project');
+    await into(plants);
+    await app.from(T('Add to the Solution'), T('New library…'));
+    await dialog();
+    await app.type(library);
+    await press('Create');
+    await app.until(() => app.js(`!!document.querySelector('.library-page')`), 'the library');
+    app.dialogs.push([inRoot('styles', 'animals.css')]);
+    await press('Add files…');
+    await app.until(() => app.js(`document.querySelector('.library-page').innerText.includes('animals.css')`), 'its file');
+    await app.click(node(plants));
+    await tab('Media');
+    app.dialogs.push(inRoot(library, `${library}.odixlib`));
+    await press('Add library…');
+    await app.until(async () => (await app.panel()).includes('animals.css'), 'the library in the project');
+    await app.click(node(library));
+    await app.until(() => app.js(`${seen('.library-page button')}.some(b=>b.textContent===${JSON.stringify(plants)})`), 'who uses it');
+    await shot('library');
+    await app.click(node('animals'));
+    await notices();
+    await app.open('cat');
+    await app.previewSays('kitten');
+    await shot('solution');
+    await press('Build All');
+    await app.until(() => app.js(`!!document.querySelector('.build-all > .notice')`), 'both builds', 30000);
+    await shot('build-all');
+    await app.click(`document.querySelector('.build-all > .notice button')`);
+
+    // Through a cable, so that no network is in the picture. The address is dead afterwards.
+    await press('Phone…');
+    await dialog();
+    await app.click(`document.querySelectorAll('dialog input[type=radio]')[1]`);
+    await press('Start');
+    await app.until(() => app.js(`!!document.querySelector('dialog .qr path')`), 'the QR code');
+    await shot('phone');
+    await press('Stop the preview on the phone');
+    assert.deepEqual(app.errors, []);
+    await app.close();
+    ok(`the pictures of the manual in ${language}`);
+  } finally {
+    for (const a of [...running].filter(a => a.dir === dir)) {
+      a.process.kill();
+      await a.ended;
+    }
+    fs.rmSync(root, {recursive: true, force: true, maxRetries: 20, retryDelay: 250});
+  }
+}
+
+const parts = process.env.PART === 'manual' ? [manual] : [words, recovery, tabs, large, solution, library, compare, bulk, shared, styles, publish, phone, languages].filter(f => !process.env.PART || f.name === process.env.PART);
 const giveUp = why => {
   console.error(why);
   for (const a of running) a.process.kill();

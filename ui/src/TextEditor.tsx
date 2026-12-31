@@ -8,6 +8,7 @@ import 'monaco-editor/languages/definitions/javascript/register.js';
 import 'monaco-editor/languages/definitions/markdown/register.js';
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker';
 import {api} from './api';
+import {t} from './i18n';
 
 self.MonacoEnvironment = {getWorker: () => new EditorWorker()};
 
@@ -155,7 +156,7 @@ export function TextEditor({doc, content, readOnly, onChange}: {doc: Doc; conten
     isHtml.current = e.createContextKey('odixHtml', false);
     e.addAction({
       id: 'odix.format',
-      label: 'Format HTML',
+      label: t('Format HTML'),
       precondition: 'odixHtml && !editorReadonly',
       keybindings: [monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.KeyF],
       contextMenuGroupId: '1_modification',

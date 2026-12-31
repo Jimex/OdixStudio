@@ -2,6 +2,7 @@
 // next to nothing.
 import {useCallback, useEffect, useReducer, useRef} from 'react';
 import {api, failure} from './api';
+import {t} from './i18n';
 import type {Unsaved} from './types';
 
 const DELAY = 1000;
@@ -37,7 +38,7 @@ export function useKeep(project: string, unsaved: Unsaved[], onProblem: (text: s
         failed.current = false;
       } catch (e) {
         // Said once: it would come back every second.
-        if (!failed.current) latest.current.onProblem(`Unsaved text can’t be kept for the case of a crash: ${failure(e).message}`);
+        if (!failed.current) latest.current.onProblem(t('Unsaved text can’t be kept for the case of a crash: {problem}', {problem: failure(e).message}));
         failed.current = true;
       }
     };

@@ -1,11 +1,12 @@
 // The backend's commands. Every one about a project names it: the backend has no current project.
 import {Channel, invoke} from '@tauri-apps/api/core';
+import {said} from './i18n';
 import type {
-  BuildStep, BulkDone, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, FoundRow, FoundTexts, FoundView, Generation, Group, Imported, ImportChoices, ImportResult, JobProgress, LibraryFolder, LibraryView, LinkedTo, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, NumberedStyle, PhoneAddress, PhoneView, ProjectState, PublishCheck, PublishChoices, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Row, Rows, Search, Settings, SharedLacking, SharedMoved, SharedPlace, SharedView, SnapshotInfo,
+  BuildStep, BulkDone, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, FoundRow, FoundTexts, FoundView, Generation, Group, Imported, ImportChoices, ImportResult, JobProgress, LibraryFolder, LibraryView, LinkedTo, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, NumberedStyle, PhoneAddress, PhoneTexts, PhoneView, ProjectState, PublishCheck, PublishChoices, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Row, Rows, Search, Settings, SharedLacking, SharedMoved, SharedPlace, SharedView, SnapshotInfo,
   SolutionView, SourceLook, SourceRelation, Status, StyleUse, TemplateText, Unsaved, UserFiles,
 } from './types';
 
-/** An error of the backend: a code that stays the same, and a text. */
+/** An error of the backend: a code that stays the same, and a text, which `failure` puts in the interface's language. */
 export interface Failure {
   code: string;
   message: string;
@@ -13,7 +14,8 @@ export interface Failure {
 
 export function failure(e: unknown): Failure {
   const {code, message} = typeof e === 'object' && e !== null && 'code' in e && 'message' in e ? (e as Failure) : {code: 'unknown', message: String(e)};
-  return {code, message: message.charAt(0).toUpperCase() + message.slice(1)};
+  const text = said(message);
+  return {code, message: text.charAt(0).toUpperCase() + text.slice(1)};
 }
 
 /** Where the backend serves previews. */
@@ -170,7 +172,7 @@ export const api = {
   /** Where a phone in the same network might reach this computer, the likeliest first. */
   phoneAddresses: () => invoke<PhoneAddress[]>('phone_addresses'),
   /** `ip` is null for a phone on a cable. If the preview is on, it starts anew with other keys. */
-  startPhone: (ip: string | null, dark: boolean, inView: string | null) => invoke<PhoneView>('start_phone', {ip, dark, inView}),
+  startPhone: (ip: string | null, dark: boolean, inView: string | null, texts: PhoneTexts) => invoke<PhoneView>('start_phone', {ip, dark, inView, texts}),
   stopPhone: () => invoke<void>('stop_phone'),
   phone: () => invoke<PhoneView | null>('phone'),
   followPhone: (inView: string | null) => invoke<void>('follow_phone', {inView}),

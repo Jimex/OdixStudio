@@ -2,9 +2,11 @@
 import {useState} from 'react';
 import {failure} from './api';
 import {Dialog} from './dialogs';
+import {join, t, tx} from './i18n';
 import {Icon} from './Icon';
 import {JobBar, type Running} from './jobs';
 import type {BuildStep, SolutionView} from './types';
+import {entries} from './words';
 
 /** One run of Build All, also after its end. */
 export interface BuildRun {
@@ -14,20 +16,20 @@ export interface BuildRun {
   running: boolean;
 }
 
-const STATES: Record<BuildRun['steps'][number]['state'], string> = {waiting: 'Waiting', building: 'Building…', built: 'Built', failed: 'Failed', skipped: 'Not built'};
+const STATES: Record<BuildRun['steps'][number]['state'], string> = {waiting: t('Waiting'), building: t('Building…'), built: t('Built'), failed: t('Failed'), skipped: t('Not built')};
 
 export function BuildAllPanel({run, job, onOpen, onClose}: {run: BuildRun; job: Running | null; onOpen: (project: string) => void; onClose: () => void}) {
   const count = (state: string) => run.steps.filter(s => s.state === state).length;
   const at = run.steps.findIndex(s => s.state === 'building');
-  const parts = [`${count('built')} built`, count('failed') && `${count('failed')} failed`, count('skipped') && `${count('skipped')} not built`].filter(Boolean);
+  const parts = [t('{n} built', {n: count('built')}), count('failed') && t('{n} failed', {n: count('failed')}), count('skipped') && t('{n} not built', {n: count('skipped')})].filter(p => typeof p === 'string');
   return (
-    <section className="build-all" aria-label="Build All">
+    <section className="build-all" aria-label={t('Build All')}>
       {run.running && job ? (
-        <JobBar job={at < 0 ? job : {...job, title: `Building “${run.steps[at].title}” (${at + 1} of ${run.steps.length})`}} />
+        <JobBar job={at < 0 ? job : {...job, title: t('Building “{title}” ({n} of {all})', {title: run.steps[at].title, n: at + 1, all: run.steps.length})}} />
       ) : (
         <div className={`notice ${count('failed') || count('skipped') ? 'error' : 'good'}`} role="status">
-          Build All with the profile “{run.profile}”: {parts.join(', ')}.
-          <button onClick={onClose} aria-label="Close"><Icon name="close" /></button>
+          {t('Build All with the profile “{profile}”: {result}.', {profile: run.profile, result: join(parts)})}
+          <button onClick={onClose} aria-label={t('Close')}><Icon name="close" /></button>
         </div>
       )}
       <div className="table">
@@ -37,8 +39,8 @@ export function BuildAllPanel({run, job, onOpen, onClose}: {run: BuildRun; job: 
             <button onClick={() => onOpen(s.project)} title={s.path}>{s.title}</button>
             <span className="grow">
               {s.problem && <span className="bad">{failure({code: '', message: s.problem}).message}</span>}
-              {s.built && <>{s.built.entries.toLocaleString()} entries: <code>{s.built.odix}</code></>}
-              {!!s.built?.left_out.length && ` ${s.built.left_out.length.toLocaleString()} redirects lead to no entry and were left out.`}
+              {s.built && tx('{entries}: {path}', {entries: entries(s.built.entries), path: <code>{s.built.odix}</code>})}
+              {!!s.built?.left_out.length && ` ${t('{n} {n|redirect leads|redirects lead} to no entry and {n|was|were} left out.', {n: s.built.left_out.length})}`}
             </span>
           </div>
         ))}
@@ -57,19 +59,19 @@ export function BuildAllSettings({solution, onSave, onClose}: {solution: Solutio
   const profiles = [...new Set([...projects.flatMap(p => p.profiles), solution.build_all.profile])].sort();
   const without = projects.filter(p => marked(p) && !p.problem && !p.profiles.includes(profile));
   return (
-    <Dialog title="Settings of Build All" action="Save" ready onSubmit={() => onSave(profile, stop, projects.filter(p => marked(p) !== p.build_all).map(p => [p.id, marked(p)]))} onClose={onClose}>
+    <Dialog title={t('Settings of Build All')} action={t('Save')} ready onSubmit={() => onSave(profile, stop, projects.filter(p => marked(p) !== p.build_all).map(p => [p.id, marked(p)]))} onClose={onClose}>
       <label>
-        Build profile
-        <select value={profile} onChange={e => setProfile(e.target.value)} aria-label="Profile of Build All" autoFocus>
+        {t('Build profile')}
+        <select value={profile} onChange={e => setProfile(e.target.value)} aria-label={t('Profile of Build All')} autoFocus>
           {profiles.map(p => <option key={p}>{p}</option>)}
         </select>
       </label>
-      {without.length > 0 && <p className="hint bad">Without this profile, and therefore not built: {without.map(p => p.title).join(', ')}</p>}
+      {without.length > 0 && <p className="hint bad">{t('Without this profile, and therefore not built: {names}', {names: join(without.map(p => p.title))})}</p>}
       <label className="check">
         <input type="checkbox" checked={stop} onChange={e => setStop(e.target.checked)} />
-        Stop at the first project that can’t be built
+        {t('Stop at the first project that can’t be built')}
       </label>
-      <p>Projects to build, in this order:</p>
+      <p>{t('Projects to build, in this order:')}</p>
       <div className="marks">
         {projects.map(p => (
           <label className="check" key={p.id}>

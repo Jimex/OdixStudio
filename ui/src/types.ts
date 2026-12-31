@@ -350,6 +350,12 @@ keeps_space: Array<string>, };
 
 export type PhoneAddress = { ip: string, name: string, };
 
+export type PhoneTexts = { 
+/**
+ * Its tag, such as `zh-Hans`.
+ */
+language: string, waiting: string, no_entry: string, nothing_open: string, stopped: string, lost: string, };
+
 export type QrCode = { 
 /**
  * Its width in squares, without the margin.

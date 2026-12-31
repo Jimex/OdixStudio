@@ -1,10 +1,11 @@
 // The entries of a project.
 import {type Ref, useCallback} from 'react';
 import {api} from './api';
+import {t} from './i18n';
 import type {ListView, Row, Status} from './types';
 import {type Keys, type ListHandle, VirtualList} from './VirtualList';
 
-export const STATUS: Record<Status, string> = {none: '', draft: 'Draft', 'needs-review': 'Review', done: 'Done'};
+export const STATUS: Record<Status, string> = {none: '', draft: t('Draft'), 'needs-review': t('Review'), done: t('Done')};
 
 const id = (r: Row) => r[0];
 const draw = (r: Row) => (
@@ -27,5 +28,5 @@ export function EntryList({project, onSelect, ...rest}: {
   ref?: Ref<ListHandle>;
 }) {
   const fetch = useCallback((gen: number, start: number, count: number) => api.rows(project, gen, start, count), [project]);
-  return <VirtualList label="Entries" fetch={fetch} id={id} draw={draw} onSelect={(r, i, keys) => onSelect(r[0], i, keys)} {...rest} />;
+  return <VirtualList label={t('Entries')} fetch={fetch} id={id} draw={draw} onSelect={(r, i, keys) => onSelect(r[0], i, keys)} {...rest} />;
 }

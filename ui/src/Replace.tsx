@@ -1,11 +1,12 @@
 // Finding and replacing in many entries: what would change is listed first, and can be left out.
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {api, failure} from './api';
+import {num, say, t, tx} from './i18n';
 import {covers, marked, type Marks, size} from './selection';
 import {TextDiff} from './TextEditor';
 import type {FoundRow, FoundTexts, FoundView, Search} from './types';
 import {type Keys, VirtualList} from './VirtualList';
-import {count, entries} from './words';
+import {entries} from './words';
 
 export type Scope = 'all' | 'listed' | 'selected';
 export type Asked = Omit<Search, 'only'>;
@@ -14,7 +15,7 @@ const id = (r: FoundRow) => r.entry;
 const draw = (r: FoundRow) => (
   <>
     <span className={r.on ? 'head' : 'head to'}>{r.headword}{r.new !== null && <span className="to"> → {r.new}</span>}</span>
-    {!r.on ? <span className="mark">Left out</span> : r.times > 1 && <span className="mark">{r.times.toLocaleString()}</span>}
+    {!r.on ? <span className="mark">{t('Left out')}</span> : r.times > 1 && <span className="mark">{num(r.times)}</span>}
   </>
 );
 
@@ -56,11 +57,11 @@ export function Replace({project, found, searches, scope, listed, selected, revi
     let current = true;
     const get = async () => {
       const g = gen.current;
-      const t = await api.foundTexts(project, g, marks.at);
+      const both = await api.foundTexts(project, g, marks.at);
       if (!current) return;
       // Something was left out meanwhile, which gave the list another number.
-      if (!t && g !== gen.current) return get();
-      setTexts(t);
+      if (!both && g !== gen.current) return get();
+      setTexts(both);
     };
     get().catch(e => current && setProblem(failure(e).message));
     return () => {
@@ -91,67 +92,69 @@ export function Replace({project, found, searches, scope, listed, selected, revi
   const stale = answered !== question;
   return (
     <>
-      <form className="bar top" aria-label="Find and replace"
+      <form className="bar top" aria-label={t('Find and replace')}
         onSubmit={e => {
           e.preventDefault();
           if (ready) find();
         }}>
-        <label>Find<input value={asked.find} onChange={e => ask({find: e.target.value})} spellCheck={false} autoFocus /></label>
-        <label>Replace with<input value={asked.with} onChange={e => ask({with: e.target.value})} spellCheck={false} /></label>
-        <select value={asked.headwords ? 'headwords' : 'texts'} onChange={e => ask({headwords: e.target.value === 'headwords'})} aria-label="Search in">
-          <option value="texts">In texts</option>
-          <option value="headwords">In headwords</option>
+        <label>{t('Find')}<input value={asked.find} onChange={e => ask({find: e.target.value})} spellCheck={false} autoFocus /></label>
+        <label>{t('Replace with')}<input value={asked.with} onChange={e => ask({with: e.target.value})} spellCheck={false} /></label>
+        <select value={asked.headwords ? 'headwords' : 'texts'} onChange={e => ask({headwords: e.target.value === 'headwords'})} aria-label={t('Search in')}>
+          <option value="texts">{t('In texts')}</option>
+          <option value="headwords">{t('In headwords')}</option>
         </select>
-        <select value={scope} onChange={e => onScope(e.target.value as Scope)} aria-label="Entries to search">
-          <option value="all">All entries</option>
-          <option value="listed">Those the list shows ({listed.toLocaleString()})</option>
-          <option value="selected" disabled={!selected}>Those selected in the list ({selected.toLocaleString()})</option>
+        <select value={scope} onChange={e => onScope(e.target.value as Scope)} aria-label={t('Entries to search')}>
+          <option value="all">{t('All entries')}</option>
+          <option value="listed">{t('Those the list shows ({n})', {n: listed})}</option>
+          <option value="selected" disabled={!selected}>{t('Those selected in the list ({n})', {n: selected})}</option>
         </select>
-        <button className={found && !stale ? '' : 'primary'} disabled={!ready}>Find</button>
+        <button className={found && !stale ? '' : 'primary'} disabled={!ready}>{t('Find')}</button>
         <span className="options check">
-          <label><input type="checkbox" checked={asked.match_case} onChange={e => ask({match_case: e.target.checked})} />Match case</label>
-          <label><input type="checkbox" checked={asked.regex} onChange={e => ask({regex: e.target.checked})} />Regular expression</label>
-          {asked.regex && <span className="quiet"><code>$1</code> or <code>{'${name}'}</code> is what a group found, <code>$$</code> a dollar sign, <code>\n</code> a line break</span>}
+          <label><input type="checkbox" checked={asked.match_case} onChange={e => ask({match_case: e.target.checked})} />{t('Match case')}</label>
+          <label><input type="checkbox" checked={asked.regex} onChange={e => ask({regex: e.target.checked})} />{t('Regular expression')}</label>
+          {asked.regex && <span className="quiet">{tx('{a} or {b} is what a group found, {c} a dollar sign, {d} a line break', {a: <code>$1</code>, b: <code>{'${name}'}</code>, c: <code>$$</code>, d: <code>\n</code>})}</span>}
         </span>
       </form>
       {problem && <p className="hint bad" role="alert">{problem}</p>}
-      {!found && <p className="empty">{asked.headwords ? 'Finds headwords that would change. Nothing is renamed yet.' : 'Finds entries whose text would change, in the text as you type it. Nothing is replaced yet.'}</p>}
+      {!found && <p className="empty">{asked.headwords ? t('Finds headwords that would change. Nothing is renamed yet.') : t('Finds entries whose text would change, in the text as you type it. Nothing is replaced yet.')}</p>}
       {found && (
         <>
           <div className="bar choose">
             <span className="grow" role="status">
-              {found.total === 0 ? 'Nothing would change.' : found.headwords ? `Found in ${count(found.total, 'headword')}.` : `Found in ${entries(found.total)}.`}
-              {found.unfit > 0 && ` Left out, because nothing or a line break would be left of the headword: ${entries(found.unfit)}.`}
-              {found.revision !== revision && ' The project was edited since the search.'}
+              {say([
+                found.total === 0 ? t('Nothing would change.') : t('Found in {what}.', {what: found.headwords ? t('{n} {n|headword|headwords}', {n: found.total}) : entries(found.total)}),
+                found.unfit > 0 && t('Left out, because nothing or a line break would be left of the headword: {entries}.', {entries: entries(found.unfit)}),
+                found.revision !== revision && t('The project was edited since the search.'),
+              ])}
             </span>
             {found.headwords && found.total > 0 && (
-              <span className="check"><label title="Unless another entry or a redirect has the old headword too"><input type="checkbox" checked={follow} onChange={e => setFollow(e.target.checked)} />Change the links and redirects that lead to them</label></span>
+              <span className="check"><label title={t('Unless another entry or a redirect has the old headword too')}><input type="checkbox" checked={follow} onChange={e => setFollow(e.target.checked)} />{t('Change the links and redirects that lead to them')}</label></span>
             )}
             {found.total > 0 && (
-              <button className="primary" disabled={busy || stale || !found.chosen} title={stale ? 'You changed what to look for. Find it first.' : undefined} onClick={() => onReplace(follow)}>
-                {found.headwords ? `Rename ${entries(found.chosen)}` : `Replace ${found.times.toLocaleString()} in ${entries(found.chosen)}`}
+              <button className="primary" disabled={busy || stale || !found.chosen} title={stale ? t('You changed what to look for. Find it first.') : undefined} onClick={() => onReplace(follow)}>
+                {found.headwords ? t('Rename {entries}', {entries: entries(found.chosen)}) : t('Replace {n} in {entries}', {n: found.times, entries: entries(found.chosen)})}
               </button>
             )}
           </div>
           {found.total > 0 && (
             <div className="found">
               <div className="side">
-                <VirtualList label="Found" view={found} fetch={fetch} id={id} draw={draw} filter={String(searches)} selected={row?.entry ?? null} position={marks?.at ?? null} chosen={i => !!marks && covers(marks, i)} onSelect={select} onAll={all} onOpen={r => onEntry(r.entry)} />
+                <VirtualList label={t('Found')} view={found} fetch={fetch} id={id} draw={draw} filter={String(searches)} selected={row?.entry ?? null} position={marks?.at ?? null} chosen={i => !!marks && covers(marks, i)} onSelect={select} onAll={all} onOpen={r => onEntry(r.entry)} />
                 <footer>
-                  {many > 1 && <span>{many.toLocaleString()} selected</span>}
-                  <button onClick={() => void choose(false)} disabled={busy || !many}>Leave out</button>
-                  <button onClick={() => void choose(true)} disabled={busy || !many}>Take in</button>
+                  {many > 1 && <span>{t('{n} selected', {n: many})}</span>}
+                  <button onClick={() => void choose(false)} disabled={busy || !many}>{t('Leave out')}</button>
+                  <button onClick={() => void choose(true)} disabled={busy || !many}>{t('Take in')}</button>
                 </footer>
               </div>
               <div className="editor">
                 {row && (
                   <div className="bar choose">
                     <b className="grow">{row.headword}</b>
-                    <button onClick={() => onEntry(row.entry)}>Open the entry</button>
+                    <button onClick={() => onEntry(row.entry)}>{t('Open the entry')}</button>
                   </div>
                 )}
-                {row && found.headwords && <p className="hint">Becomes “{row.new}”.</p>}
-                {!found.headwords && <div className="sides"><span>Now</span><span>Then</span></div>}
+                {row && found.headwords && <p className="hint">{t('Becomes “{headword}”.', {headword: row.new ?? ''})}</p>}
+                {!found.headwords && <div className="sides"><span>{t('Now')}</span><span>{t('Then')}</span></div>}
                 {!found.headwords && <div className="text">{texts && <TextDiff mine={texts.before} theirs={texts.after} />}</div>}
               </div>
             </div>

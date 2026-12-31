@@ -81,6 +81,17 @@ Speex sounds are decoded to WAV on the way (`speex.rs`), because no browser play
 - **The page is made when a phone asks,** from what the preview showed last (`shown` in `project.rs`). `BASIC_STYLE` and `DARK_STYLE` are copies from the DictTango app and have to follow it.
 - **Tests use the address for a cable.** Listening on another one makes Windows Firewall ask, which nobody answers in a test.
 
+## The languages of the interface
+
+English, Simplified and Traditional Chinese. An English text is its own key: `t('Save')`, or `tx` where parts of the page stand in it (`i18n.ts`). `messages.ts` has the translations, and TypeScript refuses a text that isn't there.
+
+- **A sentence is one text with places,** never put together from pieces, because the order of words differs. `{n|entry|entries}` is for English only. `say` joins whole sentences and `join` joins names.
+- **One English word with two meanings needs two texts** (`Building` while it runs, `Builds` as a heading).
+- **The backend speaks English.** Undo labels, errors and warnings are translated by `said`, by their patterns in `backend.ts`. After changing such a text here or in the ODIX repository, change the pattern too; one that isn't known is shown in English. Names in the author's files (`draft`, `resources`) are never translated.
+- **The language is fixed while the page is loaded.** Changing it saves what was typed and loads the page again.
+- `node tests/texts.mjs` finds texts nobody uses, places that differ and backend texts that are gone. The part `languages` of the window test looks for English left over in the interface.
+- **`docs/manual.zh-CN.md` uses the Chinese labels** and has its own pictures in `docs/images/zh-CN`. `PART=manual` of the window test takes both sets.
+
 ## The list
 
 The list lives in memory (`list.rs`), not in SQL queries, and is drawn by a virtualizer of our own (`VirtualList.tsx`, which the redirects, the comparison and the search results use too; several rows can be selected by `selection.ts`): browsers cap the height of an element, lower on scaled screens, so with an ordinary one the last rows of a long list can't be reached.

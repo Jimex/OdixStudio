@@ -8,7 +8,7 @@ use std::sync::{Mutex, PoisonError};
 
 use serde::Serialize;
 use studio_core::{
-    BuildStep, BulkDone, Cancel, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, Error, FoundRow, FoundTexts, FoundView, Generation, Group, ImportChoices, ImportResult, Imported, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, NumberedStyle, PhoneAddress, PhoneView, Place, ProjectState, PublishCheck, PublishChoices, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Reporter,
+    BuildStep, BulkDone, Cancel, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, Error, FoundRow, FoundTexts, FoundView, Generation, Group, ImportChoices, ImportResult, Imported, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, NumberedStyle, PhoneAddress, PhoneTexts, PhoneView, Place, ProjectState, PublishCheck, PublishChoices, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Reporter,
     Row, Rows, Search, Settings, SharedLacking, SharedMoved, SharedView, SnapshotInfo, SolutionView, SourceLook, SourceRelation, Status, Studio, StyleUse, TemplateText, Unsaved, UserFiles, Uuid,
 };
 use tauri::ipc::{Channel, Invoke};
@@ -244,8 +244,8 @@ fn phone_addresses() -> Vec<PhoneAddress> {
 
 /// The preview on a phone: at this address, or without one for a phone on a cable.
 #[tauri::command(async)]
-fn start_phone(studio: State<Studio>, ip: Option<IpAddr>, dark: bool, in_view: Option<Uuid>) -> Answer<PhoneView> {
-    Ok(studio.start_phone(ip, dark, in_view)?)
+fn start_phone(studio: State<Studio>, ip: Option<IpAddr>, dark: bool, in_view: Option<Uuid>, texts: PhoneTexts) -> Answer<PhoneView> {
+    Ok(studio.start_phone(ip, dark, in_view, &texts)?)
 }
 
 #[tauri::command(async)]

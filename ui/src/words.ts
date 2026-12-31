@@ -1,20 +1,26 @@
 // Numbers and results in words.
+import {join, say, t} from './i18n';
 import type {BulkDone} from './types';
 
-export const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
-export const entries = (n: number) => count(n, 'entry', 'entries');
+export const entries = (n: number) => t('{n} {n|entry|entries}', {n});
+export const redirects = (n: number) => t('{n} {n|redirect|redirects}', {n});
+export const files = (n: number) => t('{n} {n|file|files}', {n});
+export const links = (n: number) => t('{n} {n|link|links}', {n});
 
 /** What leads to a headword: “3 links in 2 entries (ant, bee) and 1 redirect”. Empty when nothing does. */
-export const leading = (l: {links: number; linking: number; redirects: number}, first: string[] = []) =>
-  [l.links && `${count(l.links, 'link')} in ${entries(l.linking)}${first.length ? ` (${first.join(', ')}${l.linking > first.length ? '…' : ''})` : ''}`, l.redirects && count(l.redirects, 'redirect')].filter(Boolean).join(' and ');
+export const leading = (l: {links: number; linking: number; redirects: number}, first: string[] = []): string => {
+  const linked = l.links > 0 && t(first.length ? '{links} in {entries} ({names})' : '{links} in {entries}', {links: links(l.links), entries: entries(l.linking), names: join(first) + (l.linking > first.length ? '…' : '')});
+  const led = l.redirects > 0 && redirects(l.redirects);
+  return linked && led ? t('{a} and {b}', {a: linked, b: led}) : linked || led || '';
+};
 
 /** What became of the links after renaming. */
 export function followed(r: BulkDone): string {
   const parts = [];
   const lead = leading(r);
-  if (lead) parts.push(`Changed to follow: ${lead}.`);
-  if (r.redirects_dropped) parts.push(`Deleted, because the key is the new headword now: ${count(r.redirects_dropped, 'redirect')}.`);
-  if (r.shared) parts.push(`Links to ${count(r.shared, 'old headword')} stayed, because other entries or redirects have ${r.shared === 1 ? 'it' : 'them'} too.`);
-  if (r.templates.length) parts.push(`Templates still have links to an old headword: ${r.templates.join(', ')}. Change them on the Templates tab.`);
-  return parts.join(' ');
+  if (lead) parts.push(t('Changed to follow: {what}.', {what: lead}));
+  if (r.redirects_dropped) parts.push(t('Deleted, because the key is the new headword now: {what}.', {what: redirects(r.redirects_dropped)}));
+  if (r.shared) parts.push(t('Links to {n} old {n|headword|headwords} stayed, because other entries or redirects have {n|it|them} too.', {n: r.shared}));
+  if (r.templates.length) parts.push(t('Templates still have links to an old headword: {names}. Change them on the Templates tab.', {names: join(r.templates)}));
+  return say(parts);
 }

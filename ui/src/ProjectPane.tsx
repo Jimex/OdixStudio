@@ -9,6 +9,7 @@ import {chooseSource, Compare, inWords, SourceDialog} from './Compare';
 import {NewEntry} from './dialogs';
 import {EntryList, STATUS} from './EntryList';
 import type {Status as PaneStatus} from './Explorer';
+import {join, said, say, t, tx} from './i18n';
 import {Icon} from './Icon';
 import {JobBar, useJob} from './jobs';
 import {useKeep} from './keep';
@@ -26,29 +27,30 @@ import {Snapshots, when} from './Snapshots';
 import {type Doc, TextEditor} from './TextEditor';
 import type {BulkDone, Changed, CheckResult, ComparisonView, Draft, EntryDetail, FoundView, Generation, JobProgress, LinkedTo, LinksView, ListView, Match, ProjectState, PublishCheck, PublishChoices, Recovered, Rows, SharedView, SourceLook, SourceRelation, Status, Unsaved} from './types';
 import type {Keys, ListHandle} from './VirtualList';
-import {entries, followed, leading} from './words';
+import {entries, followed, leading, redirects} from './words';
 
 export interface ProjectHandle {
   /** Saves everything that is being edited. False when that failed; the reason is then shown. */
   save: () => Promise<boolean>;
 }
 
-const TABS = {entry: 'Entry', redirects: 'Redirects', replace: 'Replace', templates: 'Templates', media: 'Media', settings: 'Settings', check: 'Check', compare: 'Comparison', shared: 'Shared parts'};
+const TABS = {entry: t('Entry'), redirects: t('Redirects'), replace: t('Replace'), templates: t('Templates'), media: t('Media'), settings: t('Settings'), check: t('Check'), compare: t('Comparison'), shared: t('Shared parts')};
 type Tab = keyof typeof TABS;
 /** The shared parts of every page, and where they go. */
 const PARTS: Record<string, string> = {
-  page_head: 'In the page’s head: styles and scripts',
-  body_header: 'Before all entries of a page',
-  body_footer: 'After all entries of a page',
-  entry_header: 'Before each entry',
-  entry_footer: 'After each entry',
+  page_head: t('In the page’s head: styles and scripts'),
+  body_header: t('Before all entries of a page'),
+  body_footer: t('After all entries of a page'),
+  entry_header: t('Before each entry'),
+  entry_footer: t('After each entry'),
 };
 /** How a headword has to match the filter. */
-const MATCHES: Record<Match, string> = {starts: 'Starts with', contains: 'Contains', ends: 'Ends with', exact: 'Exact', regex: 'Regex'};
+const MATCHES: Record<Match, string> = {starts: t('Starts with'), contains: t('Contains'), ends: t('Ends with'), exact: t('Exact'), regex: t('Regex')};
 /** Minutes between snapshots while the project is open. */
 const SNAPSHOT_EVERY = 30;
-const OLD_LIST = {code: 'old-list', message: 'The list has changed meanwhile. Nothing was done; select the entries again.'};
+const OLD_LIST = {code: 'old-list', message: t('The list has changed meanwhile. Nothing was done; select the entries again.')};
 
+const shownOf = (shown: string, n: number) => (n > 0 ? t('{entries}, {redirects}', {entries: shown, redirects: redirects(n)}) : shown);
 const draftOf = (e: EntryDetail): Draft => ({uid: e.uid, headword: e.headword, status: e.status, text: e.text});
 const differs = (d: Draft, e: EntryDetail) => d.headword !== e.headword || d.status !== e.status || d.text !== e.text;
 /** Line breaks at the end of a template don't count: they aren't saved. */
@@ -226,9 +228,9 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
   const stays = tab === 'replace' || tab === 'shared';
   // Here the entry chosen in the list is what templates are seen with.
   const seenWith = tab === 'templates' || (tab === 'shared' && !!sharing?.view);
-  const show = (t: Tab) => {
-    setTab(t);
-    setVisited(v => (v.has(t) ? v : new Set(v).add(t)));
+  const show = (to: Tab) => {
+    setTab(to);
+    setVisited(v => (v.has(to) ? v : new Set(v).add(to)));
   };
   /** Saves, makes the change and shows what it leads to. Nothing happened when it gives null. */
   const change = (f: () => Promise<Changed | null>) =>
@@ -238,7 +240,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
       if (!r) return;
       changed(r);
       if (r.templates_changed) await templatesMoved();
-      if (r.media_left) setNote(`The import is undone, but its media are still in ${r.media_left}. If you don’t want them, remove that package on the Media tab.`);
+      if (r.media_left) setNote(t('The import is undone, but its media are still in {path}. If you don’t want them, remove that package on the Media tab.', {path: r.media_left}));
       if (r.entries_changed) {
         showEntry(r.entry, r.position);
         if (!stays) show('entry');
@@ -247,7 +249,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
 
   /** Reads the files again. What was typed into other parts stays, unless `all`. */
   const loadTemplates = async (all: boolean) => {
-    const files: Texts = Object.fromEntries((await api.templates(project)).map(t => [t.part, t.text]));
+    const files: Texts = Object.fromEntries((await api.templates(project)).map(x => [x.part, x.text]));
     const typed = all ? [] : changedParts(templatesRef.current, textsRef.current);
     const old = textsRef.current[partRef.current] ?? '';
     // What was typed keeps the text it was based on, so that saving it notices another change.
@@ -264,9 +266,9 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
     setPart(p);
     setPartDoc({text: textsRef.current[p] ?? ''});
   };
-  const openTab = (t: Tab) => {
-    show(t);
-    if (t !== 'templates') return;
+  const openTab = (to: Tab) => {
+    show(to);
+    if (to !== 'templates') return;
     void act(async () => {
       await loadTemplates(false);
       await showSome();
@@ -309,7 +311,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
     void act(async () => {
       await saveNow();
       try {
-        await run('Going back to the snapshot', progress => api.restoreSnapshot(project, name, progress));
+        await run(t('Going back to the snapshot'), progress => api.restoreSnapshot(project, name, progress));
       } finally {
         await loadTemplates(true);
         await refresh();
@@ -321,7 +323,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
   useEffect(() => {
     if (!first.writable) return;
     api.recovered(project).then(setRecovered, e => setProblem(failure(e).message));
-    const snapshot = (after: number) => void api.takeSnapshot(project, false, after).catch(e => setProblem(`No snapshot could be made: ${failure(e).message}`));
+    const snapshot = (after: number) => void api.takeSnapshot(project, false, after).catch(e => setProblem(t('No snapshot could be made: {problem}', {problem: failure(e).message})));
     snapshot(60);
     const timer = setInterval(() => snapshot(SNAPSHOT_EVERY - 1), SNAPSHOT_EVERY * 60_000);
     return () => clearInterval(timer);
@@ -388,18 +390,18 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
     changed(r.changed);
     showEntry(r.changed.entry, r.changed.position);
     setPage(n => n + 1);
-    setNote([what, followed(r)].filter(Boolean).join(' ') || 'Nothing had to be changed.');
+    setNote(say([what, followed(r)]) || t('Nothing had to be changed.'));
   };
   const rename = (uid: string, headword: string, all: boolean, follow: boolean) => {
     setRenaming(null);
     void act(async () => {
-      const r = await run('Renaming', progress => api.rename(project, uid, headword, all, follow, progress));
-      doneMany(r, r.entries ? `Renamed ${entries(r.entries)} to “${headword}”.` : '');
+      const r = await run(t('Renaming'), progress => api.rename(project, uid, headword, all, follow, progress));
+      doneMany(r, r.entries ? t('Renamed {entries} to “{headword}”.', {entries: entries(r.entries), headword}) : '');
     });
   };
   const relink = (from: string, to: string) => act(async () => {
     await saveNow();
-    doneMany(await run('Changing links', progress => api.relink(project, from, to, entryRef.current?.uid ?? null, progress)), '');
+    doneMany(await run(t('Changing links'), progress => api.relink(project, from, to, entryRef.current?.uid ?? null, progress)), '');
     setLeft(all => all.filter(l => l.from !== from));
   });
 
@@ -409,28 +411,28 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
     const ranges = scope === 'selected' ? (m?.gen === v.gen ? m.ranges : null) : v.total ? [[0, v.total - 1] as [number, number]] : [];
     if (!ranges) throw OLD_LIST;
     setFound(null);
-    const f = await run('Searching', progress => api.search(project, {...asked, only: scope === 'all' ? null : {gen: v.gen, ranges}}, progress));
+    const f = await run(t('Searching'), progress => api.search(project, {...asked, only: scope === 'all' ? null : {gen: v.gen, ranges}}, progress));
     if (!f) throw OLD_LIST;
     setFound(f);
     setSearches(n => n + 1);
   });
   const replaceFound = (follow: boolean) => act(async () => {
     await saveNow();
-    const r = await run('Replacing', progress => api.replaceFound(project, follow, entryRef.current?.uid ?? null, progress));
+    const r = await run(t('Replacing'), progress => api.replaceFound(project, follow, entryRef.current?.uid ?? null, progress));
     if (r.again) {
       setFound(r.again);
       setSearches(n => n + 1);
-      setNote('Nothing was changed yet: entries were edited since the search, so it was made again. What you left out still is. Look at the list, then go on.');
+      setNote(t('Nothing was changed yet: entries were edited since the search, so it was made again. What you left out still is. Look at the list, then go on.'));
       return;
     }
     const renamed = found!.headwords;
     setFound(null);
-    doneMany(r.done!, renamed ? `Renamed ${entries(r.done!.entries)}.` : `Replaced ${r.done!.times.toLocaleString()} in ${entries(r.done!.entries)}.`);
+    doneMany(r.done!, renamed ? t('Renamed {entries}.', {entries: entries(r.done!.entries)}) : t('Replaced {n} in {entries}.', {n: r.done!.times, entries: entries(r.done!.entries)}));
   });
 
   const findShared = () => act(async () => {
     await saveNow();
-    const view = await run('Looking for shared parts', progress => api.findShared(project, progress));
+    const view = await run(t('Looking for shared parts'), progress => api.findShared(project, progress));
     setSharing({view});
     show('shared');
     await showSome();
@@ -438,10 +440,10 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
   const moveShared = () => act(async () => {
     await saveNow();
     try {
-      const r = await run('Moving shared parts', progress => api.moveShared(project, entryRef.current?.uid ?? null, progress));
+      const r = await run(t('Moving shared parts'), progress => api.moveShared(project, entryRef.current?.uid ?? null, progress));
       if (r.again) {
         setSharing({view: r.again});
-        setNote('Nothing was moved yet: entries or templates were changed since the search, so it was made again. Your choices are kept where they still fit. Look at the list, then go on.');
+        setNote(t('Nothing was moved yet: entries or templates were changed since the search, so it was made again. Your choices are kept where they still fit. Look at the list, then go on.'));
         return;
       }
       const {changed: c, entries: n, templates} = r.done!;
@@ -449,7 +451,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
       changed(c);
       showEntry(c.entry, c.position);
       await templatesMoved();
-      setNote(`Moved out of ${entries(n)}${templates.length ? ` into: ${templates.map(t => PARTS[t]).join(', ')}` : ''}. Undo on this tab takes it back.`);
+      setNote(t(templates.length ? 'Moved out of {entries} into: {templates}. Undo on this tab takes it back.' : 'Moved out of {entries}. Undo on this tab takes it back.', {entries: entries(n), templates: join(templates.map(p => PARTS[p]))}));
     } catch (e) {
       // Something may have been written all the same.
       if (failure(e).code !== 'cancelled') await afterFailure();
@@ -534,7 +536,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
         } catch {
           // Shown as it was written.
         }
-        throw {code: 'no-entry', message: `No entry for “${word}”.`};
+        throw {code: 'no-entry', message: t('No entry for “{word}”.', {word})};
       }
       const {uid} = to;
       wanted.current = uid;
@@ -563,7 +565,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
     if (!(await save())) return;
     try {
       const revision = (await api.state(project)).revision;
-      setChecked({result: await run('Checking the project', progress => api.check(project, anchors, progress)), revision});
+      setChecked({result: await run(t('Checking the project'), progress => api.check(project, anchors, progress)), revision});
     } catch (e) {
       const f = failure(e);
       if (f.code !== 'cancelled') setProblem(f.message);
@@ -572,7 +574,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
 
   const importInto = async () => {
     const old = comparisonRef.current;
-    if (old && !(await ask(`The comparison with ${old.files.join(', ')} is given up for another one.`, {title: 'ODIX Studio', kind: 'warning', okLabel: 'Go on', cancelLabel: 'Cancel'}))) return;
+    if (old && !(await ask(t('The comparison with {files} is given up for another one.', {files: join(old.files)}), {title: 'ODIX Studio', kind: 'warning', okLabel: t('Go on'), cancelLabel: t('Cancel')}))) return;
     const files = await chooseSource();
     if (!files?.length) return;
     await act(async () => {
@@ -585,7 +587,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
     setSource(null);
     if (!(await save())) return;
     await act(async () => {
-      const view = await run('Comparing', progress => api.compare(project, files, relation, progress));
+      const view = await run(t('Comparing'), progress => api.compare(project, files, relation, progress));
       comparisons.current++;
       setComparison(view);
       show('compare');
@@ -593,7 +595,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
   };
   const compareAgain = () => act(async () => {
     await saveNow();
-    setComparison(await run('Comparing again', progress => api.compareAgain(project, progress)));
+    setComparison(await run(t('Comparing again'), progress => api.compareAgain(project, progress)));
   });
   const endComparison = () => {
     setComparison(null);
@@ -602,14 +604,14 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
   const importCompared = (media: boolean, review: boolean) => act(async () => {
     await saveNow();
     try {
-      const r = await run('Importing', progress => api.importCompared(project, media, review, progress));
+      const r = await run(t('Importing'), progress => api.importCompared(project, media, review, progress));
       if (r.again) {
         setComparison(r.again);
-        setNote('Nothing was imported yet: entries were edited since the comparison, so it was made again. Your choices are kept where they still fit. Look at the conflicts, then import.');
+        setNote(t('Nothing was imported yet: entries were edited since the comparison, so it was made again. Your choices are kept where they still fit. Look at the conflicts, then import.'));
         return;
       }
       endComparison();
-      setNote(`Imported: ${inWords(r.done!)}.`);
+      setNote(t('Imported: {result}.', {result: inWords(r.done!)}));
     } catch (e) {
       // Something may have been written all the same.
       if (failure(e).code !== 'cancelled') await refresh();
@@ -623,7 +625,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
     setLeftSeen(false);
     if (!(await save())) return;
     try {
-      setBuilt(await run('Building', progress => api.build(project, profile, progress)));
+      setBuilt(await run(t('Building'), progress => api.build(project, profile, progress)));
     } catch (e) {
       const f = failure(e);
       if (f.code !== 'cancelled') setProblem(f.message);
@@ -640,7 +642,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
     if (!(await save())) return;
     try {
       const {revision} = await api.state(project);
-      const check = await run('Checking and building', progress => api.preparePublish(project, profile, choices, progress));
+      const check = await run(t('Checking and building'), progress => api.preparePublish(project, profile, choices, progress));
       setChecked({result: check.check, revision});
       if (check.check.problems) setReady({check, to});
       else await put(check, to);
@@ -652,13 +654,13 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
   const put = async (check: PublishCheck, to: string) => {
     setProblem(null);
     try {
-      const folder = await run('Publishing', progress => api.publish(project, to, today(), progress));
+      const folder = await run(t('Publishing'), progress => api.publish(project, to, today(), progress));
       setPublished({folder, remarks: remarks(check)});
       setReady(null);
     } catch (e) {
       const f = failure(e);
       if (f.code === 'build-gone') setReady(null);
-      if (f.code !== 'cancelled') setProblem(f.code === 'build-gone' ? 'Nothing was published: the project was built again meanwhile, so what was checked is gone. Publish once more.' : f.message);
+      if (f.code !== 'cancelled') setProblem(f.code === 'build-gone' ? t('Nothing was published: the project was built again meanwhile, so what was checked is gone. Publish once more.') : f.message);
     }
   };
 
@@ -681,7 +683,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
           // It moved markup into the templates, and one of them isn't what it was then.
           const {code, message} = failure(e);
           if (code !== 'changed-on-disk') throw e;
-          const go = await ask(`${message}\n\nThis step changed that template too, so going on takes back what was changed in it since. A snapshot of the present state is made first.`, {title: 'ODIX Studio', kind: 'warning', okLabel: 'Go on', cancelLabel: 'Cancel'});
+          const go = await ask(`${message}\n\n${t('This step changed that template too, so going on takes back what was changed in it since. A snapshot of the present state is made first.')}`, {title: 'ODIX Studio', kind: 'warning', okLabel: t('Go on'), cancelLabel: t('Cancel')});
           return go ? await make(true) : null;
         }
       } catch (e) {
@@ -690,8 +692,8 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
       }
     });
   };
-  const undo = () => step('Undoing', api.undo);
-  const redo = () => step('Redoing', api.redo);
+  const undo = () => step(t('Undoing'), api.undo);
+  const redo = () => step(t('Redoing'), api.redo);
 
   const keys = useRef<(e: KeyboardEvent) => void>(null!);
   keys.current = e => {
@@ -720,8 +722,8 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
   const covered = tab === 'entry' || tab === 'redirects' || stays;
   const several = marks?.gen === view.gen ? marks : null;
   const many = several ? size(several) : 0;
-  const removeMarked = () => void changeMarked('Deleting', (rows, show, progress) => api.deleteOf(project, rows, show, progress));
-  const panel = (t: Tab, content: ReactNode) => visited.has(t) && <section className="panel" hidden={tab !== t} role="tabpanel" aria-label={TABS[t]}>{content}</section>;
+  const removeMarked = () => void changeMarked(t('Deleting'), (rows, show, progress) => api.deleteOf(project, rows, show, progress));
+  const panel = (of: Tab, content: ReactNode) => visited.has(of) && <section className="panel" hidden={tab !== of} role="tabpanel" aria-label={TABS[of]}>{content}</section>;
   const place = entry ? entry.siblings.indexOf(entry.uid) : 0;
   const template = tab === 'templates' && partsDirty.includes(part) ? {part, text: texts[part]} : null;
   const makePage = useCallback(() => api.preview(project, draft!, template), [project, draft?.uid, draft?.headword, draft?.text, template?.part, template?.text, entry?.siblings.join(), page]);
@@ -731,66 +733,66 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
       {commands && createPortal(
         <div className="commands" hidden={!active}>
           <span className="gap" />
-          <button onClick={() => void save()} disabled={!dirty} title="Save (Ctrl+S)" aria-label="Save"><Icon name="save" /></button>
-          <button onClick={undo} disabled={!writable || !covered || (!state.undo && !entryDirty)} title={state.undo ? `Undo: ${state.undo}` : 'Nothing to undo'} aria-label="Undo"><Icon name="undo" /></button>
-          <button onClick={redo} disabled={!writable || !covered || !state.redo || entryDirty} title={state.redo ? `Redo: ${state.redo}` : 'Nothing to redo'} aria-label="Redo"><Icon name="redo" /></button>
+          <button onClick={() => void save()} disabled={!dirty} title={t('Save (Ctrl+S)')} aria-label={t('Save')}><Icon name="save" /></button>
+          <button onClick={undo} disabled={!writable || !covered || (!state.undo && !entryDirty)} title={state.undo ? t('Undo: {step}', {step: said(state.undo)}) : t('Nothing to undo')} aria-label={t('Undo')}><Icon name="undo" /></button>
+          <button onClick={redo} disabled={!writable || !covered || !state.redo || entryDirty} title={state.redo ? t('Redo: {step}', {step: said(state.redo)}) : t('Nothing to redo')} aria-label={t('Redo')}><Icon name="redo" /></button>
           <span className="gap" />
-          <button onClick={() => setAdding(true)} disabled={!writable} title="Ctrl+N"><Icon name="plus" />New entry</button>
-          {several ? <button onClick={removeMarked} disabled={!writable || !!job} title={`Delete ${entries(many)}`} aria-label={`Delete ${entries(many)}`}><Icon name="trash" /><span>Delete {entries(many)}</span></button>
-            : <button onClick={() => entry && void change(() => api.remove(project, entry.uid))} disabled={!writable || !entry} title="Delete entry" aria-label="Delete entry"><Icon name="trash" /><span>Delete entry</span></button>}
+          <button onClick={() => setAdding(true)} disabled={!writable} title="Ctrl+N"><Icon name="plus" />{t('New entry')}</button>
+          {several ? <button onClick={removeMarked} disabled={!writable || !!job} title={t('Delete {entries}', {entries: entries(many)})} aria-label={t('Delete {entries}', {entries: entries(many)})}><Icon name="trash" /><span>{t('Delete {entries}', {entries: entries(many)})}</span></button>
+            : <button onClick={() => entry && void change(() => api.remove(project, entry.uid))} disabled={!writable || !entry} title={t('Delete entry')} aria-label={t('Delete entry')}><Icon name="trash" /><span>{t('Delete entry')}</span></button>}
           <span className="gap" />
-          <select value={profile} onChange={e => setProfile(e.target.value)} aria-label="Build profile">
+          <select value={profile} onChange={e => setProfile(e.target.value)} aria-label={t('Build profile')}>
             {state.profiles.map(p => <option key={p}>{p}</option>)}
           </select>
-          <button className="primary" onClick={() => void build()} disabled={!!job} title="Ctrl+Shift+B"><Icon name="build" />Build</button>
-          <button onClick={() => setPublishing(true)} disabled={!!job} title="Check, build, and put the finished files in a folder"><Icon name="publish" />Publish…</button>
+          <button className="primary" onClick={() => void build()} disabled={!!job} title="Ctrl+Shift+B"><Icon name="build" />{t('Build')}</button>
+          <button onClick={() => setPublishing(true)} disabled={!!job} title={t('Check, build, and put the finished files in a folder')}><Icon name="publish" />{t('Publish…')}</button>
           <span className="gap" />
-          <button onClick={() => setSnapshots(true)} title="Snapshots: go back to the project as it was" aria-label="Snapshots…"><Icon name="clock" /><span>Snapshots…</span></button>
-          <button onClick={() => void importInto()} disabled={!writable || !!job} title="Import into project: a newer version of the dictionary, another one, or changes made elsewhere" aria-label="Import into project…"><Icon name="into" /><span>Import into project…</span></button>
+          <button onClick={() => setSnapshots(true)} title={t('Snapshots: go back to the project as it was')} aria-label={t('Snapshots…')}><Icon name="clock" /><span>{t('Snapshots…')}</span></button>
+          <button onClick={() => void importInto()} disabled={!writable || !!job} title={t('Import into project: a newer version of the dictionary, another one, or changes made elsewhere')} aria-label={t('Import into project…')}><Icon name="into" /><span>{t('Import into project…')}</span></button>
         </div>, commands)}
       {bottom && createPortal(
         <div className="says" hidden={!active}>
-          {job ? <JobBar job={job} /> : built && <span className="built" title={built.odix}><Icon name="check" size={14} />Built {built.entries.toLocaleString()} entries: <code>{built.odix}</code></span>}
+          {job ? <JobBar job={job} /> : built && <span className="built" title={built.odix}><Icon name="check" size={14} />{tx('Built {entries}: {path}', {entries: entries(built.entries), path: <code>{built.odix}</code>})}</span>}
         </div>, bottom)}
-      {!writable && <div className="notice">Another window or program has this project open. You can read it here, but not change it.</div>}
+      {!writable && <div className="notice">{t('Another window or program has this project open. You can read it here, but not change it.')}</div>}
       {recovered.length > 0 && (
         <div className="notice recovered" role="status">
           <span>
-            Studio ended before these texts were saved:
+            {t('Studio ended before these texts were saved:')}
             {recovered.map(r => (
               <div key={r.id}>
-                <b>{r.item.kind === 'entry' ? r.item.draft.headword : `Template ${r.item.part}`}</b> {when(r.at)}
-                <button onClick={() => void takeBack(r)} title={r.exists ? undefined : 'The entry was deleted. A new one is made for the text.'}>Bring back</button>
-                <button onClick={() => void act(() => forgetRecovered(r))}>Discard</button>
+                <b>{r.item.kind === 'entry' ? r.item.draft.headword : t('Template {name}', {name: r.item.part})}</b> {when(r.at)}
+                <button onClick={() => void takeBack(r)} title={r.exists ? undefined : t('The entry was deleted. A new one is made for the text.')}>{t('Bring back')}</button>
+                <button onClick={() => void act(() => forgetRecovered(r))}>{t('Discard')}</button>
               </div>
             ))}
           </span>
         </div>
       )}
-      {problem && <div className="notice error" role="alert">{problem}<button onClick={() => setProblem(null)} aria-label="Close"><Icon name="close" /></button></div>}
-      {note && <div className="notice" role="status">{note}<button onClick={() => setNote(null)} aria-label="Close"><Icon name="close" /></button></div>}
+      {problem && <div className="notice error" role="alert">{problem}<button onClick={() => setProblem(null)} aria-label={t('Close')}><Icon name="close" /></button></div>}
+      {note && <div className="notice" role="status">{note}<button onClick={() => setNote(null)} aria-label={t('Close')}><Icon name="close" /></button></div>}
       {left.map(l => (
         <div key={l.from} className="notice recovered" role="status">
           <span>
-            Nothing has the headword “{l.from}” any more, but {leading(l.links)} still {l.links.links + l.links.redirects === 1 ? 'leads' : 'lead'} to it.
-            <button onClick={() => void relink(l.from, l.to)} disabled={!!job}>Change to “{l.to}”</button>
-            <button onClick={() => setLeft(all => all.filter(x => x.from !== l.from))}>Leave as is</button>
+            {t('Nothing has the headword “{headword}” any more, but {what} still {n|leads|lead} to it.', {headword: l.from, what: leading(l.links), n: l.links.links + l.links.redirects})}
+            <button onClick={() => void relink(l.from, l.to)} disabled={!!job}>{t('Change to “{headword}”', {headword: l.to})}</button>
+            <button onClick={() => setLeft(all => all.filter(x => x.from !== l.from))}>{t('Leave as is')}</button>
           </span>
         </div>
       ))}
       {built && built.left_out.length > 0 && !leftSeen && (
         <div className="notice" role="status">
-          <span>Built {built.entries.toLocaleString()} entries: <code>{built.odix}</code> {built.left_out.length.toLocaleString()} redirects lead to no entry and were left out: {built.left_out.slice(0, 5).join(', ')}{built.left_out.length > 5 && '…'}</span>
-          <button onClick={() => setLeftSeen(true)} aria-label="Close"><Icon name="close" /></button>
+          <span>{tx('Built {entries}: {path}', {entries: entries(built.entries), path: <code>{built.odix}</code>})} {t('{n} {n|redirect leads|redirects lead} to no entry and {n|was|were} left out: {names}', {n: built.left_out.length, names: join(built.left_out.slice(0, 5)) + (built.left_out.length > 5 ? '…' : '')})}</span>
+          <button onClick={() => setLeftSeen(true)} aria-label={t('Close')}><Icon name="close" /></button>
         </div>
       )}
       {ready && <NotYet check={ready.check} busy={!!job} onShow={() => show('check')} onPublish={() => void put(ready.check, ready.to)} onLeave={() => setReady(null)} />}
       {published && (
         <div className="notice good" role="status">
-          <span>Published in <code>{published.folder}</code>. {published.remarks}</span>
+          <span>{tx('Published in {folder}.', {folder: <code>{published.folder}</code>})} {published.remarks}</span>
           <span className="does">
-            <button className="plain" onClick={() => void act(() => api.openPublished(project))}>Open the folder</button>
-            <button onClick={() => setPublished(null)} aria-label="Close"><Icon name="close" /></button>
+            <button className="plain" onClick={() => void act(() => api.openPublished(project))}>{t('Open the folder')}</button>
+            <button onClick={() => setPublished(null)} aria-label={t('Close')}><Icon name="close" /></button>
           </span>
         </div>
       )}
@@ -799,7 +801,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
           <div className="filter">
             <label className="search">
               <Icon name="search" />
-              <input ref={filterRef} type="search" value={query} onChange={e => filter(e.target.value, match, status)} placeholder="Filter headwords" aria-label="Filter headwords" aria-invalid={!!filterProblem} title="Ctrl+P" spellCheck={false}
+              <input ref={filterRef} type="search" value={query} onChange={e => filter(e.target.value, match, status)} placeholder={t('Filter headwords')} aria-label={t('Filter headwords')} aria-invalid={!!filterProblem} title="Ctrl+P" spellCheck={false}
               onKeyDown={e => {
                 if (e.key === 'ArrowDown') {
                   e.preventDefault();
@@ -807,92 +809,93 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
                 }
               }} />
             </label>
-            <select value={match} onChange={e => filter(query, e.target.value as Match, status)} aria-label="How headwords match" title={match === 'regex' ? 'Fits any part of a headword as it is written; ^ and $ are its start and end' : 'Upper and lower case and the like count as in the dictionary’s settings'}>
+            <select value={match} onChange={e => filter(query, e.target.value as Match, status)} aria-label={t('How headwords match')} title={match === 'regex' ? t('Fits any part of a headword as it is written; ^ and $ are its start and end') : t('Upper and lower case and the like count as in the dictionary’s settings')}>
               {(Object.keys(MATCHES) as Match[]).map(m => <option key={m} value={m}>{MATCHES[m]}</option>)}
             </select>
-            <select value={status ?? ''} onChange={e => filter(query, match, (e.target.value || null) as Status | null)} aria-label="Filter by status">
-              <option value="">Any status</option>
-              <option value="none">No status</option>
+            <select value={status ?? ''} onChange={e => filter(query, match, (e.target.value || null) as Status | null)} aria-label={t('Filter by status')}>
+              <option value="">{t('Any status')}</option>
+              <option value="none">{t('No status')}</option>
               {(['draft', 'needs-review', 'done'] as const).map(s => <option key={s} value={s}>{STATUS[s]}</option>)}
             </select>
             {filterProblem && <span className="bad" role="alert">{filterProblem}</span>}
           </div>
           <EntryList ref={listRef} project={project} view={view} filter={viewFilter} selected={picked?.uid ?? null} position={several?.at ?? picked?.position ?? null} chosen={several ? i => covers(several, i) : undefined} onSelect={pickRow} onAll={markAll} />
           {several && (
-            <footer className="marked" role="group" aria-label="Selected entries">
-              <span>{many.toLocaleString()} selected</span>
-              <select value="" disabled={!writable || !!job} aria-label="Status of the selected entries"
+            <footer className="marked" role="group" aria-label={t('Selected entries')}>
+              <span>{t('{n} selected', {n: many})}</span>
+              <select value="" disabled={!writable || !!job} aria-label={t('Status of the selected entries')}
                 onChange={e => {
                   const s = e.target.value as Status;
-                  void changeMarked('Setting the status', (rows, show, progress) => api.setStatusOf(project, rows, s, show, progress));
+                  void changeMarked(t('Setting the status'), (rows, show, progress) => api.setStatusOf(project, rows, s, show, progress));
                 }}>
-                <option value="" hidden>Set status</option>
-                <option value="none">No status</option>
+                <option value="" hidden>{t('Set status')}</option>
+                <option value="none">{t('No status')}</option>
                 {(['draft', 'needs-review', 'done'] as const).map(s => <option key={s} value={s}>{STATUS[s]}</option>)}
               </select>
               <button disabled={!writable}
                 onClick={() => {
                   setScope('selected');
                   show('replace');
-                }}>Replace…</button>
+                }}>{t('Replace…')}</button>
             </footer>
           )}
           <footer>
-            {view.total === state.entries ? `${state.entries.toLocaleString()} entries` : `${view.total.toLocaleString()} of ${state.entries.toLocaleString()} entries`}
-            {state.redirects > 0 && `, ${state.redirects.toLocaleString()} redirects`}
+            {shownOf(view.total === state.entries ? entries(state.entries) : t('{n} of {all} entries', {n: view.total, all: state.entries}), state.redirects)}
           </footer>
         </aside>
         <div className="tabs" role="tablist">
-          {(Object.keys(TABS) as Tab[]).filter(t => (t !== 'compare' || comparison) && (t !== 'shared' || sharing)).map(t => (
-            <button key={t} role="tab" aria-selected={tab === t} onClick={() => openTab(t)}>
-              {TABS[t]}
-              {(t === 'entry' ? entryDirty : t === 'templates' ? partsDirty.length > 0 : t === 'settings' && settingsDirty) && <span className="dot" role="img" aria-label="Not saved" title="Not saved" />}
+          {(Object.keys(TABS) as Tab[]).filter(x => (x !== 'compare' || comparison) && (x !== 'shared' || sharing)).map(x => (
+            <button key={x} role="tab" aria-selected={tab === x} onClick={() => openTab(x)}>
+              {TABS[x]}
+              {(x === 'entry' ? entryDirty : x === 'templates' ? partsDirty.length > 0 : x === 'settings' && settingsDirty) && <span className="dot" role="img" aria-label={t('Not saved')} title={t('Not saved')} />}
             </button>
           ))}
         </div>
         <section className="editor" hidden={tab !== 'entry'}>
           {/* Monaco stays, also while no entry is open: starting it takes a moment. */}
           <div className="heading" hidden={!draft}>
-            <input value={draft?.headword ?? ''} onChange={e => edit({headword: e.target.value})} readOnly={!writable} aria-label="Headword" spellCheck={false} />
-            <button onClick={() => void startRename()} disabled={!writable || !!job} title="Also changes the links and redirects that lead to it">Rename…</button>
-            <select value={draft?.status ?? 'none'} onChange={e => edit({status: e.target.value as Status})} disabled={!writable} aria-label="Status">
-              <option value="none">No status</option>
+            <input value={draft?.headword ?? ''} onChange={e => edit({headword: e.target.value})} readOnly={!writable} aria-label={t('Headword')} spellCheck={false} />
+            <button onClick={() => void startRename()} disabled={!writable || !!job} title={t('Also changes the links and redirects that lead to it')}>{t('Rename…')}</button>
+            <select value={draft?.status ?? 'none'} onChange={e => edit({status: e.target.value as Status})} disabled={!writable} aria-label={t('Status')}>
+              <option value="none">{t('No status')}</option>
               {(['draft', 'needs-review', 'done'] as const).map(s => <option key={s} value={s}>{STATUS[s]}</option>)}
             </select>
           </div>
           <div className="state" hidden={!draft}>
-            <span className={entryDirty ? 'unsaved' : undefined}>{!writable ? 'Only to read' : entryDirty ? 'Not saved' : 'Saved'}</span>
+            <span className={entryDirty ? 'unsaved' : undefined}>{!writable ? t('Only to read') : entryDirty ? t('Not saved') : t('Saved')}</span>
             {entry && entry.siblings.length > 1 && (
               <span className="order">
-                {place + 1} of {entry.siblings.length}
-                <button onClick={() => move(-1)} disabled={!writable || place === 0} title="Show earlier among the entries of this headword" aria-label="Move up">↑</button>
-                <button onClick={() => move(1)} disabled={!writable || place === entry.siblings.length - 1} title="Show later among the entries of this headword" aria-label="Move down">↓</button>
+                {t('{n} of {all}', {n: place + 1, all: entry.siblings.length})}
+                <button onClick={() => move(-1)} disabled={!writable || place === 0} title={t('Show earlier among the entries of this headword')} aria-label={t('Move up')}>↑</button>
+                <button onClick={() => move(1)} disabled={!writable || place === entry.siblings.length - 1} title={t('Show later among the entries of this headword')} aria-label={t('Move down')}>↓</button>
               </span>
             )}
-            <button className="revert" onClick={() => entry && showEntry(entry, picked?.position ?? null)} disabled={!entryDirty}><Icon name="undo" />Revert</button>
+            <button className="revert" onClick={() => entry && showEntry(entry, picked?.position ?? null)} disabled={!entryDirty}><Icon name="undo" />{t('Revert')}</button>
           </div>
           <div className="text" hidden={!draft}>
             <TextEditor doc={doc} content={state.content} readOnly={!writable} onChange={(text, of) => of === docRef.current && edit({text})} />
           </div>
-          {!draft && <p className="empty">{state.entries ? 'Choose an entry from the list.' : 'This dictionary has no entries yet.'}</p>}
+          {!draft && <p className="empty">{state.entries ? t('Choose an entry from the list.') : t('This dictionary has no entries yet.')}</p>}
         </section>
         {visited.has('templates') && (
           <section className="editor" hidden={tab !== 'templates'}>
             <div className="heading">
-              <select value={part} onChange={e => showPart(e.target.value)} aria-label="Template">
+              <select value={part} onChange={e => showPart(e.target.value)} aria-label={t('Template')}>
                 {Object.entries(PARTS).map(([p, where]) => <option key={p} value={p}>{where}{partsDirty.includes(p) ? ' •' : ''}</option>)}
               </select>
-              {partsDirty.includes(part) && <span className="unsaved">Not saved</span>}
-              <button onClick={revertPart} title="Reads the file again">Revert</button>
-              <button onClick={() => void findShared()} disabled={!writable || !!job || !state.content.startsWith('html')} title={state.content.startsWith('html') ? 'Styles, scripts and tags that entries have in common at their start and end, to move them here' : 'Only for dictionaries in HTML'}>Find shared parts…</button>
+              {partsDirty.includes(part) && <span className="unsaved">{t('Not saved')}</span>}
+              <button onClick={revertPart} title={t('Reads the file again')}>{t('Revert')}</button>
+              <button onClick={() => void findShared()} disabled={!writable || !!job || !state.content.startsWith('html')} title={state.content.startsWith('html') ? t('Styles, scripts and tags that entries have in common at their start and end, to move them here') : t('Only for dictionaries in HTML')}>{t('Find shared parts…')}</button>
             </div>
-            <p className="hint">{part.startsWith('entry_') ? <><code>{'{{headword}}'}</code>, <code>{'{{entry_id}}'}</code>, <code>{'{{anchor}}'}</code> and <code>{'{{dict_title}}'}</code> are</> : <><code>{'{{dict_title}}'}</code> is</>} filled in. Ctrl+Z undoes typing here; the Undo button on other tabs is for entries, redirects and moved parts.</p>
+            <p className="hint">{part.startsWith('entry_')
+              ? tx('{a}, {b}, {c} and {d} are filled in. Ctrl+Z undoes typing here; the Undo button on other tabs is for entries, redirects and moved parts.', {a: <code>{'{{headword}}'}</code>, b: <code>{'{{entry_id}}'}</code>, c: <code>{'{{anchor}}'}</code>, d: <code>{'{{dict_title}}'}</code>})
+              : tx('{a} is filled in. Ctrl+Z undoes typing here; the Undo button on other tabs is for entries, redirects and moved parts.', {a: <code>{'{{dict_title}}'}</code>})}</p>
             <div className="text">{part in templates && <TextEditor doc={partDoc} content="html" readOnly={!writable} onChange={(text, of) => of === partDocRef.current && setTexts({...textsRef.current, [partRef.current]: text})} />}</div>
           </section>
         )}
         <section className="side" hidden={!editing}>
           {draft && <Preview id={draft.uid} make={makePage} place={aim} onLink={link => follow(link)} />}
-          {!draft && tab === 'templates' && <p className="empty">Add an entry to see the templates with it.</p>}
+          {!draft && tab === 'templates' && <p className="empty">{t('Add an entry to see the templates with it.')}</p>}
         </section>
         {panel('redirects', <Redirects project={project} active={tab === 'redirects'} writable={writable} revision={state.revision} query={redirectQuery} onQuery={setRedirectQuery} current={entry} change={change} onFollow={followRedirect} />)}
         {panel('replace', (

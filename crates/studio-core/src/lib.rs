@@ -27,7 +27,7 @@ pub use odix_project::layout::format as format_html;
 pub use jobs::{Cancel, JobProgress, Reporter};
 pub use list::{ListView, Match, Row};
 pub use media::{LibraryEntry, LibraryFolder, LibraryUse, Media, MediaFile, MediaFiles, MediaSource};
-pub use phone::{phone_addresses, PhoneAddress, PhoneView, QrCode};
+pub use phone::{phone_addresses, PhoneAddress, PhoneTexts, PhoneView, QrCode};
 pub use preview::{Preview, CLICKS, PREVIEW_CSP};
 pub use project::{Changed, CheckResult, DeadLink, Draft, EntryDetail, Generation, LinkedTo, OpenProject, MissingFile, ProjectState, PublishCheck, PublishChoices, SnapshotInfo, Status, TemplateText};
 pub use redirects::{RedirectRow, RedirectTarget, RedirectView};
@@ -96,6 +96,7 @@ mod bindings {
         add(crate::PublishChoices::decl());
         add(crate::PublishCheck::decl());
         add(crate::PhoneAddress::decl());
+        add(crate::PhoneTexts::decl());
         add(crate::QrCode::decl());
         add(crate::PhoneView::decl());
         add(crate::ProjectItem::decl());

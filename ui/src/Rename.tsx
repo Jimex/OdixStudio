@@ -2,6 +2,7 @@
 import {useEffect, useState} from 'react';
 import {api, failure} from './api';
 import {Dialog} from './dialogs';
+import {join, t} from './i18n';
 import type {EntryDetail, LinksView} from './types';
 import {entries, leading} from './words';
 
@@ -36,26 +37,26 @@ export function RenameDialog({project, entry, typed, onRename, onClose}: {
   const follow = !!lead && (chosen ?? !others);
   const to = headword.trim();
   return (
-    <Dialog title={`Rename “${entry.headword}”`} action="Rename" ready={!!to && to !== entry.headword && (!!links || !!problem)} onSubmit={() => onRename(to, all, follow)} onClose={onClose}>
+    <Dialog title={t('Rename “{headword}”', {headword: entry.headword})} action={t('Rename')} ready={!!to && to !== entry.headword && (!!links || !!problem)} onSubmit={() => onRename(to, all, follow)} onClose={onClose}>
       <label>
-        New headword
+        {t('New headword')}
         <input value={headword} onChange={e => setHeadword(e.target.value)} onFocus={e => e.target.select()} spellCheck={false} autoFocus />
       </label>
       {same > 1 && (
         <label className="check">
           <input type="checkbox" checked={all} onChange={e => setAll(e.target.checked)} />
-          All {entries(same)} with this headword
+          {t('All {entries} with this headword', {entries: entries(same)})}
         </label>
       )}
       <label className="check">
         <input type="checkbox" checked={follow} disabled={!lead} onChange={e => setFollow(e.target.checked)} />
-        Change the links and redirects that lead to it
+        {t('Change the links and redirects that lead to it')}
       </label>
       <p className="hint" role="status">
-        {problem ? `They couldn’t be counted: ${problem}` : !links ? 'Counting them…' : !lead ? 'Nothing leads to it.' : `${lead}.`}
+        {problem ? t('They couldn’t be counted: {problem}', {problem}) : !links ? t('Counting them…') : !lead ? t('Nothing leads to it.') : t('{text}.', {text: lead})}
       </p>
-      {others && lead && <p className="hint">{links.is_redirect ? 'A redirect has this headword as its key too' : 'Other entries have this headword too, perhaps in another spelling'}, so the links still lead somewhere if they stay.</p>}
-      {links && links.templates.length > 0 && <p className="hint">Templates with links to it aren’t changed: {links.templates.join(', ')}.</p>}
+      {others && lead && <p className="hint">{links.is_redirect ? t('A redirect has this headword as its key too, so the links still lead somewhere if they stay.') : t('Other entries have this headword too, perhaps in another spelling, so the links still lead somewhere if they stay.')}</p>}
+      {links && links.templates.length > 0 && <p className="hint">{t('Templates with links to it aren’t changed: {names}.', {names: join(links.templates)})}</p>}
     </Dialog>
   );
 }

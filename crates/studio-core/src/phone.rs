@@ -16,7 +16,7 @@ use std::time::Duration;
 use odix_core::{Extension, HostPage};
 use odix_project::{Error, Result, Uuid};
 use qrcodegen::{QrCode as Code, QrCodeEcc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::preview::{host_page, Preview, PREVIEW_CSP};
@@ -48,7 +48,7 @@ const DARK_STYLE: &str = "<style>html,body{background-color:rgba(0,0,0,0)!import
 /// of a real tap, which is a few seconds, and for three pages at most: otherwise scripts could walk
 /// through the whole dictionary after one tap.
 const SHELL: &str = r#"<!doctype html>
-<html lang="en">
+<html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ODIX Studio preview</title>
@@ -60,9 +60,10 @@ iframe{position:fixed;inset:0;width:100%;height:100%;border:0}
 p{position:fixed;z-index:1;inset:auto 0 0;margin:0;padding:10px;background:#333;color:#fff}
 p:empty{display:none}
 </style>
-<p role="status">Waiting for ODIX Studio…</p>
+<p role="status"></p>
 <script nonce="{nonce}">
-const bar=document.querySelector('p'),places=new Map();
+const texts={texts},bar=document.querySelector('p'),places=new Map();
+document.documentElement.lang=texts.language;bar.textContent=texts.waiting;
 let shown,next,wanted,editor,turn=0,links=0,asking=false,late;
 const say=t=>{clearTimeout(late);bar.textContent=t};
 const mention=t=>{say(t);late=setTimeout(say,3000,'')};
@@ -88,7 +89,7 @@ async function follow(link,again){
   const mine=++turn,hex=[...new TextEncoder().encode(link)].map(b=>b.toString(16).padStart(2,'0')).join('');
   const page=await fetch('entry/'+hex).then(r=>r.ok?r.json():null,()=>null);
   if(mine!==turn)return;
-  if(!page){asking=false;return mention('This word has no entry.')}
+  if(!page){asking=false;return mention(texts.no_entry)}
   if(!again)history.pushState({link},'');
   // Going back leads to where the page was left.
   else if(places.has(page.entry))page.anchor=null;
@@ -107,16 +108,16 @@ addEventListener('popstate',e=>{
 const events=new EventSource('events');
 events.onmessage=e=>{
   const page=JSON.parse(e.data),same=editor&&editor.n===page.n;
-  if(!page.path){editor=page;return say('Open an entry in ODIX Studio.')}
+  if(!page.path){editor=page;return say(texts.nothing_open)}
   say('');
   // After a lost connection it is told again what it knows, and may show another entry by now.
   if(same)return;
   editor=page;turn++;show(page);
 };
-const over=()=>{events.close();say('The preview was stopped in ODIX Studio.')};
+const over=()=>{events.close();say(texts.stopped)};
 events.addEventListener('stop',over);
 // Refused, not out of reach: a later preview has other keys.
-events.onerror=()=>events.readyState===2?over():say('No connection to ODIX Studio. Trying again…');
+events.onerror=()=>events.readyState===2?over():say(texts.lost);
 </script>
 "#;
 
@@ -126,6 +127,25 @@ pub struct PhoneAddress {
     #[ts(type = "string")]
     pub ip: IpAddr,
     pub name: String,
+}
+
+/// What the page on the phone says itself, in the language of Studio's interface.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
+pub struct PhoneTexts {
+    /// Its tag, such as `zh-Hans`.
+    pub language: String,
+    pub waiting: String,
+    pub no_entry: String,
+    pub nothing_open: String,
+    pub stopped: String,
+    pub lost: String,
+}
+
+impl PhoneTexts {
+    /// To stand in a script, which only its own end tag could end.
+    fn script(&self) -> String {
+        serde_json::to_string(self).expect("texts are always JSON").replace('<', "\\u003c")
+    }
 }
 
 /// The preview on a phone while it is on.
@@ -153,9 +173,9 @@ pub struct QrCode {
 impl Studio {
     /// Turns the preview on a phone on, for the network in which this computer has the address `ip`,
     /// or without one for a phone on a cable. If it was on, it starts anew with other keys.
-    pub fn start_phone(&self, ip: Option<IpAddr>, dark: bool, in_view: Option<Uuid>) -> Result<PhoneView> {
+    pub fn start_phone(&self, ip: Option<IpAddr>, dark: bool, in_view: Option<Uuid>, texts: &PhoneTexts) -> Result<PhoneView> {
         self.stop_phone();
-        let phone = Phone::start(ip, dark)?;
+        let phone = Phone::start(ip, dark, texts)?;
         phone.follow(in_view.and_then(|id| self.opened(id)).as_ref());
         let view = phone.view();
         *locked(&self.phone) = Some(phone);
@@ -208,6 +228,8 @@ struct Shared {
     /// In the address the phone opens, and in that of the dictionary's page.
     shell_key: String,
     page_key: String,
+    /// The outer page, but for what is new each time.
+    shell: String,
     now: Mutex<Now>,
     changed: Condvar,
     stopped: AtomicBool,
@@ -236,7 +258,7 @@ impl Now {
 }
 
 impl Phone {
-    pub fn start(ip: Option<IpAddr>, dark: bool) -> Result<Phone> {
+    pub fn start(ip: Option<IpAddr>, dark: bool, texts: &PhoneTexts) -> Result<Phone> {
         let at = ip.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
         let failed = |e| Error::Io(format!("the address {at}").into(), e);
         let listener = TcpListener::bind((at, 0)).map_err(failed)?;
@@ -244,6 +266,7 @@ impl Phone {
         let shared = Arc::new(Shared {
             shell_key: key()?,
             page_key: key()?,
+            shell: SHELL.replace("{texts}", &texts.script()),
             now: Mutex::new(Now { dark, ..Now::default() }),
             changed: Condvar::new(),
             stopped: AtomicBool::new(false),
@@ -457,7 +480,7 @@ impl Shared {
             let Ok(nonce) = key() else { return Answer::nothing() };
             let own = format!("http://{}", r.host);
             let policy = format!("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; connect-src {own}/{}/; frame-src {own}/{}/; frame-ancestors 'none'; form-action 'none'; base-uri 'none'", self.shell_key, self.page_key);
-            return Answer { status: "200 OK", content_type: "text/html; charset=utf-8", policy, body: SHELL.replace("{nonce}", &nonce).into_bytes(), range: None };
+            return Answer { status: "200 OK", content_type: "text/html; charset=utf-8", policy, body: self.shell.replace("{nonce}", &nonce).into_bytes(), range: None };
         }
         if let Some(link) = self.after_key(path, &self.shell_key).and_then(|p| p.strip_prefix("entry/")).and_then(unhex) {
             let page = self.linked(&link).unwrap_or(serde_json::Value::Null);

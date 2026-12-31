@@ -31,7 +31,8 @@ ODIX Studio is one file, `odix-studio.exe`, and needs no installation. Get it fr
 
 - **Windows, 64-bit.** It uses Microsoft's WebView2, which Windows 11 has. On a computer without it, install the WebView2 Runtime from Microsoft first.
 - **Windows may warn you** when you start it for the first time, because the program isn't signed. If you downloaded it from the page above, choose **More info**, then **Run anyway**.
-- **The interface is in English.** Light or dark follows the setting of Windows.
+- **The interface** is in English, Simplified Chinese (简体中文) or Traditional Chinese (繁體中文). At first it follows the language of Windows. You can change it at the top right of the first page, or with **Language…** in the **File** menu. Studio remembers your choice, and saves what you are editing before it changes. Your dictionaries stay as they are.
+- **Light or dark** follows the setting of Windows.
 
 ![The first page](images/welcome.png)
 
@@ -133,6 +134,7 @@ A redirect leads from one word to an entry: whoever looks up *kitty* gets *cat*.
 
 - If several entries have the target headword, all of them are shown. To lead to one of them only, open it in the editor and tick **Only the entry “…” that is open in the editor**.
 - **Anchor** leads to a part of the entry: enter the `id` of an element in the entry's HTML, such as `noun` for `<div id="noun">`. The list shows it as **#noun**. Leave it empty to lead to the start. If the entry has no such element, it opens at its start; the [check](#check) can list these redirects. **Show entry** opens the entry and scrolls the preview to that part.
+- In the picture, *kitten* leads to the part of *cat* about young cats.
 - **leads nowhere** marks a redirect whose target no entry has. A build leaves it out.
 
 ## Find and replace
@@ -207,7 +209,7 @@ Only for dictionaries in MDict's compact HTML. An entry contains markers such as
 - **Accents:** if they are left out, *cafe* finds *café*.
 - **Characters to leave out:** with `-`, *e-mail* and *email* are the same word.
 
-### Building
+### Builds
 
 **Name of the files** is the name of the `.odix` file. There are two build profiles:
 

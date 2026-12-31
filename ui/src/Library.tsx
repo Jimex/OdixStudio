@@ -2,8 +2,10 @@
 import {useEffect, useRef, useState} from 'react';
 import {api, failure} from './api';
 import {Dialog} from './dialogs';
+import {said, t} from './i18n';
 import {copyInto, FileList} from './Media';
 import type {LibraryFolder, LibraryUse, LibraryView, MediaFiles} from './types';
+import {files as countFiles} from './words';
 
 /** A library of the Solution. What is changed here reaches every project that uses it. */
 export function LibraryPage({library, titleOf, onOpen, onChange}: {library: string; titleOf: (project: string) => string; onOpen: (project: string) => void; onChange: () => void}) {
@@ -47,24 +49,24 @@ export function LibraryPage({library, titleOf, onOpen, onChange}: {library: stri
       if (await copyInto(source, (chosen, replace) => api.addLibraryFiles(library, source, chosen, replace))) onChange();
     });
   return (
-    <section className="library-page scroll" aria-label="Library">
+    <section className="library-page scroll" aria-label={t('Library')}>
       {view && <h1>{view.name}</h1>}
       {problem && <div className="notice error" role="alert">{problem}</div>}
       {view && (
         <>
-          <p className="hint">A shared library. Projects use its files as they are when they are built, so a change here reaches all of them with their next build.<br /><code>{view.path}</code></p>
-          <h2>Used by</h2>
-          <div className="table" aria-label="Projects that use the library">
+          <p className="hint">{t('A shared library. Projects use its files as they are when they are built, so a change here reaches all of them with their next build.')}<br /><code>{view.path}</code></p>
+          <h2>{t('Used by')}</h2>
+          <div className="table" aria-label={t('Projects that use the library')}>
             {view.used_by.map(id => <button key={id} className="line" onClick={() => onOpen(id)}>{titleOf(id)}</button>)}
-            {view.used_by.length === 0 && <p className="empty">No project of this Solution uses it yet. Add it on the Media tab of a project.</p>}
+            {view.used_by.length === 0 && <p className="empty">{t('No project of this Solution uses it yet. Add it on the Media tab of a project.')}</p>}
           </div>
-          <h2>Files</h2>
-          <div className="table" aria-label="Media sources">
+          <h2>{t('Files')}</h2>
+          <div className="table" aria-label={t('Media sources')}>
             {view.sources.map(s => (
               <div key={s.path} className="line">
-                <span className="grow"><b>{s.path}</b> <span className="quiet">{s.is_zip ? 'ZIP' : 'folder'}, {s.files.toLocaleString()} {s.files === 1 ? 'file' : 'files'}</span>{s.problem && <span className="bad"> {s.problem}</span>}</span>
-                {!s.is_zip && <button onClick={() => void addFiles(s.path)}>Add files…</button>}
-                {!s.is_zip && <button onClick={() => void act(() => api.openLibraryFolder(library, s.path))}>Open folder</button>}
+                <span className="grow"><b>{s.path}</b> <span className="quiet">{t('{kind}, {files}', {kind: s.is_zip ? 'ZIP' : t('folder'), files: countFiles(s.files)})}</span>{s.problem && <span className="bad"> {said(s.problem)}</span>}</span>
+                {!s.is_zip && <button onClick={() => void addFiles(s.path)}>{t('Add files…')}</button>}
+                {!s.is_zip && <button onClick={() => void act(() => api.openLibraryFolder(library, s.path))}>{t('Open folder')}</button>}
               </div>
             ))}
           </div>
@@ -120,24 +122,24 @@ export function ChooseFiles({project, library, name, onChoose, onClose}: {projec
         return (
           <div key={e.path}>
             <div className="choice">
-              {isFolder ? <button type="button" onClick={() => toggle(e.path)} aria-label={`Show ${e.path}`} aria-expanded={open.has(e.path)}>{open.has(e.path) ? '▾' : '▸'}</button> : <span />}
+              {isFolder ? <button type="button" onClick={() => toggle(e.path)} aria-label={t('Show {name}', {name: e.path})} aria-expanded={open.has(e.path)}>{open.has(e.path) ? '▾' : '▸'}</button> : <span />}
               {box(e.path, e.path.slice(folder.length))}
-              {isFolder && <span className="quiet">{e.files.toLocaleString()} {e.files === 1 ? 'file' : 'files'}</span>}
+              {isFolder && <span className="quiet">{countFiles(e.files)}</span>}
             </div>
             {open.has(e.path) && level(e.path)}
           </div>
         );
       })}
-      {!!folders[folder]?.more && <p className="hint">and {folders[folder].more.toLocaleString()} more, which can only be taken with their folder</p>}
+      {!!folders[folder]?.more && <p className="hint">{t('and {n} more, which can only be taken with their folder', {n: folders[folder].more})}</p>}
     </div>
   );
   return (
-    <Dialog title={`Files from “${name}”`} action="Save" ready={all || picked.size > 0} onSubmit={() => onChoose(all ? null : [...picked].filter(p => !covered(p)).sort())} onClose={onClose}>
-      <label className="check"><input type="radio" checked={all} onChange={() => setAll(true)} /> Take all files, also those that are added later</label>
-      <label className="check"><input type="radio" checked={!all} onChange={() => setAll(false)} /> Take only these files and folders:</label>
+    <Dialog title={t('Files from “{name}”', {name})} action={t('Save')} ready={all || picked.size > 0} onSubmit={() => onChoose(all ? null : [...picked].filter(p => !covered(p)).sort())} onClose={onClose}>
+      <label className="check"><input type="radio" checked={all} onChange={() => setAll(true)} /> {t('Take all files, also those that are added later')}</label>
+      <label className="check"><input type="radio" checked={!all} onChange={() => setAll(false)} /> {t('Take only these files and folders:')}</label>
       {problem && <p className="bad" role="alert">{problem}</p>}
-      <fieldset className="marks choices" disabled={all} aria-label="Files to take">
-        {library.nothing.map(p => <div key={p} className="choice"><span />{box(p, p)}<span className="bad">not in the library</span></div>)}
+      <fieldset className="marks choices" disabled={all} aria-label={t('Files to take')}>
+        {library.nothing.map(p => <div key={p} className="choice"><span />{box(p, p)}<span className="bad">{t('not in the library')}</span></div>)}
         {level('')}
       </fieldset>
     </Dialog>

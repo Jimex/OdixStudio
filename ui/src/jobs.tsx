@@ -1,17 +1,18 @@
 // Long jobs: progress, cancelling and what to say about them.
 import {useCallback, useEffect, useState} from 'react';
 import {api, type Job} from './api';
+import {num, t} from './i18n';
 import type {JobProgress} from './types';
 
 const PHASES: Record<string, string> = {
-  read: 'Reading entries',
-  keys: 'Indexing headwords',
-  fullText: 'Indexing text',
-  train: 'Preparing compression',
-  compress: 'Compressing',
-  write: 'Writing',
-  resources: 'Packing media',
-  verify: 'Checking the result',
+  read: t('Reading entries'),
+  keys: t('Indexing headwords'),
+  fullText: t('Indexing text'),
+  train: t('Preparing compression'),
+  compress: t('Compressing'),
+  write: t('Writing'),
+  resources: t('Packing media'),
+  verify: t('Checking the result'),
 };
 
 export interface Running {
@@ -49,10 +50,10 @@ export function JobBar({job}: {job: Running}) {
   const part = p?.total ? p.done / p.total : undefined;
   return (
     <div className="job" role="status">
-      <span>{job.title}{p && `: ${PHASES[p.phase] ?? 'Working'}`}</span>
+      <span>{p ? t('{title}: {phase}', {title: job.title, phase: PHASES[p.phase] ?? t('Working')}) : job.title}</span>
       <progress value={part} max={1} />
-      <span className="count">{p && p.done > 0 && (p.total ? `${p.done.toLocaleString()} of ${p.total.toLocaleString()}` : p.done.toLocaleString())}</span>
-      <button onClick={() => void api.cancel(job.id)}>Cancel</button>
+      <span className="count">{p && p.done > 0 && (p.total ? t('{n} of {all}', {n: p.done, all: p.total}) : num(p.done))}</span>
+      <button onClick={() => void api.cancel(job.id)}>{t('Cancel')}</button>
     </div>
   );
 }

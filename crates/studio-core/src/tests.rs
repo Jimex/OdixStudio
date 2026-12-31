@@ -1403,6 +1403,11 @@ fn ask(port: u16, request: &str) -> (String, Vec<u8>) {
     (String::from_utf8(all).unwrap(), body)
 }
 
+fn phone_texts() -> crate::PhoneTexts {
+    let [waiting, no_entry, nothing_open, stopped, lost] = ["</script>", "none", "open", "stopped", "lost"].map(str::to_owned);
+    crate::PhoneTexts { language: "en".into(), waiting, no_entry, nothing_open, stopped, lost }
+}
+
 fn get(port: u16, path: &str, more: &str) -> (String, String) {
     let (head, body) = ask(port, &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n{more}\r\n"));
     (head, String::from_utf8(body).unwrap())
@@ -1459,7 +1464,7 @@ fn a_phone_is_shown_the_entry_in_the_editor_and_nothing_else() {
     // Before it is on, a preview tells nobody.
     show("nobody looks");
     assert_eq!(studio.phone(), None);
-    let view = studio.start_phone(None, false, None).unwrap();
+    let view = studio.start_phone(None, false, None, &phone_texts()).unwrap();
     assert_eq!(studio.phone().as_ref(), Some(&view));
     assert_eq!((view.ip, view.dark, view.phones), (None, false, 0));
     let (port, url) = (view.port, view.url);
@@ -1470,7 +1475,9 @@ fn a_phone_is_shown_the_entry_in_the_editor_and_nothing_else() {
     let (head, body) = get(port, &shell, "");
     assert!(head.starts_with("HTTP/1.1 200 OK\r\n") && head.contains("frame-ancestors 'none'") && head.contains("Referrer-Policy: no-referrer"), "{head}");
     let nonce = head.split("'nonce-").nth(1).unwrap().split('\'').next().unwrap();
-    assert!(body.contains(&format!("<script nonce=\"{nonce}\">")) && !body.contains("{nonce}"));
+    assert!(body.contains(&format!("<script nonce=\"{nonce}\">")) && !body.contains("{nonce}") && !body.contains("{texts}"));
+    // A text can't end the script.
+    assert!(body.contains(r#""waiting":"\u003c/script>""#));
     assert_ne!(get(port, &shell, "").0, head, "the nonce is new each time");
     let mut events = Events::open(port, &shell);
     assert_eq!(events.next().unwrap(), serde_json::json!({"n": 0, "path": null, "entry": null, "dark": false}));
@@ -1604,7 +1611,7 @@ fn a_phone_is_shown_the_entry_in_the_editor_and_nothing_else() {
     assert!(events.next().is_none() && at.elapsed() < std::time::Duration::from_secs(3));
     assert!(std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), std::time::Duration::from_secs(3)).is_err());
     // The next time all keys are others.
-    let again = studio.start_phone(None, true, Some(id)).unwrap();
+    let again = studio.start_phone(None, true, Some(id), &phone_texts()).unwrap();
     assert!(again.dark && !again.url.contains(outer) && studio.phone().is_some());
 }
 
@@ -1612,7 +1619,7 @@ fn a_phone_is_shown_the_entry_in_the_editor_and_nothing_else() {
 #[test]
 fn the_qr_code_is_drawn_as_it_was_made() {
     let studio = Studio::default();
-    let view = studio.start_phone(None, false, None).unwrap();
+    let view = studio.start_phone(None, false, None, &phone_texts()).unwrap();
     let code = qrcodegen::QrCode::encode_text(&view.url, qrcodegen::QrCodeEcc::Medium).unwrap();
     let mut drawn = vec![vec![false; code.size() as usize]; code.size() as usize];
     for run in view.qr.path.split('M').skip(1) {

@@ -1,5 +1,6 @@
 // The Solution: its projects in their groups.
 import {Fragment, type KeyboardEvent, type PointerEvent, type ReactNode, useEffect, useRef, useState} from 'react';
+import {said, t} from './i18n';
 import {Icon} from './Icon';
 import {Menu, type MenuAt, type MenuItem} from './Menu';
 import type {ProjectItem, SolutionView} from './types';
@@ -97,24 +98,24 @@ export function Explorer({solution, current, status, busy, building, does}: {sol
   };
   const when = (ok: boolean, f: () => void) => (ok ? f : undefined);
   const itemsOf = (n: Node): MenuItem[] => {
-    const order = [{text: 'Move up', does: step(n, -1)}, {text: 'Move down', does: step(n, 1)}];
+    const order = [{text: t('Move up'), does: step(n, -1)}, {text: t('Move down'), does: step(n, 1)}];
     if (n.kind === 'group') {
       return [
-        {text: 'Add project or library…', does: when(!busy, () => does.addProjects(n.id))},
-        {text: 'New group in it…', does: when(!busy, () => does.newGroup(n.id))},
-        {text: 'Rename…', does: when(!busy, () => does.renameGroup(n.id))},
+        {text: t('Add project or library…'), does: when(!busy, () => does.addProjects(n.id))},
+        {text: t('New group in it…'), does: when(!busy, () => does.newGroup(n.id))},
+        {text: t('Rename…'), does: when(!busy, () => does.renameGroup(n.id))},
         ...order,
-        {text: 'Remove group, keep its projects', does: when(!busy, () => does.removeGroup(n.id))},
+        {text: t('Remove group, keep its projects'), does: when(!busy, () => does.removeGroup(n.id))},
       ];
     }
     const p = solution.projects.find(x => x.id === n.id)!;
     const free = !busy && !status[p.id]?.busy;
     return [
-      p.missing ? {text: 'Locate…', does: when(!busy, () => does.locate(p.id))} : {text: 'Open', does: when(!busy || p.open || p.library, () => does.open(p.id))},
-      ...(p.library ? [] : [{text: 'Close', does: when(free && p.open, () => does.close(p.id))}]),
+      p.missing ? {text: t('Locate…'), does: when(!busy, () => does.locate(p.id))} : {text: t('Open'), does: when(!busy || p.open || p.library, () => does.open(p.id))},
+      ...(p.library ? [] : [{text: t('Close'), does: when(free && p.open, () => does.close(p.id))}]),
       ...order,
-      {text: 'Move to group…', does: when(!busy && solution.groups.length > 0, () => does.chooseGroup(p.id))},
-      {text: 'Remove from Solution', does: when(free, () => does.remove(p.id))},
+      {text: t('Move to group…'), does: when(!busy && solution.groups.length > 0, () => does.chooseGroup(p.id))},
+      {text: t('Remove from Solution'), does: when(free, () => does.remove(p.id))},
     ];
   };
   const showMenu = (row: Element, items: MenuItem[], x?: number, y?: number) => {
@@ -195,7 +196,7 @@ export function Explorer({solution, current, status, busy, building, does}: {sol
           showMenu(e.currentTarget, itemsOf(n), e.clientX, e.clientY);
         }}>
         {content}
-        <button tabIndex={-1} aria-label={`Menu of ${name}`} onPointerDown={e => e.stopPropagation()} onClick={e => {
+        <button tabIndex={-1} aria-label={t('Menu of {name}', {name})} onPointerDown={e => e.stopPropagation()} onClick={e => {
           e.stopPropagation();
           showMenu(e.currentTarget, itemsOf(n));
         }}><Icon name="more" /></button>
@@ -204,14 +205,14 @@ export function Explorer({solution, current, status, busy, building, does}: {sol
   };
   const project = (p: ProjectItem, depth: number) => {
     const s = p.open ? status[p.id] : undefined;
-    return row({kind: 'project', id: p.id}, depth, p.title, p.problem ? `${p.problem}\n${p.path}` : p.path, `project${p.id === current ? ' current' : ''}${p.open || p.library ? '' : ' closed'}`, (
+    return row({kind: 'project', id: p.id}, depth, p.title, p.problem ? `${said(p.problem)}\n${p.path}` : p.path, `project${p.id === current ? ' current' : ''}${p.open || p.library ? '' : ' closed'}`, (
       <>
         <Icon name={p.library ? 'library' : 'book'} />
         <span className="name">{p.title}</span>
-        {p.library && !p.problem && <span className="mark">library</span>}
-        {p.problem && <span className="mark bad">unavailable</span>}
-        {s?.busy && <span className="mark">working</span>}
-        {s?.dirty && <span className="dot" role="img" aria-label="Not saved" title="Not saved" />}
+        {p.library && !p.problem && <span className="mark">{t('library')}</span>}
+        {p.problem && <span className="mark bad">{t('unavailable')}</span>}
+        {s?.busy && <span className="mark">{t('working')}</span>}
+        {s?.dirty && <span className="dot" role="img" aria-label={t('Not saved')} title={t('Not saved')} />}
       </>
     ));
   };
@@ -229,26 +230,26 @@ export function Explorer({solution, current, status, busy, building, does}: {sol
     </>
   );
   return (
-    <nav className="explorer" aria-label="Solution">
+    <nav className="explorer" aria-label={t('Solution')}>
       <div className="solution" title={solution.path ?? undefined}>
         <span className="name">{solution.name}</span>
-        <button aria-label="Add to the Solution" title="Add a project or a library" onClick={e => showMenu(e.currentTarget, [
-          {text: 'Add project or library…', does: when(!busy, () => does.addProjects(null))},
-          {text: 'New library…', does: when(!busy, does.newLibrary)},
+        <button aria-label={t('Add to the Solution')} title={t('Add a project or a library')} onClick={e => showMenu(e.currentTarget, [
+          {text: t('Add project or library…'), does: when(!busy, () => does.addProjects(null))},
+          {text: t('New library…'), does: when(!busy, does.newLibrary)},
         ])}><Icon name="plus" /></button>
-        <button aria-label="New group…" title="New group…" onClick={() => does.newGroup(null)} disabled={busy}><Icon name="group" /></button>
-        <button aria-label="Menu of the Solution" title="Rename or close the Solution" onClick={e => showMenu(e.currentTarget, [
-          {text: 'Rename…', does: when(!busy, does.renameSolution)},
-          {text: 'Close Solution', does: when(!busy, does.closeSolution)},
+        <button aria-label={t('New group…')} title={t('New group…')} onClick={() => does.newGroup(null)} disabled={busy}><Icon name="group" /></button>
+        <button aria-label={t('Menu of the Solution')} title={t('Rename or close the Solution')} onClick={e => showMenu(e.currentTarget, [
+          {text: t('Rename…'), does: when(!busy, does.renameSolution)},
+          {text: t('Close Solution'), does: when(!busy, does.closeSolution)},
         ])}><Icon name="more" /></button>
       </div>
-      <div className={`tree${drag ? ' dragging' : ''}${drag?.drop && !drag.drop.at ? ' drop-into' : ''}`} role="tree" aria-label="Projects" ref={tree} onPointerMove={moved} onPointerUp={up} onPointerCancel={cancelDrag}>
+      <div className={`tree${drag ? ' dragging' : ''}${drag?.drop && !drag.drop.at ? ' drop-into' : ''}`} role="tree" aria-label={t('Projects')} ref={tree} onPointerMove={moved} onPointerUp={up} onPointerCancel={cancelDrag}>
         {inside(null, 0)}
-        {!solution.projects.length && !solution.groups.length && <p className="hint">No projects yet. Add one with the + above, or make one with “New project…” or “Import…” in the File menu.</p>}
+        {!solution.projects.length && !solution.groups.length && <p className="hint">{t('No projects yet. Add one with the + above, or make one with “New project…” or “Import…” in the File menu.')}</p>}
       </div>
       <div className="all">
-        <button onClick={does.buildAll} disabled={busy || building || !marked} title={`Builds ${marked} of ${projects} projects with the profile “${solution.build_all.profile}”`}><Icon name="build" />Build All</button>
-        <button onClick={does.buildAllSettings} disabled={busy || !projects} aria-label="Settings of Build All" title="Settings of Build All"><Icon name="sliders" /></button>
+        <button onClick={does.buildAll} disabled={busy || building || !marked} title={t('Builds {n} of {all} projects with the profile “{profile}”', {n: marked, all: projects, profile: solution.build_all.profile})}><Icon name="build" />{t('Build All')}</button>
+        <button onClick={does.buildAllSettings} disabled={busy || !projects} aria-label={t('Settings of Build All')} title={t('Settings of Build All')}><Icon name="sliders" /></button>
       </div>
       {menu && <Menu at={menu} onClose={() => setMenu(null)} />}
     </nav>

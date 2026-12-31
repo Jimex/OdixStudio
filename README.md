@@ -2,7 +2,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-A desktop editor for dictionaries in the [ODIX format](https://github.com/Jimex/Odix). It works on dictionary projects (`.odixproj`), whose contract is `docs/project-format.md` in the ODIX repository. Windows only for now.
+A desktop editor for dictionaries in the [ODIX format](https://github.com/Jimex/Odix). It works on dictionary projects (`.odixproj`), whose contract is `docs/project-format.md` in the ODIX repository. Windows only for now. The interface is in English, Simplified Chinese and Traditional Chinese, and can be changed at any time.
 
 The [user manual](docs/manual.md) shows how to use it, with pictures.
 
@@ -60,7 +60,8 @@ npm --prefix ui run tauri dev                   # run it, with the interface rel
 npm --prefix ui run tauri build -- --no-bundle  # target/release/odix-studio.exe
 cargo test -p studio-core                       # also writes ui/src/types.ts
 cargo test -p odix-studio
+node tests/texts.mjs                            # are the translations complete?
 node tests/window/run.mjs target/release/odix-studio.exe
 ```
 
-`tests/window/run.mjs` opens twelve windows, and Edge in the background, for about 45 seconds; `PART=words`, `recovery`, `tabs`, `large`, `solution`, `library`, `compare`, `bulk`, `shared`, `styles`, `publish` or `phone` runs one part. It uses temporary folders and browser profiles of its own.
+`tests/window/run.mjs` opens thirteen windows, and Edge in the background, for about a minute; `PART=words`, `recovery`, `tabs`, `large`, `solution`, `library`, `compare`, `bulk`, `shared`, `styles`, `publish`, `phone` or `languages` runs one part. `PART=manual` takes the pictures of the manual; the top of the file says how. It uses temporary folders and browser profiles of its own.

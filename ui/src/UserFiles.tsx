@@ -2,9 +2,11 @@
 import {ask, open} from '@tauri-apps/plugin-dialog';
 import {type FormEvent, useEffect, useState} from 'react';
 import {api, failure} from './api';
+import {t} from './i18n';
 import {copyInto} from './Media';
 import {size} from './Snapshots';
 import type {UserFiles as Files} from './types';
+import {files} from './words';
 
 export function UserFiles({project, active, writable}: {project: string; active: boolean; writable: boolean}) {
   const [list, setList] = useState<Files | null>(null);
@@ -25,13 +27,13 @@ export function UserFiles({project, active, writable}: {project: string; active:
   }, [active, project]);
 
   const replace = async (name: string) => {
-    const from = await open({title: `Which file should take the place of ${name}?`});
+    const from = await open({title: t('Which file should take the place of {name}?', {name})});
     if (!from) return;
-    if (!(await ask(`Replace ${name}?\n\nWhat is in it now can\u2019t be brought back by Undo.`, {title: 'ODIX Studio', kind: 'warning', okLabel: 'Replace', cancelLabel: 'Cancel'}))) return;
+    if (!(await ask(t('Replace {name}?\n\nWhat is in it now can’t be brought back by Undo.', {name}), {title: 'ODIX Studio', kind: 'warning', okLabel: t('Replace'), cancelLabel: t('Cancel')}))) return;
     await api.replaceUserFile(project, name, from);
   };
   const remove = async (name: string) => {
-    if (await ask(`Delete ${name}?\n\nUndo can\u2019t bring it back.`, {title: 'ODIX Studio', kind: 'warning', okLabel: 'Delete', cancelLabel: 'Cancel'})) await api.removeUserFile(project, name);
+    if (await ask(t('Delete {name}?\n\nUndo can’t bring it back.', {name}), {title: 'ODIX Studio', kind: 'warning', okLabel: t('Delete'), cancelLabel: t('Cancel')})) await api.removeUserFile(project, name);
   };
   const rename = (e: FormEvent) => {
     e.preventDefault();
@@ -42,32 +44,32 @@ export function UserFiles({project, active, writable}: {project: string; active:
     });
   };
   return (
-    <section className="own-files" aria-label="Your own files">
-      <h2>Your own files</h2>
-      <p className="hint">A build puts these files into the dictionary, where your own app can read them. Other readers ignore them. Changes here are made at once; undo and snapshots don’t cover them.</p>
+    <section className="own-files" aria-label={t('Your own files')}>
+      <h2>{t('Your own files')}</h2>
+      <p className="hint">{t('A build puts these files into the dictionary, where your own app can read them. Other readers ignore them. Changes here are made at once; undo and snapshots don’t cover them.')}</p>
       {problem && <div className="notice error" role="alert">{problem}</div>}
       <div className="table">
         <div className="line">
-          <button onClick={() => void act(() => copyInto('your own files', (files, over) => api.addUserFiles(project, files, over)))} disabled={!writable}>Add files…</button>
-          <button onClick={() => void act(() => api.openUserFolder(project))}>Open folder</button>
+          <button onClick={() => void act(() => copyInto(t('your own files'), (chosen, over) => api.addUserFiles(project, chosen, over)))} disabled={!writable}>{t('Add files…')}</button>
+          <button onClick={() => void act(() => api.openUserFolder(project))}>{t('Open folder')}</button>
           <span className="grow" />
-          {!!list?.total && <span className="count">{list.total > list.files.length ? `The first ${list.files.length.toLocaleString()} of ${list.total.toLocaleString()} files` : `${list.total.toLocaleString()} ${list.total === 1 ? 'file' : 'files'}`}, {size(list.size)}</span>}
+          {!!list?.total && <span className="count">{list.total > list.files.length ? t('The first {n} of {all} files, {size}', {n: list.files.length, all: list.total, size: size(list.size)}) : t('{files}, {size}', {files: files(list.total), size: size(list.size)})}</span>}
         </div>
         {list?.files.map(f => (
           <div key={f.name} className="line">
             {renaming?.name === f.name ? (
               <form className="grow renaming" onSubmit={rename}>
-                <input autoFocus value={renaming.to} onChange={e => setRenaming({...renaming, to: e.target.value})} onKeyDown={e => e.key === 'Escape' && setRenaming(null)} spellCheck={false} aria-label={`New name of ${f.name}`} title="With / for folders" />
-                <button className="primary" disabled={!renaming.to.trim()}>Rename</button>
-                <button type="button" onClick={() => setRenaming(null)}>Cancel</button>
+                <input autoFocus value={renaming.to} onChange={e => setRenaming({...renaming, to: e.target.value})} onKeyDown={e => e.key === 'Escape' && setRenaming(null)} spellCheck={false} aria-label={t('New name of {name}', {name: f.name})} title={t('With / for folders')} />
+                <button className="primary" disabled={!renaming.to.trim()}>{t('Rename')}</button>
+                <button type="button" onClick={() => setRenaming(null)}>{t('Cancel')}</button>
               </form>
             ) : (
               <>
                 <span className="grow">{f.name}</span>
                 <span className="count">{size(f.size)}</span>
-                <button onClick={() => setRenaming({name: f.name, to: f.name})} disabled={!writable} aria-label={`Rename ${f.name}`}>Rename…</button>
-                <button onClick={() => void act(() => replace(f.name))} disabled={!writable} aria-label={`Replace ${f.name}`}>Replace…</button>
-                <button onClick={() => void act(() => remove(f.name))} disabled={!writable} aria-label={`Delete ${f.name}`}>Delete…</button>
+                <button onClick={() => setRenaming({name: f.name, to: f.name})} disabled={!writable} aria-label={t('Rename {name}', {name: f.name})}>{t('Rename…')}</button>
+                <button onClick={() => void act(() => replace(f.name))} disabled={!writable} aria-label={t('Replace {name}', {name: f.name})}>{t('Replace…')}</button>
+                <button onClick={() => void act(() => remove(f.name))} disabled={!writable} aria-label={t('Delete {name}', {name: f.name})}>{t('Delete…')}</button>
               </>
             )}
           </div>

@@ -3,8 +3,9 @@ import {ask, open, save as chooseFile} from '@tauri-apps/plugin-dialog';
 import {memo, type RefObject, useEffect, useRef, useState} from 'react';
 import {api, failure} from './api';
 import {BuildAllPanel, BuildAllSettings, type BuildRun} from './BuildAll';
-import {ChooseGroup, fileName, ImportProject, NameDialog, NewLibrary, NewProject, parent} from './dialogs';
+import {ChooseGroup, fileName, ImportProject, LanguageDialog, NameDialog, NewLibrary, NewProject, parent} from './dialogs';
 import {Explorer, type ExplorerActions, type Status} from './Explorer';
+import {chooseLanguage, join, type Language, language, LANGUAGES, said, say, t} from './i18n';
 import {Icon, type IconName} from './Icon';
 import {JobBar, useJob} from './jobs';
 import {LibraryPage} from './Library';
@@ -14,6 +15,7 @@ import {connected, PhoneDialog, usePhone} from './Phone';
 import {type ProjectHandle, ProjectPane} from './ProjectPane';
 import {Recover} from './Snapshots';
 import type {ListView, ProjectState, SnapshotInfo, SolutionView} from './types';
+import {entries, redirects} from './words';
 
 /** An open project that was looked at. It stays as it is while another one is in view. */
 interface Pane {
@@ -51,7 +53,8 @@ type Asked =
   | {kind: 'rename-group'; id: string; name: string}
   | {kind: 'rename-solution'; name: string}
   | {kind: 'choose-group'; project: string}
-  | {kind: 'build-all'};
+  | {kind: 'build-all'}
+  | {kind: 'language'};
 
 interface Hooks {
   handles: Map<string, ProjectHandle>;
@@ -107,7 +110,7 @@ export function App() {
   hooks.current.renamed = () => void refresh();
   hooks.current.status = (id, s) => setStatus({...statusRef.current, [id]: s});
 
-  const titleOf = (id: string) => solutionRef.current?.projects.find(p => p.id === id)?.title ?? 'A project';
+  const titleOf = (id: string) => solutionRef.current?.projects.find(p => p.id === id)?.title ?? t('A project');
   const fail = (e: unknown) => {
     const x = failure(e);
     if (x.code !== 'cancelled') setProblem(x.message);
@@ -130,7 +133,7 @@ export function App() {
   const leave = async (ids: string[]): Promise<boolean> => {
     const busy = ids.find(id => statusRef.current[id]?.busy);
     if (busy) {
-      setProblem(`“${titleOf(busy)}” is still working. Wait for it or cancel it first.`);
+      setProblem(t('“{title}” is still working. Wait for it or cancel it first.', {title: titleOf(busy)}));
       return false;
     }
     for (const id of ids) {
@@ -145,7 +148,7 @@ export function App() {
   /** The same for everything that is open. */
   const leaveAll = async () => {
     if (building.current) {
-      setProblem('Build All is still running. Wait for it or cancel it first.');
+      setProblem(t('Build All is still running. Wait for it or cancel it first.'));
       return false;
     }
     return leave(panesRef.current.map(p => p.id));
@@ -168,10 +171,10 @@ export function App() {
     const item = solutionRef.current?.projects.find(p => p.id === id);
     if (!item) return;
     if (!retried) setProblem(null);
-    if (item.missing) return setProblem(`${item.problem} If its folder was moved, choose “Locate…” in its menu.`);
+    if (item.missing) return setProblem(say([said(item.problem ?? ''), t('If its folder was moved, choose “Locate…” in its menu.')]));
     if (item.library) return setCurrent(id);
     try {
-      if (!item.open) setSolution(await run(`Opening “${item.title}”`, progress => api.openMember(id, progress)));
+      if (!item.open) setSolution(await run(t('Opening “{title}”', {title: item.title}), progress => api.openMember(id, progress)));
       const [state, list] = await Promise.all([api.state(id), api.list(id)]);
       if (panesRef.current.every(p => p.id !== id)) setPanes([...panesRef.current, {id, state, list, key: ++openings}]);
       setCurrent(id);
@@ -200,14 +203,14 @@ export function App() {
   const openPath = (path: string) =>
     enter(async () => {
       if (isSolution(path)) return {solution: await api.openSolution(path)};
-      const solution = await run('Opening', progress => api.openProject(path, progress));
+      const solution = await run(t('Opening'), progress => api.openProject(path, progress));
       return {solution, project: solution.projects[0].id};
     }, path);
   const recover = async (d: NonNullable<typeof damaged>, name: string) => {
     clear();
     try {
       const aside = await api.recoverProject(d.path, name);
-      setNotes([`The project was put back from a snapshot. The damaged files are in ${aside}.`]);
+      setNotes([t('The project was put back from a snapshot. The damaged files are in {folder}.', {folder: aside})]);
       // The manifest may be another one now.
       if (solutionRef.current) await refresh();
       await d.retry();
@@ -283,8 +286,10 @@ export function App() {
       for (const [id, h] of [...hooks.current.handles]) if (!(await h.save())) stuck.push(id);
       if (!stuck.length) return;
       setCurrent(stuck[0]);
-      const what = solutionRef.current?.path ? `What you are editing in ${stuck.map(id => `“${titleOf(id)}”`).join(', ')}` : 'What you are editing';
-      const leave = await ask(`${what} can’t be saved. Close anyway? Studio will offer you the texts of entries and templates the next time you open the project.`, {title: 'ODIX Studio', kind: 'warning', okLabel: 'Close anyway', cancelLabel: 'Keep editing'});
+      const what = solutionRef.current?.path
+        ? t('What you are editing in {projects} can’t be saved. Close anyway? Studio will offer you the texts of entries and templates the next time you open the project.', {projects: join(stuck.map(id => t('“{title}”', {title: titleOf(id)})))})
+        : t('What you are editing can’t be saved. Close anyway? Studio will offer you the texts of entries and templates the next time you open the project.');
+      const leave = await ask(what, {title: 'ODIX Studio', kind: 'warning', okLabel: t('Close anyway'), cancelLabel: t('Keep editing')});
       if (!leave) e.preventDefault();
     });
     return () => {
@@ -294,18 +299,18 @@ export function App() {
   }, []);
 
   const choose = async () => {
-    const path = await open({title: 'Open a Solution or a project', filters: [{name: 'ODIX Solution or project', extensions: ['odixsln', 'odixproj']}]});
+    const path = await open({title: t('Open a Solution or a project'), filters: [{name: t('ODIX Solution or project'), extensions: ['odixsln', 'odixproj']}]});
     if (path) await openPath(path);
   };
   const chooseSources = async () => {
-    const sources = await open({title: 'Import a dictionary', multiple: true, filters: [{name: 'MDict dictionary or source text', extensions: ['mdx', 'txt']}]});
+    const sources = await open({title: t('Import a dictionary'), multiple: true, filters: [{name: t('MDict dictionary or source text'), extensions: ['mdx', 'txt']}]});
     if (sources?.length) setAsked({kind: 'import', sources});
   };
   /** Makes a Solution, with the project that is open alone in it. */
   const newSolution = async () => {
     const s = solutionRef.current;
     const lone = s && !s.path ? s.projects[0] : undefined;
-    const path = await chooseFile({title: 'Where should the Solution’s file go?', defaultPath: lone ? `${parent(parent(lone.path))}\\${fileName(lone.title) || 'Solution'}.odixsln` : 'Solution.odixsln', filters: [{name: 'ODIX Solution', extensions: ['odixsln']}]});
+    const path = await chooseFile({title: t('Where should the Solution’s file go?'), defaultPath: lone ? `${parent(parent(lone.path))}\\${fileName(lone.title) || t('Solution')}.odixsln` : 'Solution.odixsln', filters: [{name: t('ODIX Solution'), extensions: ['odixsln']}]});
     if (!path) return;
     clear();
     if (lone) await alter(() => api.saveSolution(path));
@@ -336,7 +341,7 @@ export function App() {
       const {projects, build_all: {profile}} = solutionRef.current!;
       const waiting = projects.filter(p => p.build_all).map(p => ({project: p.id, title: p.title, path: p.path, state: 'waiting' as const, built: null, problem: null}));
       setBuilt({profile, steps: waiting, running: true});
-      const steps = await all.run('Build All', progress => api.buildAll(s => setBuilt(b => b?.running ? {...b, steps: b.steps.map(x => (x.project === s.project ? s : x))} : b), progress));
+      const steps = await all.run(t('Build All'), progress => api.buildAll(s => setBuilt(b => b?.running ? {...b, steps: b.steps.map(x => (x.project === s.project ? s : x))} : b), progress));
       setBuilt({profile, steps, running: false});
     } catch (e) {
       setBuilt(null);
@@ -354,14 +359,14 @@ export function App() {
     remove: id => void close(id, api.removeProject),
     locate: async id => {
       const library = solutionRef.current!.projects.find(p => p.id === id)?.library;
-      const path = await open({title: `Where is “${titleOf(id)}” now?`, filters: [library ? {name: 'ODIX library', extensions: ['odixlib']} : {name: 'ODIX project', extensions: ['odixproj']}]});
+      const path = await open({title: t('Where is “{title}” now?', {title: titleOf(id)}), filters: [library ? {name: t('ODIX library'), extensions: ['odixlib']} : {name: t('ODIX project'), extensions: ['odixproj']}]});
       if (path) await alter(() => api.locateProject(id, path));
     },
     moveProject: (id, group, before) => void alter(() => api.moveProject(id, group, before)),
     moveGroup: (id, parent, before) => void alter(() => api.moveGroup(id, parent, before)),
     removeGroup: id => void alter(() => api.removeGroup(id)),
     addProjects: async group => {
-      const paths = await open({title: 'Add projects or shared libraries to the Solution', multiple: true, filters: [{name: 'ODIX project or library', extensions: ['odixproj', 'odixlib']}]});
+      const paths = await open({title: t('Add projects or shared libraries to the Solution'), multiple: true, filters: [{name: t('ODIX project or library'), extensions: ['odixproj', 'odixlib']}]});
       for (const path of paths ?? []) if (!(await alter(() => api.addProject(path, group)))) break;
     },
     newLibrary: () => setAsked({kind: 'new-library'}),
@@ -401,29 +406,38 @@ export function App() {
           <ImportProject sources={asked.sources} into={into} onClose={onClose}
             onImport={(folder, choices, add) =>
               void make(add, async () => {
-                const r = await run('Importing', progress => api.importProject(asked.sources, folder, choices, add, progress));
-                setNotes([`Imported ${r.entries.toLocaleString()} entries and ${r.redirects.toLocaleString()} redirects.`, ...r.warnings]);
+                const r = await run(t('Importing'), progress => api.importProject(asked.sources, folder, choices, add, progress));
+                setNotes([t('Imported {entries} and {redirects}.', {entries: entries(r.entries), redirects: redirects(r.redirects)}), ...r.warnings.map(said)]);
                 return r;
               })
             } />
         );
       case 'new-group':
-        return <NameDialog title="New group" action="Add" name="" onClose={onClose} onName={name => answer(() => api.addGroup(name, asked.parent))} />;
+        return <NameDialog title={t('New group')} action={t('Add')} name="" onClose={onClose} onName={name => answer(() => api.addGroup(name, asked.parent))} />;
       case 'rename-group':
-        return <NameDialog title="Rename the group" action="Rename" name={asked.name} onClose={onClose} onName={name => answer(() => api.renameGroup(asked.id, name))} />;
+        return <NameDialog title={t('Rename the group')} action={t('Rename')} name={asked.name} onClose={onClose} onName={name => answer(() => api.renameGroup(asked.id, name))} />;
       case 'rename-solution':
-        return <NameDialog title="Rename the Solution" hint="Its file keeps its name." action="Rename" name={asked.name} onClose={onClose} onName={name => answer(() => api.renameSolution(name))} />;
+        return <NameDialog title={t('Rename the Solution')} hint={t('Its file keeps its name.')} action={t('Rename')} name={asked.name} onClose={onClose} onName={name => answer(() => api.renameSolution(name))} />;
       case 'build-all':
         return <BuildAllSettings solution={solution!} onClose={onClose} onSave={(profile, stop, marks) => answer(() => api.setBuildAll(profile, stop, marks))} />;
+      case 'language':
+        return <LanguageDialog onClose={onClose} onChoose={l => void changeLanguage(l)} />;
       case 'choose-group':
         return <ChooseGroup solution={solution!} project={asked.project} onClose={onClose} onChoose={group => answer(() => api.moveProject(asked.project, group, null))} />;
     }
   };
+  /** Loads the page anew, which the backend outlives with everything that is open. */
+  const changeLanguage = async (l: Language) => {
+    clear();
+    if (l === language || !(await leaveAll())) return;
+    chooseLanguage(l);
+    location.reload();
+  };
   const begin: {icon: IconName; text: string; about: string; does: () => void}[] = [
-    {icon: 'plus', text: 'New project…', about: 'Start an empty dictionary', does: () => setAsked({kind: 'new'})},
-    {icon: 'folder', text: 'Open…', about: 'A project or a Solution', does: () => void choose()},
-    {icon: 'into', text: 'Import…', about: 'An MDX file or its source text', does: () => void chooseSources()},
-    {icon: 'solution', text: 'New Solution…', about: 'Holds several projects', does: () => void newSolution()},
+    {icon: 'plus', text: t('New project…'), about: t('Start an empty dictionary'), does: () => setAsked({kind: 'new'})},
+    {icon: 'folder', text: t('Open…'), about: t('A project or a Solution'), does: () => void choose()},
+    {icon: 'into', text: t('Import…'), about: t('An MDX file or its source text'), does: () => void chooseSources()},
+    {icon: 'solution', text: t('New Solution…'), about: t('Holds several projects'), does: () => void newSolution()},
   ];
   return (
     <>
@@ -433,42 +447,45 @@ export function App() {
             onClick={e => {
               if (e.detail && again.current) return;
               const r = e.currentTarget.getBoundingClientRect();
-              setFileMenu({x: r.left, y: r.bottom + 4, items: begin.map(b => ({text: b.text, does: job ? undefined : b.does}))});
-            }}><Icon name="file" />File<Icon name="down" size={14} /></button>
+              setFileMenu({x: r.left, y: r.bottom + 4, items: [...begin, {text: t('Language…'), does: () => setAsked({kind: 'language'})}].map(b => ({text: b.text, does: job ? undefined : b.does}))});
+            }}><Icon name="file" />{t('File')}<Icon name="down" size={14} /></button>
           <div className="commands" ref={setCommandPlace} />
-          <button className="phone" onClick={() => setPhoneAsked(true)} title="Shows the preview in a phone’s browser"><Icon name="phone" />Phone…</button>
+          <button className="phone" onClick={() => setPhoneAsked(true)} title={t('Shows the preview in a phone’s browser')}><Icon name="phone" />{t('Phone…')}</button>
         </header>
       )}
-      {problem && <div className="notice error" role="alert">{problem}<button onClick={() => setProblem(null)} aria-label="Close"><Icon name="close" /></button></div>}
-      {notes.length > 0 && <div className="notice" role="status"><span>{notes.map(n => <div key={n}>{n}</div>)}</span><button onClick={() => setNotes([])} aria-label="Close"><Icon name="close" /></button></div>}
+      {problem && <div className="notice error" role="alert">{problem}<button onClick={() => setProblem(null)} aria-label={t('Close')}><Icon name="close" /></button></div>}
+      {notes.length > 0 && <div className="notice" role="status"><span>{notes.map(n => <div key={n}>{n}</div>)}</span><button onClick={() => setNotes([])} aria-label={t('Close')}><Icon name="close" /></button></div>}
       {solution ? (
         <div className="workspace">
           {solution.path && <Explorer key={solution.path} solution={solution} current={current} status={status} busy={!!job} building={!!all.job} does={does} />}
           {panes.map(p => <Held key={p.key} pane={p} active={p.id === current} shared={shared} commands={commandPlace} status={statusPlace} hooks={hooks} />)}
           {solution.projects.some(p => p.library && p.id === current) && <LibraryPage key={current} library={current!} titleOf={titleOf} onOpen={does.open} onChange={() => setShared(n => n + 1)} />}
-          {!current && !job && <p className="empty">{solution.projects.length ? 'Choose a project from the Solution.' : 'This Solution has no projects yet.'}</p>}
+          {!current && !job && <p className="empty">{solution.projects.length ? t('Choose a project from the Solution.') : t('This Solution has no projects yet.')}</p>}
         </div>
       ) : (
         <div className="welcome">
           <div>
+            <select className="language" value={language} disabled={!!job} onChange={e => void changeLanguage(e.target.value as Language)} aria-label={t('Language')}>
+              {(Object.keys(LANGUAGES) as Language[]).map(l => <option key={l} value={l} lang={l}>{LANGUAGES[l]}</option>)}
+            </select>
             <h1>ODIX Studio</h1>
-            <p>Start a dictionary, open a project or a Solution, or import an MDX file or its source text.</p>
+            <p>{t('Start a dictionary, open a project or a Solution, or import an MDX file or its source text.')}</p>
             <div className="ways">
               {recent.length > 0 && (
                 <section>
-                  <h2>Recent</h2>
+                  <h2>{t('Recent')}</h2>
                   <div className="recents">
                     {recent.map(r => (
                       <button key={r.path} className="recent" onClick={() => void openPath(r.path)} disabled={!!job}>
                         <Icon name={isSolution(r.path) ? 'solution' : 'book'} size={20} />
-                        <span className="grow"><b>{r.title}</b>{isSolution(r.path) && <span className="quiet"> · Solution</span>}<small>{r.path}</small></span>
+                        <span className="grow"><b>{r.title}</b>{isSolution(r.path) && <span className="quiet"> · {t('Solution')}</span>}<small>{r.path}</small></span>
                       </button>
                     ))}
                   </div>
                 </section>
               )}
               <section className="begin">
-                <h2>Begin</h2>
+                <h2>{t('Begin')}</h2>
                 {begin.map(b => (
                   <button key={b.text} onClick={b.does} disabled={!!job} aria-label={b.text}>
                     <span className="sign"><Icon name={b.icon} size={18} /></span>
@@ -484,7 +501,7 @@ export function App() {
       {(solution || job || phone) && (
         <footer className="status">
           <div className="says" ref={setStatusPlace}>{job && <JobBar job={job} />}</div>
-          {phone && <button className="phone-state" onClick={() => setPhoneAsked(true)}><Icon name="phone" size={14} />Phone: {connected(phone.phones)}</button>}
+          {phone && <button className="phone-state" onClick={() => setPhoneAsked(true)}><Icon name="phone" size={14} />{t('Phone: {state}', {state: connected(phone.phones)})}</button>}
         </footer>
       )}
       {fileMenu && <Menu at={fileMenu} onClose={() => {

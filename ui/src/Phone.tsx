@@ -2,7 +2,8 @@
 import {useEffect, useState} from 'react';
 import {api, failure} from './api';
 import {Dialog} from './dialogs';
-import type {PhoneAddress, PhoneView, QrCode} from './types';
+import {language, t, tx} from './i18n';
+import type {PhoneAddress, PhoneTexts, PhoneView, QrCode} from './types';
 
 /** How often Studio looks how many phones there are. */
 const LOOK = 1000;
@@ -27,11 +28,21 @@ export function usePhone(current: string | null) {
   return [phone, setPhone] as const;
 }
 
-export const connected = (n: number) => (n === 0 ? 'no phone connected' : n === 1 ? '1 connected' : `${n} connected`);
+export const connected = (n: number) => (n === 0 ? t('no phone connected') : t('{n} connected', {n}));
+
+/** What the phone's page says itself. */
+const texts = (): PhoneTexts => ({
+  language,
+  waiting: t('Waiting for ODIX Studio…'),
+  no_entry: t('This word has no entry.'),
+  nothing_open: t('Open an entry in ODIX Studio.'),
+  stopped: t('The preview was stopped in ODIX Studio.'),
+  lost: t('No connection to ODIX Studio. Trying again…'),
+});
 
 const MARGIN = 4;
 const Qr = ({code}: {code: QrCode}) => (
-  <svg className="qr" viewBox={`${-MARGIN} ${-MARGIN} ${code.size + 2 * MARGIN} ${code.size + 2 * MARGIN}`} role="img" aria-label="QR code of the address" shapeRendering="crispEdges">
+  <svg className="qr" viewBox={`${-MARGIN} ${-MARGIN} ${code.size + 2 * MARGIN} ${code.size + 2 * MARGIN}`} role="img" aria-label={t('QR code of the address')} shapeRendering="crispEdges">
     <rect x={-MARGIN} y={-MARGIN} width="100%" height="100%" fill="#fff" />
     <path d={code.path} fill="#000" />
   </svg>
@@ -43,7 +54,7 @@ function Copy({text}: {text: string}) {
   return (
     <span className="copy">
       <code>{text}</code>
-      <button type="button" onClick={() => void navigator.clipboard.writeText(text).then(() => setCopied(true))}>{copied ? 'Copied' : 'Copy'}</button>
+      <button type="button" onClick={() => void navigator.clipboard.writeText(text).then(() => setCopied(true))}>{copied ? t('Copied') : t('Copy')}</button>
     </span>
   );
 }
@@ -70,7 +81,7 @@ export function PhoneDialog({phone, current, onChange, onClose}: {phone: PhoneVi
       setBusy(false);
     }
   };
-  const start = () => act(() => api.startPhone(cable ? null : ip, false, current));
+  const start = () => act(() => api.startPhone(cable ? null : ip, false, current, texts()));
   const stop = () => act(async () => {
     await api.stopPhone();
     return null;
@@ -83,48 +94,48 @@ export function PhoneDialog({phone, current, onChange, onClose}: {phone: PhoneVi
   const error = problem && <p className="bad" role="alert">{problem}</p>;
   if (phone) {
     return (
-      <Dialog title="Preview on a phone" onClose={onClose}>
+      <Dialog title={t('Preview on a phone')} onClose={onClose}>
         {phone.ip === null && (
           <>
-            <p>First connect the phone and run this command on this computer:</p>
+            <p>{t('First connect the phone and run this command on this computer:')}</p>
             <Copy text={`adb reverse tcp:${phone.port} tcp:${phone.port}`} />
           </>
         )}
-        <p>Point the phone’s camera at this code, or open the address in its browser.</p>
+        <p>{t('Point the phone’s camera at this code, or open the address in its browser.')}</p>
         <Qr code={phone.qr} />
         <Copy text={phone.url} />
-        <p role="status">{phone.phones ? <b>{phone.phones === 1 ? '1 phone is connected.' : `${phone.phones} phones are connected.`}</b> : 'No phone has connected yet.'}</p>
+        <p role="status">{phone.phones ? <b>{t('{n} {n|phone is|phones are} connected.', {n: phone.phones})}</b> : t('No phone has connected yet.')}</p>
         {!phone.phones && (
           <p className="hint">{phone.ip === null
-            ? 'If nothing arrives: the command has to be run again whenever the phone was unplugged.'
-            : 'If nothing arrives: Windows may keep the phone out until ODIX Studio is allowed in its firewall, for this kind of network too. The phone may be in another network, or in a guest network that keeps its devices apart. With a cable none of this matters.'}</p>
+            ? t('If nothing arrives: the command has to be run again whenever the phone was unplugged.')
+            : t('If nothing arrives: Windows may keep the phone out until ODIX Studio is allowed in its firewall, for this kind of network too. The phone may be in another network, or in a guest network that keeps its devices apart. With a cable none of this matters.')}</p>
         )}
-        <label className="check"><input type="checkbox" checked={phone.dark} disabled={busy} onChange={e => void dark(e.target.checked)} />Dark mode, as DictTango shows it at first</label>
+        <label className="check"><input type="checkbox" checked={phone.dark} disabled={busy} onChange={e => void dark(e.target.checked)} />{t('Dark mode, as DictTango shows it at first')}</label>
         {error}
-        <p className="hint">The phone shows what the preview here shows, also while you type. It isn’t DictTango: for the exact look, open the built files there. The preview stays on when you close this window.</p>
-        <button type="button" onClick={() => void stop()} disabled={busy}>Stop the preview on the phone</button>
+        <p className="hint">{t('The phone shows what the preview here shows, also while you type. It isn’t DictTango: for the exact look, open the built files there. The preview stays on when you close this window.')}</p>
+        <button type="button" onClick={() => void stop()} disabled={busy}>{t('Stop the preview on the phone')}</button>
       </Dialog>
     );
   }
   return (
-    <Dialog title="Preview on a phone" action="Start" ready={!busy && (cable || !!ip)} onSubmit={() => void start()} onClose={onClose}>
-      <label className="check"><input type="radio" name="reach" checked={!cable} onChange={() => setCable(false)} />Over Wi-Fi: the phone is in the same network as this computer</label>
-      <label className="check"><input type="radio" name="reach" checked={cable} onChange={() => setCable(true)} />Over a USB cable: Android with USB debugging, and <code>adb</code> on this computer</label>
+    <Dialog title={t('Preview on a phone')} action={t('Start')} ready={!busy && (cable || !!ip)} onSubmit={() => void start()} onClose={onClose}>
+      <label className="check"><input type="radio" name="reach" checked={!cable} onChange={() => setCable(false)} />{t('Over Wi-Fi: the phone is in the same network as this computer')}</label>
+      <label className="check"><input type="radio" name="reach" checked={cable} onChange={() => setCable(true)} /><span>{tx('Over a USB cable: Android with USB debugging, and {adb} on this computer', {adb: <code>adb</code>})}</span></label>
       {cable ? (
-        <p className="hint">Only this computer and the phone on the cable can reach the preview.</p>
+        <p className="hint">{t('Only this computer and the phone on the cable can reach the preview.')}</p>
       ) : (
         <>
           {addresses && addresses.length > 1 && (
             <label>
-              This computer’s connection
+              {t('This computer’s connection')}
               <select value={ip ?? ''} onChange={e => setChosen(e.target.value)}>
                 {addresses.map(a => <option key={a.ip} value={a.ip}>{a.name} ({a.ip})</option>)}
               </select>
             </label>
           )}
-          {addresses?.length === 0 && <p className="bad">This computer isn’t in a network.</p>}
-          <p className="hint">Windows may ask whether ODIX Studio may be reached from this network. Without that the phone can’t connect.</p>
-          <p className="hint">Only who has the address can open the preview. But the connection isn’t encrypted: someone who can listen in on the network could read the entries you look at.</p>
+          {addresses?.length === 0 && <p className="bad">{t('This computer isn’t in a network.')}</p>}
+          <p className="hint">{t('Windows may ask whether ODIX Studio may be reached from this network. Without that the phone can’t connect.')}</p>
+          <p className="hint">{t('Only who has the address can open the preview. But the connection isn’t encrypted: someone who can listen in on the network could read the entries you look at.')}</p>
         </>
       )}
       {error}
