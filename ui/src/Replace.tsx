@@ -2,7 +2,7 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {api, failure} from './api';
 import {num, say, t, tx} from './i18n';
-import {covers, marked, type Marks, size} from './selection';
+import {covers, marked, type Marks, size, useTurns} from './selection';
 import {TextDiff} from './TextEditor';
 import type {FoundRow, FoundTexts, FoundView, Search} from './types';
 import {type Keys, VirtualList} from './VirtualList';
@@ -46,6 +46,9 @@ export function Replace({project, found, searches, scope, listed, selected, revi
   const [problem, setProblem] = useState<string | null>(null);
   const gen = useRef(0);
   gen.current = found?.gen ?? 0;
+  const inTurn = useTurns();
+  const search = useRef(searches);
+  search.current = searches;
   useEffect(() => {
     setMarks(found?.total ? {ranges: [[0, 0]], from: 0, at: 0, row: found.first[0]} : null);
     setProblem(null);
@@ -74,8 +77,13 @@ export function Replace({project, found, searches, scope, listed, selected, revi
   const choose = async (on: boolean) => {
     if (!marks || !found) return;
     try {
-      const f = await api.chooseFound(project, found.gen, marks.ranges, on);
-      if (f) onFound(f);
+      await inTurn(async () => {
+        // The rows are the same after another choice, but not after another search.
+        const f = searches === search.current ? await api.chooseFound(project, gen.current, marks.ranges, on) : null;
+        if (!f) return;
+        gen.current = f.gen;
+        onFound(f);
+      });
     } catch (e) {
       setProblem(failure(e).message);
     }
@@ -131,7 +139,7 @@ export function Replace({project, found, searches, scope, listed, selected, revi
               <span className="check"><label title={t('Unless another entry or a redirect has the old headword too')}><input type="checkbox" checked={follow} onChange={e => setFollow(e.target.checked)} />{t('Change the links and redirects that lead to them')}</label></span>
             )}
             {found.total > 0 && (
-              <button className="primary" disabled={busy || stale || !found.chosen} title={stale ? t('You changed what to look for. Find it first.') : undefined} onClick={() => onReplace(follow)}>
+              <button className="primary" disabled={busy || stale || !found.chosen} title={stale ? t('You changed what to look for. Find it first.') : undefined} onClick={() => void inTurn(() => onReplace(follow))}>
                 {found.headwords ? t('Rename {entries}', {entries: entries(found.chosen)}) : t('Replace {n} in {entries}', {n: found.times, entries: entries(found.chosen)})}
               </button>
             )}

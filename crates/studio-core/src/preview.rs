@@ -48,9 +48,9 @@ var go=function(id){
 };
 addEventListener('message',function(e){
   if(e.source!==parent||!e.data)return;
-  if(e.data.odix==='scroll')scrollTo(0,e.data.y);
+  var to=e.data.odix==='scroll'?function(){scrollTo(0,e.data.y)}:e.data.odix==='anchor'?function(){go(e.data.id)}:null;
   // Once more when the page is drawn: until then a page that was hidden may have no size.
-  if(e.data.odix==='anchor'){go(e.data.id);requestAnimationFrame(function(){go(e.data.id)})}
+  if(to){to();requestAnimationFrame(to)}
 });
 })()</script>"#;
 

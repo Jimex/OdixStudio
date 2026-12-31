@@ -97,6 +97,8 @@ option::checkmark { content: ''; flex: none; width: 5px; height: 9px; margin: -3
 @keyframes goes-on { from { background-position: 200% 0; } to { background-position: 0 0; } }
 @media (prefers-reduced-motion: reduce) { .job progress:indeterminate { animation: none; } }
 .job .count { min-width: 130px; font-variant-numeric: tabular-nums; }
+/* At the end, where it stays while the texts before it change: a click on its way would miss it. */
+.job button { flex: none; margin-left: auto; }
 
 /* The panels. The tabs and what is under them look like one, but the grid holds them side by side. */
 .workspace { flex: 1; min-height: 0; display: flex; padding: 0 8px; }

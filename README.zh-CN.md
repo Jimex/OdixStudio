@@ -66,4 +66,4 @@ node tests/texts.mjs                            # 检查翻译是否完整
 node tests/window/run.mjs target/release/odix-studio.exe
 ```
 
-`tests/window/run.mjs` 会打开十三个窗口，并在后台打开 Edge，约需一分钟；设置 `PART=words`、`recovery`、`tabs`、`large`、`solution`、`library`、`compare`、`bulk`、`shared`、`styles`、`publish`、`phone` 或 `languages` 可以只运行其中一部分。`PART=manual` 用于截取手册中的图片，用法见该文件开头。测试使用自己的临时文件夹和浏览器配置。
+`tests/window/run.mjs` 会打开十三个窗口（每次六个），并在后台打开 Edge，约需一分钟；设置 `PART=words`、`recovery`、`tabs`、`large`、`solution`、`library`、`compare`、`bulk`、`shared`、`styles`、`publish`、`phone` 或 `languages` 可以只运行其中一部分。`PART=manual` 用于截取手册中的图片，用法见该文件开头。测试使用自己的临时文件夹和浏览器配置。

@@ -3,6 +3,7 @@ import {type ReactNode, useCallback, useEffect, useRef, useState} from 'react';
 import {api, failure, type Job} from './api';
 import {say, t, tx} from './i18n';
 import {Preview} from './Preview';
+import {useTurns} from './selection';
 import {TextDiff} from './TextEditor';
 import type {EntryDetail, FoundTexts, JobProgress, SharedKind, SharedLacking, SharedPart, SharedPlace, SharedView} from './types';
 import {entries} from './words';
@@ -69,10 +70,11 @@ export function Shared({project, view, entry, names, hidden, revision, busy, run
 
   const newest = useRef(0);
   newest.current = gen ?? 0;
+  const inTurn = useTurns();
   const choose = async (i: number, part: Partial<Pick<SharedPart, 'on' | 'place' | 'to_all'>>) => {
     const p = {...view!.parts[i], ...part};
     try {
-      const v = await api.chooseShared(project, view!.search, i, p.on, p.place, p.to_all);
+      const v = await inTurn(() => api.chooseShared(project, view!.search, i, p.on, p.place, p.to_all));
       // An answer may come after that to a later choice.
       if (v && v.gen > newest.current) onView(v);
     } catch (e) {
@@ -112,7 +114,7 @@ export function Shared({project, view, entry, names, hidden, revision, busy, run
             view.revision !== revision && t('The project was edited since the search.'),
           ])}
         </span>
-        {view.parts.length > 0 && <button className="primary" disabled={busy || !chosen} onClick={onMove}>{t('Move {n} {n|part|parts} into the templates', {n: chosen})}</button>}
+        {view.parts.length > 0 && <button className="primary" disabled={busy || !chosen} onClick={() => void inTurn(onMove)}>{t('Move {n} {n|part|parts} into the templates', {n: chosen})}</button>}
         <button disabled={busy} onClick={onFind}>{t('Search again')}</button>
         <button onClick={onEnd}>{t('Close')}</button>
       </div>

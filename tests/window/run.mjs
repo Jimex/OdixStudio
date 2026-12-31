@@ -105,7 +105,11 @@ class App {
       void this.cdp('Fetch.fulfillRequest', {requestId: p.requestId, responseCode: 200, responseHeaders: headers, body: Buffer.from(JSON.stringify(answer ?? null)).toString('base64')});
     }
     // Only the editor's own errors: the hostile page is meant to run into walls.
-    if (m.method === 'Runtime.exceptionThrown' && !m.sessionId) this.errors.push(p.exceptionDetails.exception?.description ?? p.exceptionDetails.text);
+    if (m.method === 'Runtime.exceptionThrown' && !m.sessionId) {
+      const text = p.exceptionDetails.exception?.description ?? p.exceptionDetails.text;
+      // Monaco says so when two texts are closed while it still compares them. Nothing is left that could be wrong.
+      if (!/^Error: (InstantiationService has been disposed|no diff result available)\n/.test(text)) this.errors.push(text);
+    }
     if (m.method === 'Log.entryAdded' && !m.sessionId && p.entry.level === 'error') this.errors.push(`${p.entry.text} ${p.entry.url ?? ''}`);
   }
   cdp(method, params = {}, sessionId) {
@@ -273,7 +277,7 @@ async function words(dir) {
   const inDir = (...p) => path.join(dir, ...p);
   const {left, server, udp} = await traps(dir);
   fs.writeFileSync(inDir('words.txt'), ['ant\r\n<b>ant</b>  \r\nsecond line', 'bee\r\n<p>first bee <a href="entry://cat%20nap">see</a></p>', 'bee\r\n<p>second bee</p>', 'cat nap\r\n<p>a nap</p>',
-    'loop\r\n<p id="l">loop</p><script>setTimeout(function(){for(var t=Date.now();Date.now()-t<3000;);},200)</script>', 'nap\r\n@@@LINK=cat nap', 'gone\r\n@@@LINK=nowhere',
+    'loop\r\n<p id="l">loop</p><script>setTimeout(function(){for(var t=Date.now();Date.now()-t<6000;);},1500)</script>', 'nap\r\n@@@LINK=cat nap', 'gone\r\n@@@LINK=nowhere',
     PET].join('\r\n</>\r\n') + '\r\n</>\r\n');
 
   let app = await App.start(dir);
@@ -464,7 +468,7 @@ async function words(dir) {
   // A script that never pauses must not stop the editor.
   await app.open('loop');
   await app.previewSays('loop');
-  await wait(250);
+  await wait(1700);
   // The page answers only once its script has ended, which shows that it was busy.
   const busyFrom = Date.now();
   const busy = app.previewSession().then(() => Date.now() - busyFrom);
@@ -475,7 +479,8 @@ async function words(dir) {
     slowest = Math.max(slowest, Date.now() - t);
   }
   assert((await busy) > 1800, 'the script was not busy');
-  assert(slowest < 500, `the editor stood still for ${slowest} ms`);
+  // Held up by the script, it would stand still for as long as this loop. A busy computer alone can cost half a second.
+  assert(slowest < 1000, `the editor stood still for ${slowest} ms`);
   ok(`a busy script: the editor's slowest frame took ${slowest} ms`);
   // The attack on the window's address is refused by the editor's own policy, which is reported here.
   assert.deepEqual(app.errors.filter(e => !/frame-src http:\/\/odixpage\.localhost/.test(e)), []);
@@ -808,6 +813,8 @@ async function large(dir) {
   // The same with Build All, which also keeps the Solution open.
   await app.button('Build All');
   await app.until(() => app.js(`/^Building “many” \\(1 of 2\\): /.test(document.querySelector('.build-all .job')?.innerText??'')`), 'the progress of Build All', 30000);
+  // The button stays where it is while the texts beside it change, or a click would miss it.
+  await app.js(`window.places={};(function look(){const j=document.querySelector('.build-all .job');if(j){places[j.innerText]=j.querySelector('button').getBoundingClientRect().left;requestAnimationFrame(look)}})();0`);
   await app.write('y');
   await app.key('s', 83, {ctrl: true});
   await app.until(async () => !(await app.unsaved()), 'saving during Build All');
@@ -815,8 +822,10 @@ async function large(dir) {
   await app.button('Close Solution');
   await app.until(async () => (await app.notice()).includes('Build All is still running'), 'the refusal');
   await app.button('Cancel');
-  await app.until(() => app.js(`[...document.querySelectorAll('.build-all .state')].map(s=>s.textContent).join()==='Not built,Not built'`), 'the cancelled Build All', 20000);
+  await app.until(() => app.js(`[...document.querySelectorAll('.build-all .state')].map(s=>s.textContent).join()==='Not built,Not built'`), 'the cancelled Build All', 20000).catch(async e => assert.fail(`${await app.js(`document.querySelector('.build-all')?.innerText`)}; ${e.message}`));
   assert(!fs.existsSync(inDir('many project', 'build', 'release', '1')), 'the cancelled Build All left files, or was over before it was cancelled');
+  const places = await app.js('places');
+  assert.equal(new Set(Object.values(places)).size, 1, `Cancel moved: ${JSON.stringify(places)}`);
   ok('editing during Build All, and cancelling it');
   assert.deepEqual(app.errors, []);
   await app.close();
@@ -1374,6 +1383,8 @@ async function compare(dir) {
   await app.click(`${seen('.compared .list')}[0]`);
   await app.key('a', 65, {ctrl: true});
   await has('300 selected');
+  // However long a choice takes, the filter after it must not overtake it.
+  await app.js(`(()=>{const o=window.fetch;window.fetch=function(u,...a){const go=()=>o.call(this,u,...a);if(!String(u).endsWith('/choose'))return go();window.fetch=o;return new Promise(r=>setTimeout(r,300)).then(go)}})();0`);
   await app.button('Leave out');
   await app.click(app.field('Filter differences'));
   await app.type('plant 12');
@@ -1407,7 +1418,8 @@ async function compare(dir) {
   await app.until(() => app.js(`!${seen('[role=tab]')}.some(t=>t.textContent==='Comparison')`), 'no comparison');
   const project = await app.js(`document.querySelector('.recent')?.textContent`);
   assert.equal(project, undefined);
-  assert.deepEqual(fs.readdirSync(inDir('one', 'animals project', '.work')).filter(f => f.startsWith('compare')), []);
+  // The tab goes first, the file a moment later.
+  await app.until(() => !fs.readdirSync(inDir('one', 'animals project', '.work')).some(f => f.startsWith('compare')), 'the temporary file gone');
   fs.writeFileSync(inDir('broken.mdx'), 'no dictionary');
   await start(['broken.mdx']);
   await app.until(() => app.js(`!!${seen('.notice.error')}.length`), 'what is wrong with the file');
@@ -1919,10 +1931,20 @@ class PhoneBrowser extends App {
     await this.clickAt(...at);
   }
   async end() {
-    await this.cdp('Browser.close').catch(() => {});
+    // Edge may be gone before it answers, or not close at all.
+    await Promise.race([this.cdp('Browser.close').catch(() => {}), this.ended, wait(3000)]);
+    this.process.kill();
     await this.ended;
   }
 }
+
+/** The dialog moves when the computer's addresses arrive, and then a click can miss. Over Wi-Fi, Windows would ask. */
+const overCable = app => app.until(async () => {
+  const cable = `document.querySelectorAll('dialog input[type=radio]')[1]`;
+  if (await app.js(`${cable}.checked`)) return true;
+  await app.click(cable);
+  return false;
+}, 'the choice of the cable');
 
 /** The preview on a phone, through the address for a cable: another one would make Windows ask. */
 async function phone(dir) {
@@ -1947,7 +1969,7 @@ async function phone(dir) {
   await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the dialog');
   assert.match(await app.js(`document.querySelector('dialog').innerText`), /isn’t encrypted/);
   await app.picture('phone-start');
-  await app.click(`document.querySelectorAll('dialog input[type=radio]')[1]`);
+  await overCable(app);
   await app.button('Start');
   await app.until(() => app.js(`!!document.querySelector('dialog .qr path')`), 'the QR code');
   const [command, url] = await app.js(`[...document.querySelectorAll('dialog code')].map(c=>c.textContent)`);
@@ -1994,7 +2016,7 @@ async function phone(dir) {
   await phone.tap('.far');
   await phone.shows('line 79');
   await phone.until(() => phone.inPage(`Math.abs(document.getElementById('l40').getBoundingClientRect().top)<2`), 'the place the link leads to');
-  await wait(300);
+  await phone.until(() => phone.js('places.get(shown.entry)>100'), 'the place noted');
   await phone.js('history.back()');
   await phone.shows('a nap');
   await app.write(' again');
@@ -2091,6 +2113,7 @@ async function languages(dir) {
   await app.replace(`document.querySelector('dialog .field input')`, inDir('words project'));
   await app.button('导入');
   await app.until(async () => (await app.notice()).includes('已导入 2 个词条和 2 个重定向。'), 'the word about the import');
+  await app.until(async () => (await app.rows()).length === 2, 'the list');
   await app.click(app.row('ant'));
   await app.previewSays('dead');
   await app.write('<b>typed</b>');
@@ -2392,7 +2415,7 @@ async function manual(dir) {
     // Through a cable, so that no network is in the picture. The address is dead afterwards.
     await press('Phone…');
     await dialog();
-    await app.click(`document.querySelectorAll('dialog input[type=radio]')[1]`);
+    await overCable(app);
     await press('Start');
     await app.until(() => app.js(`!!document.querySelector('dialog .qr path')`), 'the QR code');
     await shot('phone');
@@ -2409,7 +2432,7 @@ async function manual(dir) {
   }
 }
 
-const parts = process.env.PART === 'manual' ? [manual] : [words, recovery, tabs, large, solution, library, compare, bulk, shared, styles, publish, phone, languages].filter(f => !process.env.PART || f.name === process.env.PART);
+const parts = process.env.PART === 'manual' ? [manual] : [large, phone, words, tabs, solution, languages, recovery, compare, shared, bulk, styles, publish, library].filter(f => !process.env.PART || f.name === process.env.PART);
 const giveUp = why => {
   console.error(why);
   for (const a of running) a.process.kill();
@@ -2417,8 +2440,11 @@ const giveUp = why => {
 };
 const limit = setTimeout(giveUp, 100000, 'the test took too long');
 process.on('uncaughtException', giveUp);
-// Side by side: each has its own window, folder and profile.
-const results = await Promise.all(parts.map(async f => {
+// Side by side, each with its own window, folder and profile. With more at once, a computer can get so
+// slow that waiting for something fails. The longest come first, but `large` is alone before
+// them: it has to cancel a build before that is over.
+const results = [];
+const one = async f => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odix-studio-window-'));
   const from = Date.now();
   try {
@@ -2444,6 +2470,10 @@ const results = await Promise.all(parts.map(async f => {
       }
     }
   }
+};
+if (parts[0] === large) results.push(await one(parts.shift()));
+await Promise.all(Array.from({length: 6}, async () => {
+  for (let f; (f = parts.shift());) results.push(await one(f));
 }));
 clearTimeout(limit);
 process.exit(results.every(Boolean) ? 0 : 1);

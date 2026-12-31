@@ -64,4 +64,4 @@ node tests/texts.mjs                            # are the translations complete?
 node tests/window/run.mjs target/release/odix-studio.exe
 ```
 
-`tests/window/run.mjs` opens thirteen windows, and Edge in the background, for about a minute; `PART=words`, `recovery`, `tabs`, `large`, `solution`, `library`, `compare`, `bulk`, `shared`, `styles`, `publish`, `phone` or `languages` runs one part. `PART=manual` takes the pictures of the manual; the top of the file says how. It uses temporary folders and browser profiles of its own.
+`tests/window/run.mjs` opens thirteen windows, six at a time, and Edge in the background, for about a minute; `PART=words`, `recovery`, `tabs`, `large`, `solution`, `library`, `compare`, `bulk`, `shared`, `styles`, `publish`, `phone` or `languages` runs one part. `PART=manual` takes the pictures of the manual; the top of the file says how. It uses temporary folders and browser profiles of its own.

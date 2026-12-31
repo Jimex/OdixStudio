@@ -1,4 +1,5 @@
-// Several selected rows of a list.
+// Several selected rows of a list, and what is chosen for them.
+import {useCallback, useRef} from 'react';
 import type {Keys} from './VirtualList';
 
 export interface Marks {
@@ -12,6 +13,19 @@ export interface Marks {
 
 export const covers = (m: Marks, i: number) => m.ranges.some(([a, b]) => a <= i && i <= b);
 export const size = (m: Marks) => m.ranges.reduce((n, [a, b]) => n + b - a + 1, 0);
+
+/**
+ * Runs calls one after the other. A choice names the list it is for, and is refused once the list has
+ * another number: a filter, a second choice or the import itself must not overtake it.
+ */
+export function useTurns() {
+  const last = useRef<Promise<unknown>>(Promise.resolve());
+  return useCallback(<T,>(f: () => Promise<T> | T): Promise<T> => {
+    const mine = last.current.then(f, f);
+    last.current = mine;
+    return mine;
+  }, []);
+}
 
 /** Takes a row out of the ranges, or adds it. */
 function toggled(ranges: [number, number][], i: number): [number, number][] {

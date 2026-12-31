@@ -6,7 +6,7 @@ import {Dialog} from './dialogs';
 import {join, num, said, say, t, tx} from './i18n';
 import {TextDiff} from './TextEditor';
 import {Preview} from './Preview';
-import {covers, marked, type Marks, size} from './selection';
+import {covers, marked, type Marks, size, useTurns} from './selection';
 import {when} from './Snapshots';
 import type {Choice, ComparedList, ComparedRow, ComparedTexts, ComparisonView, EarlierImport, Group, GroupCount, Match, Names, Outcome, SourceLook, SourceRelation} from './types';
 import {type Keys, VirtualList} from './VirtualList';
@@ -150,13 +150,24 @@ export function Compare({project, view, hidden, revision, busy, matches, onChoic
   const gen = useRef(0);
   gen.current = list.gen;
 
+  const inTurn = useTurns();
   const calls = useRef(0);
+  // The calls that gave the list which is shown, and the one the backend has by now.
+  const listed = useRef(0);
+  const held = useRef(0);
   const load = async (g: typeof group, q: string, m: Match) => {
     const n = ++calls.current;
     if (!g) return;
     try {
-      const l = await api.compared(project, g.redirects, g.group, q, m);
-      if (n !== calls.current) return;
+      const l = await inTurn(async () => {
+        if (n !== calls.current) return null;
+        const l = await api.compared(project, g.redirects, g.group, q, m);
+        held.current = n;
+        return l;
+      });
+      if (!l || n !== calls.current) return;
+      listed.current = n;
+      gen.current = l.gen;
       setProblem(null);
       setList(l);
       setShown(`${g.redirects} ${g.group} ${q && m} ${q}`);
@@ -206,12 +217,19 @@ export function Compare({project, view, hidden, revision, busy, matches, onChoic
   const all = () => list.total > 0 && setSelection(s => ({ranges: [[0, list.total - 1]], from: 0, at: s?.at ?? 0, row: s?.row ?? list.first[0]}));
   const choose = async (c: Choice) => {
     if (!selection) return;
+    const of = listed.current;
     try {
-      const r = await api.choose(project, list.gen, selection.ranges, c);
+      const r = await inTurn(async () => {
+        // The rows are the same after another choice, but not in another list.
+        const r = of === held.current ? await api.choose(project, gen.current, selection.ranges, c) : null;
+        if (!r) return null;
+        gen.current = r.list.gen;
+        setProblem(null);
+        setList(r.list);
+        onChoices(r.choices);
+        return r;
+      });
       if (!r) return;
-      setProblem(null);
-      setList(r.list);
-      onChoices(r.choices);
       const at = selection.at;
       const now = r.list.first[at] ?? (await api.comparedRows(project, r.list.gen, at, 1))?.[0];
       if (now) setSelection(s => (s && s.at === at ? {...s, row: now} : s));
@@ -276,7 +294,7 @@ export function Compare({project, view, hidden, revision, busy, matches, onChoic
         <div className="bar top">
           <b className="grow">{join(view.files)}</b>
           <button onClick={onEnd} disabled={busy}>{t('Give up')}</button>
-          <button className="primary" onClick={() => onImport(media, review)} disabled={busy || nothing}>{nothing ? t('Nothing to import') : t('Import: {what}', {what: inWords(total)})}</button>
+          <button className="primary" onClick={() => void inTurn(() => onImport(media, review))} disabled={busy || nothing}>{nothing ? t('Nothing to import') : t('Import: {what}', {what: inWords(total)})}</button>
         </div>
         {revision !== view.revision && (
           <p className="hint">{t('The project was edited since the comparison. When you import, entries are looked at again if that matters.')} <button onClick={onAgain} disabled={busy}>{t('Compare again')}</button></p>
