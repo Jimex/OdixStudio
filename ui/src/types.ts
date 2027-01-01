@@ -65,7 +65,7 @@ export type ProjectState = { id: string, title: string, folder: string,
  */
 writable: boolean, 
 /**
- * `html`, `html-compact`, `markdown` or `text`.
+ * `html`, `html-compact`, `markdown`, `json` or `text`.
  */
 content: string, entries: number, redirects: number, 
 /**
@@ -127,6 +127,16 @@ export type RedirectView = { gen: number, total: number, first: Array<RedirectRo
 position: number | null, };
 
 export type TemplateText = { part: string, text: string, };
+
+export type TextProblem = { 
+/**
+ * Of the views, and not of the entry.
+ */
+of_views: boolean, message: string, 
+/**
+ * Where in the entry, from 1, if it isn't JSON.
+ */
+at: [number, number] | null, };
 
 export type LibraryUse = { id: string, 
 /**
@@ -216,11 +226,25 @@ export type NumberedStyle = { number: number,
  */
 open: string, close: string, };
 
+export type JsonFields = { 
+/**
+ * Full-text search doesn't look here.
+ */
+no_search: Array<string>, 
+/**
+ * These strings are HTML.
+ */
+markup: Array<string>, 
+/**
+ * These strings are headwords of the dictionary.
+ */
+words: Array<string>, };
+
 export type Settings = { title: string, description: string, languages: Array<string>, 
 /**
  * Empty: not given.
  */
-author: string, licence: string, content: 'html' | 'html-compact' | 'markdown' | 'text', casefold: 'full' | 'turkic' | 'none', strip_marks: boolean, 
+author: string, licence: string, content: 'html' | 'html-compact' | 'markdown' | 'json' | 'text', casefold: 'full' | 'turkic' | 'none', strip_marks: boolean, 
 /**
  * The characters that are left out of keys, one after the other.
  */
@@ -233,6 +257,10 @@ file_name: string, profiles: Array<BuildProfile>, default_profile: string,
  * MDict's numbered styles, by their numbers.
  */
 styles: Array<NumberedStyle>, 
+/**
+ * What the fields of entries in JSON mean.
+ */
+json: JsonFields, 
 /**
  * The author's own properties, as the text of a JSON object. Empty: none.
  */
@@ -276,6 +304,8 @@ export type DeadLink = { word: string, links: number,
  */
 first: string, };
 
+export type WrongEntry = { headword: string, problem: string, };
+
 export type CheckResult = { problems: number, entries: number, redirects: number, 
 /**
  * Redirects that lead to no entry, as `key → target`.
@@ -297,6 +327,23 @@ control_characters: Array<string>, control_characters_count: number, missing_med
  * What is wrong with the libraries the project uses.
  */
 library_problems: Array<string>, 
+/**
+ * What is wrong with the views, which entries in JSON need.
+ */
+view_problems: Array<string>, 
+/**
+ * Entries in JSON that a build refuses.
+ */
+wrong_entries: Array<WrongEntry>, wrong_entries_count: number, 
+/**
+ * Entries that don't fit `views/schema.json`.
+ */
+against_schema: Array<WrongEntry>, against_schema_count: number, 
+/**
+ * Pointers in the settings that fit nothing in any entry, each after the name of its list.
+ * Not problems.
+ */
+unused_fields: Array<string>, 
 /**
  * These aren't counted as problems.
  */
@@ -640,7 +687,8 @@ revision: number, headwords: boolean, total: number,
  */
 chosen: number, times: number, 
 /**
- * Entries that are left out because their headword would be empty or have a control character.
+ * Entries that are left out because their headword would be empty or have a control character, or
+ * because their text would no longer be JSON.
  */
 unfit: number, first: Array<FoundRow>, };
 

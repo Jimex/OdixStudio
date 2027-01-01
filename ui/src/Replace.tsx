@@ -19,8 +19,9 @@ const draw = (r: FoundRow) => (
   </>
 );
 
-export function Replace({project, found, searches, scope, listed, selected, revision, busy, onScope, onFind, onFound, onReplace, onEntry}: {
+export function Replace({project, content, found, searches, scope, listed, selected, revision, busy, onScope, onFind, onFound, onReplace, onEntry}: {
   project: string;
+  content: string;
   found: FoundView | null;
   /** Goes up with every search. */
   searches: number;
@@ -131,7 +132,8 @@ export function Replace({project, found, searches, scope, listed, selected, revi
             <span className="grow" role="status">
               {say([
                 found.total === 0 ? t('Nothing would change.') : t('Found in {what}.', {what: found.headwords ? t('{n} {n|headword|headwords}', {n: found.total}) : entries(found.total)}),
-                found.unfit > 0 && t('Left out, because nothing or a line break would be left of the headword: {entries}.', {entries: entries(found.unfit)}),
+                found.unfit > 0 && !found.headwords && t('Left out, because the text would no longer be JSON: {entries}.', {entries: entries(found.unfit)}),
+                found.unfit > 0 && found.headwords && t('Left out, because nothing or a line break would be left of the headword: {entries}.', {entries: entries(found.unfit)}),
                 found.revision !== revision && t('The project was edited since the search.'),
               ])}
             </span>
@@ -163,7 +165,7 @@ export function Replace({project, found, searches, scope, listed, selected, revi
                 )}
                 {row && found.headwords && <p className="hint">{t('Becomes “{headword}”.', {headword: row.new ?? ''})}</p>}
                 {!found.headwords && <div className="sides"><span>{t('Now')}</span><span>{t('Then')}</span></div>}
-                {!found.headwords && <div className="text">{texts && <TextDiff mine={texts.before} theirs={texts.after} />}</div>}
+                {!found.headwords && <div className="text">{texts && <TextDiff mine={texts.before} theirs={texts.after} content={content} />}</div>}
               </div>
             </div>
           )}

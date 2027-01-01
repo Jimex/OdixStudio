@@ -13,6 +13,7 @@ The dictionary in the pictures is made up.
 - [Redirects](#redirects)
 - [Find and replace](#find-and-replace)
 - [Templates](#templates)
+- [Entries in JSON](#entries-in-json)
 - [Media](#media)
 - [Settings](#settings)
 - [Check, build and publish](#check-build-and-publish)
@@ -177,6 +178,40 @@ The two for each entry can use `{{headword}}`, `{{entry_id}}`, `{{anchor}}` and 
 
 This is for dictionaries written in HTML.
 
+## Entries in JSON
+
+An entry can be written as fields instead of HTML:
+
+```json
+{
+  "senses": [
+    {"text": "a small insect", "see": ["bee"]}
+  ]
+}
+```
+
+You choose the fields. **Views** make HTML of them, so the look of all entries is changed in one place, and the entries stay as they are. The built dictionary holds the JSON and the views; older versions of DictTango can't open it.
+
+To start, choose **JSON** under **Entries are written in** in the settings, or import source text with its `.meta.json` and `.views` beside it. Then write the view of every entry, `entry.html`, on the **Templates** tab. Without it nothing can be built, and the preview lists the fields.
+
+```html
+{% for sense in entry.senses %}
+<p>{{ sense.text }}
+  {% for word in sense.see|default([]) %}<a href="{{ word|entry_link }}">{{ word }}</a>{% endfor %}
+</p>
+{% endfor %}
+```
+
+- **Typing:** the preview shows the entry and the view as you type. What is wrong stands above the text, with its line; **Go there** puts the cursor at it. An entry that isn't right yet can be saved, but a build stops at it.
+- **Format JSON** (Shift+Alt+F, or the editor's context menu) lays the text out on lines. Numbers, letters and the order of the fields stay as you wrote them.
+- **New view…** makes another view, which the others put in with `{% include "sense.html" %}`. **Delete view** removes one and makes a snapshot first. Views are files, like the templates: Undo doesn't cover them, but snapshots do.
+- **`schema.json`** can hold a [JSON Schema](https://json-schema.org), which says what entries have to look like. The editor then proposes the fields and underlines what doesn't fit, and the [check](#check) lists the entries. They can be built all the same.
+- **Fields of the entries** in the settings says what some fields mean, each with a pointer such as `/senses/*/see/*`. **Headwords** are words of this dictionary: the check looks for their entries, and [renaming](#renaming) changes them. **HTML** is text with tags, which a view puts out with `{{ sense.text|markup }}`. **Not searched** is left out of full-text search.
+- **Find and replace** works on the JSON as you see it. An entry that would no longer be JSON is left out.
+- **Not for JSON:** finding shared parts, numbered styles and minifying.
+
+All the rules of views are in the [format specification](https://github.com/Jimex/Odix/blob/main/docs/spec.md#json).
+
 ## Media
 
 ![Media](images/media.png)
@@ -197,7 +232,7 @@ Press **Save settings** (or Ctrl+S) after changing something. **Revert** goes ba
 
 ### Dictionary
 
-Title, description (HTML), languages, author and licence are shown by readers. **Entries are written in** says how the texts are read: HTML, HTML with MDict's numbered styles, Markdown, or plain text. Changing it doesn't convert the texts.
+Title, description (HTML), languages, author and licence are shown by readers. **Entries are written in** says how the texts are read: HTML, HTML with MDict's numbered styles, Markdown, [JSON](#entries-in-json), or plain text. Changing it doesn't convert the texts.
 
 ### Numbered styles
 
@@ -232,7 +267,7 @@ This is for people who write an app of their own for a dictionary. **Your own pr
 
 ![The check](images/check.png)
 
-**Check the project** looks for redirects that lead nowhere or in a circle, media that are missing, problems with libraries, control characters in texts, and headwords nobody can look up. Links to words without an entry are only mentioned, because many dictionaries have them. Click a line to go to the place.
+**Check the project** looks for redirects that lead nowhere or in a circle, media that are missing, problems with libraries, control characters in texts, headwords nobody can look up, and mistakes in [entries in JSON](#entries-in-json) and their views. Links to words without an entry are only mentioned, because many dictionaries have them. Click a line to go to the place.
 
 Tick **Look for missing anchors** to also find redirects whose anchor isn't in the entry. It is off at first, because it takes longer in dictionaries with many such redirects. They are only mentioned, because a script may add the element. Publishing doesn't look for them.
 
@@ -294,7 +329,7 @@ Under **Afterwards** you can have the entries that get a text from the source ma
 
 **Snapshots…** holds earlier states of the project. Studio makes them by itself when a project is opened and every half hour while it is being changed. It keeps the newest three and the last one of each of five days. **Make a snapshot now** makes one that stays until you delete it, which is a good idea before large changes. **Keep** does the same for one that is there.
 
-**Go back** restores entries, redirects, templates and settings, and first makes a snapshot of the present state. Media files and your own files aren't in snapshots.
+**Go back** restores entries, redirects, templates, views and settings, and first makes a snapshot of the present state. Media files and your own files aren't in snapshots.
 
 **After a crash** Studio offers the texts that weren't saved: **Bring back** or **Discard**. If a project is damaged, it offers to put a snapshot in its place.
 
@@ -351,7 +386,7 @@ It was tried with Chrome on Android. An iPhone and other browsers were not tried
 | Ctrl+P | Filter the entries |
 | Ctrl+Shift+B | Build |
 | Ctrl+Shift+H | Find and replace |
-| Shift+Alt+F | Format the HTML of the entry |
+| Shift+Alt+F | Format the HTML or JSON of the entry |
 | Ctrl+Z, Ctrl+Y | Undo and redo typing in the editor |
 | ↓ in the filter | Go to the list |
 | ↑ ↓, Page Up, Page Down, Home, End | Move in a list |
@@ -368,6 +403,7 @@ animals project\
   animals.odixproj     the project; open this one
   data\project.db      entries, redirects and their history
   templates\           the five templates
+  views\               the views, if the entries are in JSON
   resources\           media files
   packages\            imported media, packed
   user\                your own files

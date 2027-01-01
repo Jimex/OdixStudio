@@ -272,6 +272,8 @@ aside footer { padding: 7px 14px 8px; border-top: 1px solid var(--line); font-si
 .order button { min-height: 26px; padding: 0 7px; }
 .revert { min-height: 26px; margin-left: auto; font-size: 13px; color: var(--text); }
 .unsaved { white-space: nowrap; }
+.editor .wrong { align-items: start; justify-content: space-between; }
+.wrong > span { overflow-wrap: anywhere; max-height: 5em; overflow: auto; }
 .text { flex: 1; min-height: 0; border-top: 1px solid var(--line); }
 .monaco { height: 100%; }
 .empty { margin: auto; color: var(--quiet); }

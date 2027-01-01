@@ -203,6 +203,12 @@ fn format_html(text: String) -> String {
     studio_core::format_html(&text)
 }
 
+/// The same for JSON; what isn't JSON stays as it is.
+#[tauri::command(async)]
+fn format_json(text: String) -> String {
+    studio_core::format_json(&text)
+}
+
 #[tauri::command(async)]
 fn add_entry(studio: State<Studio>, project: Uuid, headword: String) -> Answer<Changed> {
     Ok(studio.project(project)?.add(&headword)?)
@@ -228,6 +234,12 @@ fn undo(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, overwrite: bool
 fn redo(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, overwrite: bool, job: u32, progress: Channel<JobProgress>) -> Answer<Changed> {
     let project = studio.project(project)?;
     jobs.run(job, progress, |j| project.redo(overwrite, j))
+}
+
+/// Why a build would refuse an entry in JSON or the views, with what isn't saved yet.
+#[tauri::command(async)]
+fn text_problem(studio: State<Studio>, project: Uuid, draft: Draft, template: Option<TemplateText>) -> Answer<Option<studio_core::TextProblem>> {
+    Ok(studio.project(project)?.text_problem(&draft, template.as_ref()))
 }
 
 /// The path of the page, to be shown in the preview's frame.
@@ -741,6 +753,8 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         find_link,
         save_entry,
         format_html,
+        format_json,
+        text_problem,
         add_entry,
         delete_entry,
         reorder,

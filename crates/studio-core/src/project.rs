@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime};
 
+use odix_core::view::engine::{ENTRY, SCHEMA};
 use odix_core::{ContentType, HostPage};
 use odix_project::build::{self, BuildOptions, Built};
 use odix_project::bulk::{link_words, links_to, Links};
@@ -25,7 +26,7 @@ use crate::compare::{look_at, Chosen, ComparedList, ComparedRow, ComparedTexts, 
 use crate::drafts::{Recovered, Session, Unsaved};
 use crate::list::{Index, ListView, Match, Query, Row};
 use crate::media::{content_type, copy_files, library_folder, LibraryFolder, Listing, Media, MediaFiles, MediaSource};
-use crate::preview::{base_path, host_page, Preview, Renderer};
+use crate::preview::{base_path, host_page, Preview, Renderer, TextProblem, VIEWS};
 use crate::redirects::{RedirectRow, RedirectTarget, RedirectView, Redirects};
 use crate::replace::{no_finding, BulkDone, Finding, FoundRow, FoundTexts, FoundView, LinksView, Replaced, Rows, Search};
 use crate::settings::{changed_styles, styles_of, NumberedStyle, Settings, StyleUse};
@@ -156,7 +157,7 @@ pub struct ProjectState {
     pub folder: String,
     /// False when another window or program has the project open for writing.
     pub writable: bool,
-    /// `html`, `html-compact`, `markdown` or `text`.
+    /// `html`, `html-compact`, `markdown`, `json` or `text`.
     pub content: String,
     #[ts(type = "number")]
     pub entries: u64,
@@ -189,7 +190,7 @@ pub struct Changed {
     pub media_left: Option<String>,
 }
 
-/// A shared template part and its text.
+/// A part that entries share and its text: one of the templates, or a view under `views/<name>`.
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
 pub struct TemplateText {
     pub part: String,
@@ -243,6 +244,17 @@ pub struct CheckResult {
     pub missing_sources: Vec<String>,
     /// What is wrong with the libraries the project uses.
     pub library_problems: Vec<String>,
+    /// What is wrong with the views, which entries in JSON need.
+    pub view_problems: Vec<String>,
+    /// Entries in JSON that a build refuses.
+    pub wrong_entries: Vec<WrongEntry>,
+    pub wrong_entries_count: usize,
+    /// Entries that don't fit `views/schema.json`.
+    pub against_schema: Vec<WrongEntry>,
+    pub against_schema_count: usize,
+    /// Pointers in the settings that fit nothing in any entry, each after the name of its list.
+    /// Not problems.
+    pub unused_fields: Vec<String>,
     /// These aren't counted as problems.
     pub dead_links: Vec<DeadLink>,
     pub dead_links_count: usize,
@@ -253,9 +265,19 @@ pub struct CheckResult {
     pub missing_anchors_count: usize,
 }
 
+/// An entry with what is wrong with it.
+#[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
+pub struct WrongEntry {
+    pub headword: String,
+    pub problem: String,
+}
+
 impl From<check::Check> for CheckResult {
     fn from(mut c: check::Check) -> CheckResult {
         let problems = c.problems();
+        let wrong = |v: Vec<check::WrongEntry>| (v.len(), v.into_iter().take(MAX_ROWS).map(|w| WrongEntry { headword: w.headword, problem: w.problem }).collect());
+        let (wrong_entries_count, wrong_entries) = wrong(std::mem::take(&mut c.wrong_entries));
+        let (against_schema_count, against_schema) = wrong(std::mem::take(&mut c.against_schema));
         let counts = (c.nowhere.len(), c.circles.len(), c.control_characters.len(), c.missing_media.len(), c.dead_links.len(), c.missing_anchors.len());
         for v in [&mut c.nowhere, &mut c.circles, &mut c.control_characters, &mut c.missing_anchors] {
             v.truncate(MAX_ROWS);
@@ -276,6 +298,12 @@ impl From<check::Check> for CheckResult {
             missing_media_count: counts.3,
             missing_sources: c.missing_sources,
             library_problems: c.library_problems,
+            view_problems: c.view_problems,
+            wrong_entries,
+            wrong_entries_count,
+            against_schema,
+            against_schema_count,
+            unused_fields: c.unused_fields,
             dead_links: c.dead_links.into_iter().take(MAX_ROWS).map(|l| DeadLink { word: l.word, links: l.links, first: l.first }).collect(),
             dead_links_count: counts.4,
             missing_anchors: c.missing_anchors,
@@ -389,7 +417,7 @@ impl OpenProject {
             id: m.project_id,
             manifest: project.manifest_path().to_owned(),
             session: if project.is_writable() { Some(Session::start(project.folder())?) } else { None },
-            renderer: RwLock::new(Renderer::new(m, &project.templates()?)),
+            renderer: RwLock::new(Renderer::new(m, &project.templates()?, project.views()?)),
             media: RwLock::new(Arc::new(Media::open(project.folder(), m))),
             listing: Mutex::default(),
             redirects: Mutex::default(),
@@ -712,6 +740,11 @@ impl OpenProject {
 
     fn render(&self, entries: &[(u32, String, String)], template: Option<&TemplateText>, host: &HostPage) -> String {
         self.renderer.read().unwrap_or_else(|e| e.into_inner()).page(entries, template.map(|t| (t.part.as_str(), t.text.as_str())), host)
+    }
+
+    /// Why a build would refuse the draft or the views, which only happens to entries in JSON.
+    pub fn text_problem(&self, d: &Draft, template: Option<&TemplateText>) -> Option<TextProblem> {
+        self.renderer.read().unwrap_or_else(|e| e.into_inner()).problem(&d.headword, &d.text, template.map(|t| (t.part.as_str(), t.text.as_str())))
     }
 
     /// The entry the preview shows.
@@ -1040,7 +1073,7 @@ impl OpenProject {
                 *text = new;
             }
         }
-        let page = Renderer::new(project.manifest(), &plan.templates).page(&entries, None, &host_page(&base_path(self.id)));
+        let page = Renderer::new(project.manifest(), &plan.templates, project.views()?).page(&entries, None, &host_page(&base_path(self.id)));
         Ok(Some(self.keep_page(page)))
     }
 
@@ -1193,23 +1226,36 @@ impl OpenProject {
 
     /// Makes the preview follow the templates and settings.
     fn new_renderer(&self, project: &Project) -> Result<()> {
-        *self.renderer.write().unwrap_or_else(|e| e.into_inner()) = Renderer::new(project.manifest(), &project.templates()?);
+        *self.renderer.write().unwrap_or_else(|e| e.into_inner()) = Renderer::new(project.manifest(), &project.templates()?, project.views()?);
         Ok(())
     }
 
-    /// Every part, also those that are empty, as they are in the files now.
+    /// Every part, also those that are empty, as they are in the files now. For entries in JSON also
+    /// the views; the one that every entry needs and the schema are always among them.
     pub fn templates(&self) -> Result<Vec<TemplateText>> {
         let project = locked(&self.project);
         // The preview follows a change made in another program too.
         self.new_renderer(&project)?;
         let t = project.templates()?;
-        Ok(templates::PARTS.iter().map(|p| TemplateText { part: p.to_string(), text: templates::part(&t, p).clone() }).collect())
+        let mut all: Vec<_> = templates::PARTS.iter().map(|p| TemplateText { part: p.to_string(), text: templates::part(&t, p).clone() }).collect();
+        if project.manifest().dictionary.content == ContentType::Json {
+            let mut views = project.views()?.0;
+            for name in [ENTRY, SCHEMA] {
+                views.entry(name.into()).or_default();
+            }
+            all.extend(views.into_iter().map(|(name, text)| TemplateText { part: format!("{VIEWS}{name}"), text }));
+        }
+        Ok(all)
     }
 
-    /// Saves a part, unless its file isn't `old` any more. Returns the text as it was saved.
+    /// Saves a part or a view, unless its file isn't `old` any more. An empty text removes the file.
+    /// Returns the text as it was saved.
     pub fn save_template(&self, new: &TemplateText, old: &str) -> Result<String> {
         let project = locked(&self.project);
-        let text = project.save_template(&new.part, old, &new.text)?;
+        let text = match new.part.strip_prefix(VIEWS) {
+            Some(name) => project.save_view(name, old, &new.text)?,
+            None => project.save_template(&new.part, old, &new.text)?,
+        };
         self.new_renderer(&project)?;
         Ok(text)
     }
@@ -1268,7 +1314,7 @@ impl OpenProject {
         let (real, root) = (from.canonicalize().map_err(io)?, self.folder().canonicalize().map_err(io)?);
         let inside = real.strip_prefix(&root).ok().and_then(|p| p.to_str()).map(|p| p.replace('\\', "/"));
         let (path, kind) = match (inside, kind) {
-            (Some(p), _) if p.is_empty() || ["data", "build", "backups", ".work", "templates", "user"].contains(&p.split('/').next().unwrap_or("")) => {
+            (Some(p), _) if p.is_empty() || ["data", "build", "backups", ".work", "templates", "views", "user"].contains(&p.split('/').next().unwrap_or("")) => {
                 return Err(Error::Invalid("this folder of the project has another purpose; choose one that holds only media".into()));
             }
             (Some(p), resources::SourceKind::Folder) => (p, ResourceKind::Folder),
@@ -1482,14 +1528,20 @@ impl OpenProject {
         let Some(session) = &self.session else { return Ok(Vec::new()) };
         let project = locked(&self.project);
         let db = project.db();
-        let templates = project.templates()?;
+        let (templates, views) = (project.templates()?, project.views()?);
         let exists = |item: &Unsaved| match item {
             Unsaved::Entry { draft } => Ok(db.entry(draft.uid)?.is_some()),
             Unsaved::Template { .. } => Ok(true),
         };
         let is_saved = |item: &Unsaved| match item {
             Unsaved::Entry { draft: d } => Ok(detail(db, d.uid)?.is_some_and(|e| (&e.headword, e.status, &e.text) == (&d.headword, d.status, &d.text))),
-            Unsaved::Template { part, text } => Ok(odix_tools::templates::PARTS.contains(&part.as_str()) && odix_tools::templates::part(&templates, part) == text.trim_end_matches(['\r', '\n'])),
+            Unsaved::Template { part, text } => {
+                let saved = match part.strip_prefix(VIEWS) {
+                    Some(name) => Some(views.0.get(name).map_or("", String::as_str)),
+                    None => templates::PARTS.contains(&part.as_str()).then(|| templates::part(&templates, part).as_str()),
+                };
+                Ok(saved == Some(text.trim_end_matches(['\r', '\n'])))
+            }
         };
         session.recovered(exists, is_saved)
     }
@@ -1544,7 +1596,7 @@ impl OpenProject {
     fn reload(&self, project: &Project) -> Result<()> {
         let m = project.manifest();
         let new = Index::load(project.db(), m.dictionary.key_rules())?;
-        let renderer = Renderer::new(m, &project.templates()?);
+        let renderer = Renderer::new(m, &project.templates()?, project.views()?);
         let media = Arc::new(Media::open(project.folder(), m));
         locked(&self.redirects).reset();
         let mut index = self.index.write().unwrap_or_else(|e| e.into_inner());

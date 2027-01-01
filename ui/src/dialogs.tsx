@@ -188,3 +188,20 @@ export function NewEntry({onAdd, onClose}: {onAdd: (headword: string) => void; o
     </Dialog>
   );
 }
+
+/** The name of a view: a file beside the others, which they include by it. */
+export function NewView({names, onAdd, onClose}: {names: string[]; onAdd: (name: string) => void; onClose: () => void}) {
+  const [typed, setTyped] = useState('');
+  const name = typed.trim() && typed.trim().replace(/(\.html)?$/i, '.html');
+  const fits = /^[\w-][\w.-]*\.html$/.test(name);
+  const there = names.some(n => n.toLowerCase() === name.toLowerCase());
+  return (
+    <Dialog title={t('New view')} action={t('Add')} ready={fits && !there} onSubmit={() => onAdd(name)} onClose={onClose}>
+      <label>
+        {t('Name')}
+        <input value={typed} onChange={e => setTyped(e.target.value)} placeholder="sense.html" spellCheck={false} autoFocus />
+      </label>
+      <p className={name && (!fits || there) ? 'hint bad' : 'hint'}>{there ? t('There is a view with this name already.') : t('Letters without accents, digits, - and _. Other views put it in by this name.')}</p>
+    </Dialog>
+  );
+}

@@ -28,11 +28,11 @@ pub use jobs::{Cancel, JobProgress, Reporter};
 pub use list::{ListView, Match, Row};
 pub use media::{LibraryEntry, LibraryFolder, LibraryUse, Media, MediaFile, MediaFiles, MediaSource};
 pub use phone::{phone_addresses, PhoneAddress, PhoneTexts, PhoneView, QrCode};
-pub use preview::{Preview, CLICKS, PREVIEW_CSP};
-pub use project::{Changed, CheckResult, DeadLink, Draft, EntryDetail, Generation, LinkedTo, OpenProject, MissingFile, ProjectState, PublishCheck, PublishChoices, SnapshotInfo, Status, TemplateText};
+pub use preview::{Preview, TextProblem, CLICKS, PREVIEW_CSP};
+pub use project::{Changed, CheckResult, DeadLink, Draft, EntryDetail, Generation, LinkedTo, OpenProject, MissingFile, ProjectState, PublishCheck, PublishChoices, SnapshotInfo, Status, TemplateText, WrongEntry};
 pub use redirects::{RedirectRow, RedirectTarget, RedirectView};
 pub use replace::{BulkDone, FoundRow, FoundTexts, FoundView, LinksView, Replaced, Rows, Search};
-pub use settings::{BuildProfile, NumberedStyle, Settings, StyleUse};
+pub use settings::{BuildProfile, JsonFields, NumberedStyle, Settings, StyleUse};
 pub use shared::{SharedDone, SharedLacking, SharedMoved, SharedPart, SharedTemplate, SharedView};
 pub use studio::{BuildAllSettings, BuildStep, GroupItem, ImportChoices, ImportResult, LibraryView, NewProject, ProjectItem, SolutionView, StepState, Studio};
 pub use user::{UserFile, UserFiles};
@@ -42,6 +42,11 @@ pub use odix_project::update::{Choice, Group};
 pub use odix_project::{EntryStatus, Error, Uuid};
 
 pub type Result<T> = odix_project::Result<T>;
+
+/// An entry in JSON laid out in lines, as an import does it. What isn't JSON stays as it is.
+pub fn format_json(text: &str) -> String {
+    odix_core::view::json::format(text, 2).unwrap_or_else(|_| text.into())
+}
 
 /// Takes a lock also after a panic elsewhere: what it guards is only ever replaced whole.
 fn locked<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -78,6 +83,7 @@ mod bindings {
         add(crate::RedirectRow::decl());
         add(crate::RedirectView::decl());
         add(crate::TemplateText::decl());
+        add(crate::TextProblem::decl());
         add(crate::LibraryUse::decl());
         add(crate::LibraryEntry::decl());
         add(crate::LibraryFolder::decl());
@@ -86,12 +92,14 @@ mod bindings {
         add(crate::MediaFiles::decl());
         add(crate::BuildProfile::decl());
         add(crate::NumberedStyle::decl());
+        add(crate::JsonFields::decl());
         add(crate::Settings::decl());
         add(crate::StyleUse::decl());
         add(crate::UserFile::decl());
         add(crate::UserFiles::decl());
         add(crate::MissingFile::decl());
         add(crate::DeadLink::decl());
+        add(crate::WrongEntry::decl());
         add(crate::CheckResult::decl());
         add(crate::PublishChoices::decl());
         add(crate::PublishCheck::decl());

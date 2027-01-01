@@ -37,7 +37,7 @@ const {packages} = JSON.parse(execFileSync('cargo', ['metadata', '--format-versi
 const sources = packages.filter(p => /^(odix|studio|mdx)/.test(p.name)).flatMap(p => files(path.join(path.dirname(p.manifest_path), 'src'), '.rs'));
 const rust = read(sources).replaceAll('\\u{2019}', '’').replaceAll('\\u{201c}', '“').replaceAll('\\u{201d}', '”').replaceAll('\\"', '"').replaceAll('\\\\', '\\').toLowerCase();
 /** Texts of other crates, and those that are put together from pieces. */
-const ELSEWHERE = ['unclosed group', 'unopened group', 'unclosed character class', 'unrecognized escape sequence', 'incomplete escape sequence', 'repetition operator'];
+const ELSEWHERE = ['unclosed group', 'unopened group', 'unclosed character class', 'unrecognized escape sequence', 'incomplete escape sequence', 'repetition operator', '{0} (in {1}:{2})', 'invalid operation'];
 const PIECES = /^(1 entry|\{0\} is another|Status of|Delete \{0\}|Delete 1|Replace in|Rename \{0\}|Rename 1|the name \{0\} |the (title|name|headword|redirect \w+) (is empty|\{0\} contains)|\{0\} not found)/;
 for (const [text, ...both] of BACKEND) {
   for (const other of both) if (all(text).sort().join() !== all(other).sort().join() && !/^the name \{0\} is empty/.test(text)) problems.push(`other parts in ${JSON.stringify(other)}`);

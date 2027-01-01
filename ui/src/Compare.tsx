@@ -120,8 +120,9 @@ type Selection = Marks & {row: ComparedRow};
 const rowId = (r: ComparedRow) => String(r.id);
 const NOTHING: ComparedList = {gen: 0, total: 0, first: []};
 
-export function Compare({project, view, hidden, revision, busy, matches, onChoices, onImport, onAgain, onEnd, onLink}: {
+export function Compare({project, content, view, hidden, revision, busy, matches, onChoices, onImport, onAgain, onEnd, onLink}: {
   project: string;
+  content: string;
   view: ComparisonView;
   hidden: boolean;
   /** The project's present one. */
@@ -372,7 +373,7 @@ export function Compare({project, view, hidden, revision, busy, matches, onChoic
                   </span>
                 </div>
                 <div className="text">
-                  <div className="monaco" hidden={page && texts?.theirs != null}>{texts && <TextDiff mine={texts.mine ?? ''} theirs={texts.theirs ?? ''} />}</div>
+                  <div className="monaco" hidden={page && texts?.theirs != null}>{texts && <TextDiff mine={texts.mine ?? ''} theirs={texts.theirs ?? ''} content={content} />}</div>
                   {page && !hidden && texts?.theirs != null && <Preview id={`${view.revision} ${row.id}`} make={make} onLink={onLink} />}
                 </div>
               </>

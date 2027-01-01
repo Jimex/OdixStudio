@@ -29,6 +29,8 @@ position
 find_link
 save_entry
 format_html
+format_json
+text_problem
 add_entry
 delete_entry
 reorder

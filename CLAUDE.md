@@ -62,6 +62,14 @@ What counts as shared, what may go where and the moving are `odix-project`'s (`s
 - **Undo covers entries, redirects and what moving shared markup did to the templates.** Other changes to templates, and media, settings and the author's own files (`user/`, `user.rs`), are files. Snapshots don't hold media or `user/` either, so replacing or deleting one of those files asks first.
 - **A numbered style that entries use can't be removed,** which `save_settings` checks, and changing one asks first with the number of entries: DictTango ties its users' edits to the finished HTML, which the styles are a part of.
 
+## Entries in JSON
+
+What is right, the HTML and the layout come from `odix-view` in the ODIX repository, never from Monaco or `JSON.parse`, which know other rules. Monaco adds colours, and proposes and marks what the project's schema says.
+
+- **Views are more parts of the Templates tab,** named `views/<file>` everywhere, also among the unsaved texts. `entry.html` and `schema.json` are always there for a dictionary in JSON; an empty text means no file.
+- **Wrong JSON can be saved and wrong views too.** `text_problem` says what a build would, with the line, and the preview then lists the entry's fields.
+- **The schema reaches an editor by the address of its text** (`inmemory://entry/<project>/…`), because several projects are open at once. Nothing it names is ever fetched.
+
 ## The preview
 
 A dictionary's HTML and scripts are other people's code. The preview is a sandboxed frame in the editor's webview, held in by: `sandbox="allow-scripts"`, `PREVIEW_CSP` on every response, `frame-src` in the editor's own policy, no WebRTC in any frame (a policy can't stop it), and commands granted to the webview `main`. Tauri's object is visible in the frame, but its calls are refused. Messages from the frame are untrusted input, so a link is followed only when `CLICKS` reports it: Studio's own script, which runs in the frame before the page's and has a private channel for real clicks.

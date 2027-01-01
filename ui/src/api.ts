@@ -3,7 +3,7 @@ import {Channel, invoke} from '@tauri-apps/api/core';
 import {said} from './i18n';
 import type {
   BuildStep, BulkDone, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, FoundRow, FoundTexts, FoundView, Generation, Group, Imported, ImportChoices, ImportResult, JobProgress, LibraryFolder, LibraryView, LinkedTo, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, NumberedStyle, PhoneAddress, PhoneTexts, PhoneView, ProjectState, PublishCheck, PublishChoices, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Row, Rows, Search, Settings, SharedLacking, SharedMoved, SharedPlace, SharedView, SnapshotInfo,
-  SolutionView, SourceLook, SourceRelation, Status, StyleUse, TemplateText, Unsaved, UserFiles,
+  SolutionView, SourceLook, SourceRelation, Status, StyleUse, TemplateText, TextProblem, Unsaved, UserFiles,
 } from './types';
 
 /** An error of the backend: a code that stays the same, and a text, which `failure` puts in the interface's language. */
@@ -76,6 +76,9 @@ export const api = {
   save: (project: string, draft: Draft) => invoke<Changed>('save_entry', {project, draft}),
   /** Lays HTML out in lines, as an import does. */
   formatHtml: (text: string) => invoke<string>('format_html', {text}),
+  formatJson: (text: string) => invoke<string>('format_json', {text}),
+  /** Why a build would refuse an entry in JSON, or the views; null when it wouldn't. */
+  textProblem: (project: string, draft: Draft, template: TemplateText | null) => invoke<TextProblem | null>('text_problem', {project, draft, template}),
   add: (project: string, headword: string) => invoke<Changed>('add_entry', {project, headword}),
   remove: (project: string, uid: string) => invoke<Changed>('delete_entry', {project, uid}),
   reorder: (project: string, headword: string, order: string[], show: string) => invoke<Changed>('reorder', {project, headword, order, show}),
@@ -91,7 +94,7 @@ export const api = {
   deleteRedirect: (project: string, uid: string) => invoke<Changed>('delete_redirect', {project, uid}),
 
   templates: (project: string) => invoke<TemplateText[]>('templates', {project}),
-  /** Refused when the file no longer holds `old`. Gives the text as it was saved. */
+  /** Refused when the file no longer holds `old`. Gives the text as it was saved. An empty one removes the file. */
   saveTemplate: (project: string, template: TemplateText, old: string) => invoke<string>('save_template', {project, template, old}),
 
   media: (project: string) => invoke<MediaSource[]>('media', {project}),

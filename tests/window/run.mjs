@@ -1,7 +1,7 @@
 // Drives the real window with real mouse and keyboard input, through WebView2's debugging port.
 //   node tests/window/run.mjs [path of the program] [folder for pictures]
 // SCHEME=dark or light shows it so, whatever the system does.
-// PART=words, recovery, tabs, large, solution, library, compare, bulk, shared, styles, publish, phone or languages runs one part.
+// PART=words, recovery, tabs, large, solution, library, compare, bulk, shared, styles, json, publish, phone or languages runs one part.
 // PART=manual takes the pictures of the manual: with LANGUAGE=en or zh-Hans, and in FOLDER, which must not exist yet and is
 // seen in them, so it shouldn't name anyone. It is deleted afterwards.
 // Everything else is made in a temporary folder with a browser profile of its own.
@@ -1689,6 +1689,118 @@ async function shared(dir) {
   ok('shared parts: undo asks before it drops an edited template');
 }
 
+/** Entries in JSON: typing with the schema's help, what is wrong with them, their views and settings. */
+async function json(dir) {
+  const inDir = (...p) => path.join(dir, ...p);
+  const views = {
+    'entry.html': '<h1>{{ headword }}</h1>{% for s in entry.senses %}{% include "sense.html" %}{% endfor %}',
+    'sense.html': '<p>{{ s.text }} {% for w in s.see|default([]) %}<a href="{{ w|entry_link }}">{{ w }}</a>{% endfor %}</p>',
+    'schema.json': JSON.stringify({type: 'object', properties: {senses: {type: 'array'}, level: {type: 'number', description: 'How hard the word is'}}}),
+  };
+  fs.writeFileSync(inDir('words.txt'), 'ant\n{"senses":[{"text":"small","see":["bee"]}],"level":1.10}\n</>\nbee\n{"senses":[{"text":"flies"}]}\n</>\ncat\n{"senses":[{"text":"purrs","see":["gone"]}],"level":"x"}\n</>\n');
+  fs.writeFileSync(inDir('words.meta.json'), JSON.stringify({title: 'Words', content: 'json', casefold: 'full', json: {words: ['/senses/*/see/*']}}));
+  fs.mkdirSync(inDir('words.views'));
+  for (const [name, text] of Object.entries(views)) fs.writeFileSync(inDir('words.views', name), text);
+  const app = await App.start(dir);
+  await importTexts(app, inDir('words.txt'), 3);
+  const project = inDir('words project');
+  const wrong = () => app.js(`${seen('.wrong')}.map(n=>n.innerText).join()`);
+  const marks = () => app.js(`${seen('.monaco .squiggly-error,.monaco .squiggly-warning')}.length`);
+  const laidOut = '{\n  "senses": [\n    {\n      "text": "small",\n      "see": [\n        "bee"\n      ]\n    }\n  ],\n  "level": 1.10\n}';
+
+  await app.open('ant');
+  await app.previewSays('small bee');
+  await app.until(async () => (await app.text()) === laidOut, 'the entry in lines');
+  assert(await app.js(`new Set(${seen('.monaco .view-line span span')}.map(s=>getComputedStyle(s).color)).size>2`), 'the colours of JSON');
+  assert.equal(await app.unsaved(), false);
+  await app.picture('json');
+  // The schema marks what doesn't fit, which a build takes all the same.
+  await app.open('cat');
+  await app.until(marks, 'the mark of the schema');
+  assert.equal(await wrong(), '');
+  ok('entries in JSON: laid out, coloured, shown by their views, marked by the schema');
+
+  await app.open('ant');
+  await app.until(async () => (await app.text()) === laidOut, 'the entry');
+  await app.write('x');
+  await app.until(async () => /^Line 11: there is more after the end of the entry/.test(await wrong()), 'what is wrong and where');
+  await app.previewSays('{');
+  await app.picture('json-wrong');
+  await app.button('Go there');
+  await app.until(() => app.js(`document.querySelector('.line-numbers.active-line-number')?.textContent==='11'`), 'the line');
+  await app.button('Revert');
+  await app.until(async () => (await app.text()) === laidOut && !(await wrong()), 'the saved text');
+  const menu = await app.editorMenu();
+  assert(menu.items.includes('Format JSON') && !menu.items.some(i => /^Format (HTML|Document|Selection)/.test(i)), `in the menu: ${menu.items}`);
+  await app.key('Escape', 27);
+  // One line, and laid out again with the keys.
+  await app.replace(app.editor, '{"senses":[{"text":"tiny"}],"level":1.10}');
+  // The editor closes brackets by itself, and a text that arrives in one piece doesn't type over them.
+  await app.key('Delete', 46);
+  await app.key('Delete', 46);
+  await app.previewSays('tiny');
+  await app.key('f', 70, {shift: true, alt: true});
+  await app.until(async () => (await app.text()).includes('\n  "level": 1.10\n'), 'the formatted text');
+  await app.key('s', 83, {ctrl: true});
+  await app.until(async () => !(await app.unsaved()), 'saving');
+  ok('entries in JSON: what is wrong is said with its line, and formatting');
+
+  // A view is seen before it is saved, and named when it is wrong.
+  await app.tab('Templates');
+  const part = app.field('Template');
+  await app.until(async () => (await app.js(`${part}.value`)) === 'views/entry.html', 'the view of every entry');
+  assert.deepEqual(await app.js(`[...${part}.options].map(o=>o.value).slice(0,4)`), ['views/entry.html', 'views/schema.json', 'views/sense.html', 'page_head']);
+  await app.write('<hr>{{ entry.level }}');
+  await app.previewSays('1.10');
+  await app.picture('json-views');
+  await app.write('{% end %}');
+  await app.until(async () => /entry\.html/.test(await wrong()), 'what is wrong with the view');
+  await app.button('Revert');
+  await app.until(async () => !(await wrong()) && !(await app.unsaved()), 'the saved view');
+  await app.button('New view…');
+  await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the dialog');
+  await app.type('sense');
+  await app.until(async () => /There is a view with this name/.test(await app.js(`document.querySelector('dialog').innerText`)), 'the name that is taken');
+  await app.type('s');
+  await app.button('Add');
+  await app.until(async () => (await app.js(`${part}.value`)) === 'views/senses.html', 'the new view');
+  await app.write('<b>new</b>');
+  await app.key('s', 83, {ctrl: true});
+  await app.until(() => fs.existsSync(path.join(project, 'views/senses.html')), 'its file');
+  app.dialogs.push('Delete');
+  await app.button('Delete view');
+  await app.until(() => !fs.existsSync(path.join(project, 'views/senses.html')), 'the deletion');
+  await app.until(async () => (await app.js(`${part}.value`)) === 'views/entry.html', 'the view that is left');
+  ok('views: seen before they are saved, added and deleted');
+
+  // The check, and the settings that say what fields mean.
+  await app.tab('Settings');
+  await app.until(async () => /Fields of the entries/.test(await app.panel()), 'the fields');
+  await app.js(`${seen('textarea.code')}[1].scrollIntoView({block:'center'})`);
+  await app.replace(`${seen('textarea.code')}[1]`, '/senses/*/note');
+  await app.picture('json-settings');
+  await app.button('Save settings');
+  await app.until(async () => JSON.parse(fs.readFileSync(path.join(project, 'words.odixproj'), 'utf8')).dictionary.json.markup?.[0] === '/senses/*/note', 'the saved fields');
+  await app.tab('Check');
+  await app.button('Check the project');
+  await app.until(async () => /1 problem in 3 entries/.test(await app.panel()), 'the check');
+  const says = await app.panel();
+  assert(/1 entry doesn’t fit the schema/.test(says) && /1 linked word has no entry/.test(says) && /1 pointer in the settings fits nothing/.test(says), says);
+  await app.picture('json-check');
+  await app.button('Build');
+  await app.until(async () => /Built 3 entries/.test(await app.status()), 'the build', 20000);
+
+  // Replacing leaves out what would no longer be JSON.
+  await app.tab('Replace');
+  await app.replace(`${seen('form[aria-label="Find and replace"] input')}[0]`, '"flies"');
+  await app.replace(`${seen('form[aria-label="Find and replace"] input')}[1]`, 'flies');
+  await app.button('Find');
+  await app.until(async () => /no longer be JSON: 1 entry/.test(await app.panel()), 'the entry that is left out');
+  ok('entries in JSON: settings, check, build and replacing');
+  await app.close();
+  assert.deepEqual(app.errors, []);
+}
+
 /** The last check, and the finished files in a folder. */
 async function styles(dir) {
   const inDir = (...p) => path.join(dir, ...p);
@@ -2432,7 +2544,7 @@ async function manual(dir) {
   }
 }
 
-const parts = process.env.PART === 'manual' ? [manual] : [large, phone, words, tabs, solution, languages, recovery, compare, shared, bulk, styles, publish, library].filter(f => !process.env.PART || f.name === process.env.PART);
+const parts = process.env.PART === 'manual' ? [manual] : [large, phone, words, tabs, solution, languages, recovery, compare, shared, bulk, styles, json, publish, library].filter(f => !process.env.PART || f.name === process.env.PART);
 const giveUp = why => {
   console.error(why);
   for (const a of running) a.process.kill();

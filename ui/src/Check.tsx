@@ -3,7 +3,7 @@ import {type ReactNode, useState} from 'react';
 import {failure} from './api';
 import {Option} from './dialogs';
 import {said, t} from './i18n';
-import type {CheckResult} from './types';
+import type {CheckResult, WrongEntry} from './types';
 import {entries, links, redirects} from './words';
 
 const more = (total: number, list: unknown[]) => total > list.length && <p className="hint">{t('and {n} more', {n: total - list.length})}</p>;
@@ -36,6 +36,12 @@ export function Check({result, stale, busy, onCheck, onRedirect, onPlace}: {
       {more(total, list)}
     </>
   );
+  const wrong = (list: WrongEntry[], total: number) => (
+    <>
+      {list.map((w, i) => <button key={i} className="line" onClick={() => onPlace(w.headword)}><span className="grow">{w.headword}</span><span className="quiet">{said(w.problem)}</span></button>)}
+      {more(total, list)}
+    </>
+  );
   const redirect = (x: string) => onRedirect(x.split(' → ')[0]);
   return (
     <div className="scroll">
@@ -48,6 +54,11 @@ export function Check({result, stale, busy, onCheck, onRedirect, onPlace}: {
       {!result && <p className="hint">{t('Looks for redirects that lead nowhere, linked media that are missing, words nobody can look up, and links to words without an entry. Choose a line of the result to go there.')}</p>}
       {result && (
         <>
+          <Group title={t('{n} {n|problem|problems} with the views', {n: result.view_problems.length})} count={result.view_problems.length} hint={t('They make HTML of entries in JSON. Nothing can be built before they are right.')}>
+            {result.view_problems.map(s => <div key={s} className="line">{said(s)}</div>)}
+          </Group>
+          <Group title={t('{n} {n|entry is|entries are} wrong', {n: result.wrong_entries_count})} count={result.wrong_entries_count} hint={t('Their JSON isn’t right, or the views can’t show them. A build stops at them.')}>{wrong(result.wrong_entries, result.wrong_entries_count)}</Group>
+          <Group title={t('{n} {n|entry doesn’t|entries don’t} fit the schema', {n: result.against_schema_count})} count={result.against_schema_count} hint={t('The first thing that isn’t as schema.json wants it. They can still be built.')}>{wrong(result.against_schema, result.against_schema_count)}</Group>
           <Group title={t('{n} {n|redirect leads|redirects lead} nowhere', {n: result.nowhere_count})} count={result.nowhere_count} hint={t('No entry has this headword. A build leaves these redirects out.')}>{lines(result.nowhere, result.nowhere_count, redirect)}</Group>
           <Group title={t('{n} {n|redirect leads|redirects lead} in a circle', {n: result.circles_count})} count={result.circles_count} hint={t('They only lead to each other. A build leaves them out.')}>{lines(result.circles, result.circles_count, redirect)}</Group>
           <Group title={t('{n} media {n|file is|files are} missing', {n: result.missing_media_count})} count={result.missing_media_count} hint={t('They are linked, but in none of the project’s media sources. Upper and lower case matter.')}>
@@ -70,6 +81,9 @@ export function Check({result, stale, busy, onCheck, onRedirect, onPlace}: {
             {more(result.dead_links_count, result.dead_links)}
           </Group>
           <Group title={t('{n} {n|redirect leads to a place that isn’t in its entry|redirects lead to places that aren’t in their entries}', {n: result.missing_anchors_count})} count={result.missing_anchors_count} hint={t('The entry has no element with this id, so it opens at its start. Redirects that go by way of such a redirect are listed too. Not counted as a problem, since a script may make the element.')}>{lines(result.missing_anchors, result.missing_anchors_count, redirect)}</Group>
+          <Group title={t('{n} {n|pointer|pointers} in the settings {n|fits|fit} nothing', {n: result.unused_fields.length})} count={result.unused_fields.length} hint={t('No entry has such a field. Not counted as a problem.')}>
+            {result.unused_fields.map(f => <div key={f} className="line">{f}</div>)}
+          </Group>
           <Group title={t('Words nobody can look up')} count={result.entries_without_key + result.redirects_without_key} hint={t('Nothing is left of these words when the settings’ rules for looking up are applied.')}>
             <div className="line">{t('{entries}, {redirects}', {entries: entries(result.entries_without_key), redirects: redirects(result.redirects_without_key)})}</div>
           </Group>

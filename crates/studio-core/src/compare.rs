@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use odix_core::NormProfile;
+use odix_core::{ContentType, NormProfile};
 use odix_project::update::{compare, look, Choice, Comparison, Group, Relation, Updated};
 use odix_project::{Error, Import, Project, Target, Uuid};
 use odix_tools::job::Job;
@@ -369,7 +369,11 @@ impl Comparing {
             Some(uid) => p.db().entry(uid)?,
             None => None,
         };
-        let mine = live.as_ref().map(|e| p.db().text(e.uid)).transpose()?.flatten();
+        let mut mine = live.as_ref().map(|e| p.db().text(e.uid)).transpose()?.flatten();
+        if p.manifest().dictionary.content == ContentType::Json {
+            // As the source's is, so that only what really differs shows.
+            mine = mine.map(|t| crate::format_json(&t));
+        }
         Ok(Some(ComparedTexts { headword: self.c.headword(i).to_owned(), entry: live.map(|e| e.uid), mine, theirs: self.c.text(i)? }))
     }
 }

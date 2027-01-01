@@ -60,7 +60,8 @@ pub struct FoundView {
     /// How many entries are to be changed, and how often something is replaced in them.
     pub chosen: usize,
     pub times: usize,
-    /// Entries that are left out because their headword would be empty or have a control character.
+    /// Entries that are left out because their headword would be empty or have a control character, or
+    /// because their text would no longer be JSON.
     pub unfit: usize,
     pub first: Vec<FoundRow>,
 }
@@ -159,7 +160,8 @@ impl Finding {
             let (found, unfit) = find_headwords(p, &replacer, only.as_ref())?;
             (found.into_iter().map(|f| Item { found: Found { uid: f.uid, headword: f.headword, times: 1, hash: [0; 8] }, new: Some(f.new), on: true }).collect(), unfit)
         } else {
-            (find_texts(p, &replacer, only.as_ref(), job)?.into_iter().map(|found| Item { found, new: None, on: true }).collect(), 0)
+            let (found, unfit) = find_texts(p, &replacer, only.as_ref(), job)?;
+            (found.into_iter().map(|found| Item { found, new: None, on: true }).collect(), unfit)
         };
         Ok(Finding { search, only, replacer, revision, unfit, gen: next(), items })
     }

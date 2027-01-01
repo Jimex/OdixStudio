@@ -6,16 +6,45 @@ import 'monaco-editor/languages/definitions/css/register.js';
 import 'monaco-editor/languages/definitions/html/register.js';
 import 'monaco-editor/languages/definitions/javascript/register.js';
 import 'monaco-editor/languages/definitions/markdown/register.js';
+import {jsonDefaults} from 'monaco-editor/languages/features/json/register.js';
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker';
+import JsonWorker from 'monaco-editor/language/json/json.worker.js?worker';
 import {api} from './api';
 import {t} from './i18n';
 
-self.MonacoEnvironment = {getWorker: () => new EditorWorker()};
+self.MonacoEnvironment = {getWorker: (_, label) => (label === 'json' ? new JsonWorker() : new EditorWorker())};
+
+// Laying out is ours: Monaco's own would be a second command for it.
+jsonDefaults.setModeConfiguration({...jsonDefaults.modeConfiguration, documentFormattingEdits: false, documentRangeFormattingEdits: false});
+/** What the entries of a project have to look like, by its id. */
+const schemas = new Map<string, unknown>();
+/** Gives a project's `schema.json` to the editors of its entries; empty for none. They then propose fields and mark what doesn't fit. */
+export function setSchema(project: string, text: string) {
+  let schema: unknown;
+  try {
+    schema = text.trim() ? JSON.parse(text) : undefined;
+  } catch {
+    // Half typed: the last one that could be read stays.
+    return;
+  }
+  if (JSON.stringify(schemas.get(project)) === JSON.stringify(schema)) return;
+  if (schema === undefined) schemas.delete(project);
+  else schemas.set(project, schema);
+  jsonDefaults.setDiagnosticsOptions({
+    validate: true,
+    allowComments: false,
+    schemaValidation: 'warning',
+    // Nothing is fetched, whatever a schema refers to.
+    enableSchemaRequest: false,
+    schemas: [...schemas].map(([id, schema]) => ({uri: `inmemory://schema/${id}`, fileMatch: [`/${id}/*`], schema})),
+  });
+}
+let models = 0;
 
 /** Longer texts are edited without colours, which would make typing slow. */
 const PLAIN_ABOVE = 500_000;
 
-const LANGUAGE: Record<string, string> = {html: 'html', 'html-compact': 'html', markdown: 'markdown', text: 'plaintext'};
+const LANGUAGE: Record<string, string> = {html: 'html', 'html-compact': 'html', markdown: 'markdown', json: 'json', text: 'plaintext', view: 'html'};
 const dark = matchMedia('(prefers-color-scheme: dark)');
 /** The colours of `styles.css`; Monaco takes no variables. */
 const theme = (name: string, base: 'vs' | 'vs-dark', c: Record<'back' | 'text' | 'quiet' | 'line' | 'at' | 'picked' | 'accent' | 'tag' | 'name' | 'value', string>) => {
@@ -23,7 +52,8 @@ const theme = (name: string, base: 'vs' | 'vs-dark', c: Record<'back' | 'text' |
   monaco.editor.defineTheme(name, {
     base,
     inherit: true,
-    rules: [{token: '', foreground: c.text}, ...both('tag', c.tag), ...both('delimiter', c.tag), ...both('attribute.name', c.name), ...both('attribute.value', c.value), ...both('comment', c.quiet)],
+    rules: [{token: '', foreground: c.text}, ...both('tag', c.tag), ...both('delimiter', c.tag), ...both('attribute.name', c.name), ...both('attribute.value', c.value), ...both('comment', c.quiet),
+      {token: 'string.key.json', foreground: c.name}, {token: 'string.value.json', foreground: c.value}, {token: 'number.json', foreground: c.tag}, {token: 'keyword.json', foreground: c.tag}],
     colors: {
       'editor.background': `#${c.back}`,
       'editor.foreground': `#${c.text}`,
@@ -58,11 +88,11 @@ const LOOK = {guides: {indentation: false}, bracketPairColorization: {enabled: f
  *  both, so that has to have the class Monaco gives them to. */
 const HOST = 'monaco monaco-component';
 
-/** Lays the HTML out in lines, as an import does, in one step that can be undone. */
-async function format(e: monaco.editor.ICodeEditor) {
+/** Lays the text out in lines, as an import does, in one step that can be undone. */
+async function format(e: monaco.editor.ICodeEditor, layOut: (text: string) => Promise<string>) {
   const model = e.getModel()!;
   const [text, version] = [model.getValue(monaco.editor.EndOfLinePreference.LF), model.getVersionId()];
-  const laidOut = await api.formatHtml(text);
+  const laidOut = await layOut(text);
   // Something was typed or another entry opened meanwhile.
   if (laidOut === text || e.getModel() !== model || model.getVersionId() !== version) return;
   // Only white space changes, so the cursor stays behind the same character.
@@ -83,8 +113,14 @@ export interface Doc {
   text: string;
 }
 
+/** A place in a text, from 1. Each object is shown once. */
+export interface At {
+  line: number;
+  column: number;
+}
+
 /** Two texts side by side, to look at. */
-export function TextDiff({mine, theirs}: {mine: string; theirs: string}) {
+export function TextDiff({mine, theirs, content = 'html'}: {mine: string; theirs: string; content?: string}) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<monaco.editor.IStandaloneDiffEditor>(null);
   useLayoutEffect(() => {
@@ -116,20 +152,21 @@ export function TextDiff({mine, theirs}: {mine: string; theirs: string}) {
   useLayoutEffect(() => {
     const e = editor.current!;
     const old = e.getModel();
-    const model = (text: string) => monaco.editor.createModel(text, text.length > PLAIN_ABOVE ? 'plaintext' : 'html');
+    const model = (text: string) => monaco.editor.createModel(text, text.length > PLAIN_ABOVE ? 'plaintext' : LANGUAGE[content]);
     e.setModel({original: model(mine), modified: model(theirs)});
     e.revealFirstDiff();
     old?.original.dispose();
     old?.modified.dispose();
-  }, [mine, theirs]);
+  }, [mine, theirs, content]);
   return <div className={HOST} ref={host} />;
 }
 
-/** `onChange` says which text was changed: one that is about to be replaced still takes a key. */
-export function TextEditor({doc, content, readOnly, onChange}: {doc: Doc; content: string; readOnly: boolean; onChange: (text: string, doc: Doc) => void}) {
+/** `onChange` says which text was changed: one that is about to be replaced still takes a key.
+ *  `project`: whose entry it is, for the schema. `at`: where to put the cursor. */
+export function TextEditor({doc, content, readOnly, project, at, onChange}: {doc: Doc; content: string; readOnly: boolean; project?: string; at?: At | null; onChange: (text: string, doc: Doc) => void}) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<monaco.editor.IStandaloneCodeEditor>(null);
-  const isHtml = useRef<monaco.editor.IContextKey<boolean>>(null);
+  const laidOutAs = useRef<monaco.editor.IContextKey<string>>(null);
   const change = useRef(onChange);
   change.current = onChange;
 
@@ -153,15 +190,17 @@ export function TextEditor({doc, content, readOnly, onChange}: {doc: Doc; conten
       fixedOverflowWidgets: true,
     });
     editor.current = e;
-    isHtml.current = e.createContextKey('odixHtml', false);
-    e.addAction({
-      id: 'odix.format',
-      label: t('Format HTML'),
-      precondition: 'odixHtml && !editorReadonly',
-      keybindings: [monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.KeyF],
-      contextMenuGroupId: '1_modification',
-      run: format,
-    });
+    laidOutAs.current = e.createContextKey('odixFormat', '');
+    for (const [as, label, layOut] of [['html', t('Format HTML'), api.formatHtml], ['json', t('Format JSON'), api.formatJson]] as const) {
+      e.addAction({
+        id: `odix.format.${as}`,
+        label,
+        precondition: `odixFormat == ${as} && !editorReadonly`,
+        keybindings: [monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.KeyF],
+        contextMenuGroupId: '1_modification',
+        run: e => format(e, layOut),
+      });
+    }
     return () => {
       e.getModel()?.dispose();
       e.dispose();
@@ -171,11 +210,11 @@ export function TextEditor({doc, content, readOnly, onChange}: {doc: Doc; conten
   useLayoutEffect(() => {
     const e = editor.current!;
     const old = e.getModel();
-    const model = monaco.editor.createModel(doc.text, doc.text.length > PLAIN_ABOVE ? 'plaintext' : LANGUAGE[content]);
+    const model = monaco.editor.createModel(doc.text, doc.text.length > PLAIN_ABOVE ? 'plaintext' : LANGUAGE[content], content === 'json' ? monaco.Uri.parse(`inmemory://entry/${project ?? 'none'}/${++models}.json`) : undefined);
     e.setModel(model);
     old?.dispose();
     // In compact HTML a marker may stand for a `<pre>`.
-    isHtml.current!.set(content === 'html');
+    laidOutAs.current!.set(content === 'html' || content === 'json' ? content : '');
     // Monaco gives all lines the same ending and drops a byte-order mark. That alone is no edit:
     // an entry that was only looked at must stay as it is, byte for byte.
     const loaded = model.getValue();
@@ -184,8 +223,15 @@ export function TextEditor({doc, content, readOnly, onChange}: {doc: Doc; conten
       change.current(text === loaded ? doc.text : text, doc);
     });
     return () => listener.dispose();
-  }, [doc, content]);
+  }, [doc, content, project]);
 
+  useEffect(() => {
+    if (!at) return;
+    const [e, to] = [editor.current!, {lineNumber: at.line, column: at.column}];
+    e.setPosition(to);
+    e.revealPositionInCenterIfOutsideViewport(to);
+    e.focus();
+  }, [at]);
   useEffect(() => editor.current!.updateOptions({readOnly}), [readOnly]);
   return <div className={HOST} ref={host} />;
 }

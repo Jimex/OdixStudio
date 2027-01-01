@@ -9,7 +9,7 @@ use odix_project::{Edit, EntryStatus, Manifest, Project, Target, Uuid};
 use odix_tools::job::NoJob;
 use odix_workspace::Workspace;
 
-use crate::{BuildStep, Cancel, Changed, Choice, ComparedList, ComparisonView, Draft, Error, Group, ImportChoices, Match, OpenProject, PublishChoices, RedirectTarget, Reporter, Rows, Search, SourceRelation, Status, StepState, Studio, Unsaved};
+use crate::{BuildStep, Cancel, Changed, Choice, ComparedList, ComparisonView, Draft, Error, Group, ImportChoices, Match, OpenProject, PublishChoices, RedirectTarget, Reporter, Rows, Search, SourceRelation, Status, StepState, Studio, TemplateText, Unsaved};
 
 /// A folder under the system temp folder, deleted on drop.
 struct Dir(PathBuf);
@@ -1727,4 +1727,133 @@ fn numbered_styles_are_edited() {
         assert!(e.code() == "invalid" && e.to_string().contains(why), "{e}");
     }
     assert_eq!(p.settings().styles.len(), 3);
+}
+
+const VIEW: &str = "<b>{{ entry.n }}</b>{% for w in entry.see %}<a href=\"{{ w|entry_link }}\">{{ w }}</a>{% endfor %}<img src=\"{{ 'i.png'|res }}\">";
+
+/// An open project in JSON with one view.
+fn json_project<const N: usize>(dir: &Dir, entries: [(&str, &str); N]) -> (OpenProject, [Uuid; N]) {
+    let (p, ids) = project(dir, entries);
+    let mut s = p.settings();
+    (s.content, s.json.words) = (odix_core::ContentType::Json, vec![" /see/* ".into(), String::new()]);
+    p.save_settings(&s, &NoJob).unwrap();
+    assert_eq!(p.settings().json.words, ["/see/*"]);
+    p.save_template(&view("entry.html", VIEW), "").unwrap();
+    (p, ids)
+}
+
+fn view(name: &str, text: &str) -> TemplateText {
+    TemplateText { part: format!("views/{name}"), text: text.into() }
+}
+
+#[test]
+fn json_is_seen_and_checked_before_it_is_saved() {
+    let dir = Dir::new();
+    let (p, [a]) = json_project(&dir, [("ant", "{\"n\": 1.10, \"see\": [\"bee\"]}")]);
+    assert_eq!(p.state().unwrap().content, "json");
+    let d = draft(&p, a);
+    let base = format!("/{}/", p.id());
+    assert!(page(&p, &d).contains(&format!("<b>1.10</b><a href=\"{base}entry/bee\">bee</a><img src=\"{base}res/i.png\">")), "{}", page(&p, &d));
+    assert_eq!(p.text_problem(&d, None), None);
+
+    // A reader would list the fields of what can't be shown, and so does the page.
+    let typed = Draft { text: "{\n  \"n\": 1,\n  \"n\": 2\n}".into(), ..d.clone() };
+    let why = p.text_problem(&typed, None).unwrap();
+    assert!(!why.of_views && why.at == Some((3, 3)) && why.message.contains("twice"), "{why:?}");
+    assert!(page(&p, &typed).contains("odix-plain"));
+    let typed = Draft { text: "{\"n\": [1], \"see\": 5}".into(), ..d.clone() };
+    let why = p.text_problem(&typed, None).unwrap();
+    assert!(!why.of_views && why.at.is_none() && why.message.contains("entry.html"), "{why:?}");
+
+    // Views are parts like the templates, and are seen before they are saved.
+    let names = |p: &OpenProject| p.templates().unwrap().into_iter().filter_map(|t| t.part.strip_prefix("views/").map(str::to_owned)).collect::<Vec<_>>();
+    assert_eq!(names(&p), ["entry.html", "schema.json"]);
+    let typed = view("entry.html", "<i>{% include \"part.html\" %}</i>\n");
+    let why = p.text_problem(&d, Some(&typed)).unwrap();
+    assert!(why.of_views && why.message.contains("part.html"), "{why:?}");
+    p.save_template(&view("part.html", "{{ headword }}"), "").unwrap();
+    assert_eq!(p.text_problem(&d, Some(&typed)), None);
+    let path = p.preview(&d, Some(&typed)).unwrap();
+    assert!(String::from_utf8(p.serve(path.strip_prefix(&base).unwrap()).body).unwrap().contains("<i>ant</i>"));
+    assert!(page(&p, &d).contains("<b>1.10</b>"), "not saved");
+    // Emptied, it is no view any more.
+    assert!(p.text_problem(&d, Some(&view("entry.html", "\n"))).unwrap().of_views);
+    p.save_template(&view("part.html", ""), "{{ headword }}").unwrap();
+    assert_eq!(names(&p), ["entry.html", "schema.json"]);
+    assert!(p.save_template(&view("../x.html", "x"), "").is_err());
+    assert_eq!(p.save_template(&view("entry.html", "x"), "old").unwrap_err().code(), "changed-on-disk");
+
+    // Another program's change is seen when the templates are read.
+    std::fs::write(dir.join("p/views/entry.html"), "new").unwrap();
+    p.templates().unwrap();
+    assert!(page(&p, &d).contains("new"));
+
+    // HTML has none of this.
+    let mut s = p.settings();
+    s.content = odix_core::ContentType::Html;
+    p.save_settings(&s, &NoJob).unwrap();
+    assert!(names(&p).is_empty() && p.text_problem(&Draft { text: "{".into(), ..d }, None).is_none());
+    assert_eq!(p.settings().json.words, ["/see/*"], "kept for when it is JSON again");
+}
+
+#[test]
+fn what_is_wrong_with_json_is_listed() {
+    let dir = Dir::new();
+    let (p, _) = json_project(&dir, [("ant", "{\"n\": 1}"), ("bee", "{\"n\": }"), ("cat", "{\"n\": \"1\", \"see\": [\"gone\"]}")]);
+    p.save_template(&view("schema.json", "{\"properties\": {\"n\": {\"type\": \"number\"}}}"), "").unwrap();
+    let mut s = p.settings();
+    s.json.markup = vec!["/note".into()];
+    p.save_settings(&s, &NoJob).unwrap();
+    let c = p.check(false, &NoJob).unwrap();
+    let list = |v: &[crate::WrongEntry]| v.iter().map(|w| w.headword.clone()).collect::<Vec<_>>();
+    assert_eq!((list(&c.wrong_entries), list(&c.against_schema)), (vec!["bee".into()], vec!["cat".into()]));
+    assert_eq!((c.wrong_entries_count, c.against_schema_count, c.dead_links_count), (1, 1, 1));
+    assert_eq!((c.unused_fields, c.view_problems.len()), (vec!["markup: /note".into()], 0));
+    // The list of fields has to be one.
+    s.json.markup = vec!["note".into()];
+    assert!(p.save_settings(&s, &NoJob).unwrap_err().to_string().starts_with("json: "));
+}
+
+#[test]
+fn unsaved_views_survive() {
+    let dir = Dir::new();
+    let (p, [a]) = json_project(&dir, [("ant", "{}")]);
+    let of = |t: TemplateText| Unsaved::Template { part: t.part, text: t.text };
+    p.keep_draft(&of(view("entry.html", "typed"))).unwrap();
+    p.keep_draft(&of(view("new.html", "typed"))).unwrap();
+    p.keep_draft(&of(view("schema.json", "\n"))).unwrap();
+    assert!(p.keep_draft(&of(view("../x.html", "x"))).is_err());
+    let manifest = p.manifest().to_owned();
+    drop(p);
+    let p = OpenProject::open(&manifest, &NoJob).unwrap();
+    let left: Vec<String> = p.recovered().unwrap().into_iter().map(|r| match r.item { Unsaved::Template { part, .. } => part, _ => panic!() }).collect();
+    assert_eq!(left.iter().collect::<std::collections::BTreeSet<_>>().len(), 2, "{left:?}");
+    assert!(left.iter().all(|l| ["views/entry.html", "views/new.html"].contains(&l.as_str())), "what is as it is saved is forgotten");
+    assert_eq!(draft(&p, a).text, "{}");
+}
+
+#[test]
+fn replacing_and_comparing_json() {
+    let dir = Dir::new();
+    let (p, [a, b]) = json_project(&dir, [("ant", "{\"n\":\"x\"}"), ("bee", "{\"n\":[\"x\",1]}")]);
+    let f = p.search(Search { regex: true, ..look("x\",1", "\",") }, &NoJob).unwrap().unwrap();
+    assert_eq!((f.total, f.unfit), (0, 1));
+    // The author's own layout is no difference to look at.
+    let source = |n: &str| {
+        dir.write("s.txt", format!("eel\n{{\"n\" : {n}, \"see\":[]}}\n</>\n"));
+        dir.write("s.meta.json", "{\"title\": \"T\", \"content\": \"json\", \"casefold\": \"full\", \"json\": {\"words\": [\"/see/*\"]}}");
+        vec![dir.join("s.txt")]
+    };
+    p.compare(source("1"), SourceRelation::Other { cut_markup: false }, &NoJob).unwrap();
+    assert!(p.import_compared(false, false, &NoJob).unwrap().done.is_some());
+    let e = find(&p, "eel");
+    p.save(&Draft { text: "{\"n\":2,\t\"see\":[]}".into(), ..draft(&p, e) }).unwrap();
+    p.compare(source("3"), SourceRelation::Newer { import: 1 }, &NoJob).unwrap();
+    let l = p.compared(false, Group::Conflict, "", Match::Starts).unwrap();
+    let t = p.compared_texts(l.gen, 0).unwrap().unwrap();
+    let laid_out = |n: u32| format!("{{\n  \"n\": {n},\n  \"see\": []\n}}");
+    assert_eq!((t.entry, t.mine, t.theirs), (Some(e), Some(laid_out(2)), Some(laid_out(3))));
+    assert_eq!((draft(&p, e).text.as_str(), draft(&p, a).text.as_str()), ("{\"n\":2,\t\"see\":[]}", "{\"n\":\"x\"}"));
+    assert_eq!(draft(&p, b).text, "{\"n\":[\"x\",1]}");
+    assert_eq!((crate::format_json("{\"a\":1.0}"), crate::format_json("{")), ("{\n  \"a\": 1.0\n}".into(), "{".into()));
 }

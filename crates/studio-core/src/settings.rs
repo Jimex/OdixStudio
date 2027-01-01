@@ -17,7 +17,7 @@ pub struct Settings {
     /// Empty: not given.
     pub author: String,
     pub licence: String,
-    #[ts(type = "'html' | 'html-compact' | 'markdown' | 'text'")]
+    #[ts(type = "'html' | 'html-compact' | 'markdown' | 'json' | 'text'")]
     pub content: ContentType,
     #[ts(type = "'full' | 'turkic' | 'none'")]
     pub casefold: CaseFold,
@@ -30,8 +30,21 @@ pub struct Settings {
     pub default_profile: String,
     /// MDict's numbered styles, by their numbers.
     pub styles: Vec<NumberedStyle>,
+    /// What the fields of entries in JSON mean.
+    pub json: JsonFields,
     /// The author's own properties, as the text of a JSON object. Empty: none.
     pub custom: String,
+}
+
+/// Lists of JSON Pointers, in which `*` stands for every item or field.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, Default, PartialEq, Eq)]
+pub struct JsonFields {
+    /// Full-text search doesn't look here.
+    pub no_search: Vec<String>,
+    /// These strings are HTML.
+    pub markup: Vec<String>,
+    /// These strings are headwords of the dictionary.
+    pub words: Vec<String>,
 }
 
 /// What a marker such as `` `3` `` in compact HTML stands for.
@@ -112,6 +125,7 @@ impl Settings {
                 styles.sort_by_key(|s| s.number);
                 styles
             },
+            json: d.json.as_ref().map_or_else(Default::default, |j| JsonFields { no_search: j.meta.no_search.clone(), markup: j.meta.markup.clone(), words: j.meta.words.clone() }),
             custom: if d.custom.is_empty() { String::new() } else { serde_json::to_string_pretty(&d.custom).expect("it was JSON") },
         }
     }
@@ -143,6 +157,11 @@ impl Settings {
         d.content = self.content;
         d.compact_styles = styles;
         d.custom = custom;
+        if d.content == ContentType::Json || d.json.is_some() {
+            let list = |v: &[String]| v.iter().filter_map(|p| given(p)).collect();
+            let j = &mut d.json.get_or_insert_default().meta;
+            (j.no_search, j.markup, j.words) = (list(&self.json.no_search), list(&self.json.markup), list(&self.json.words));
+        }
         d.casefold = self.casefold;
         d.strip_marks = self.strip_marks;
         let mut seen = std::collections::HashSet::new();

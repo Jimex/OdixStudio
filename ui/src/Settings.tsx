@@ -2,7 +2,7 @@
 import {ask} from '@tauri-apps/plugin-dialog';
 import {type ReactNode, type Ref, useEffect, useImperativeHandle, useState} from 'react';
 import {api, failure} from './api';
-import {t} from './i18n';
+import {t, tx} from './i18n';
 import type {Run} from './jobs';
 import {Styles} from './Styles';
 import type {Settings as Values} from './types';
@@ -56,7 +56,8 @@ export function Settings({project, active, revision, writable, version, run, onD
   };
   useEffect(() => void api.settings(project).then(show, e => setProblem(failure(e).message)), [project, version]);
 
-  const now = s && {...s, languages: languages === saved?.languages.join(', ') ? s.languages : languages.split(',').map(l => l.trim()).filter(Boolean)};
+  const bare = (v: string[]) => v.map(x => x.trim()).filter(Boolean);
+  const now = s && {...s, json: {no_search: bare(s.json.no_search), markup: bare(s.json.markup), words: bare(s.json.words)}, languages: languages === saved?.languages.join(', ') ? s.languages : languages.split(',').map(l => l.trim()).filter(Boolean)};
   const dirty = JSON.stringify(now) !== JSON.stringify(saved);
   useEffect(() => onDirty(dirty), [dirty]);
   const compact = saved?.content === 'html-compact';
@@ -104,6 +105,9 @@ export function Settings({project, active, revision, writable, version, run, onD
   if (!s || !saved) return problem && <div className="notice error" role="alert">{problem}</div>;
   const set = (part: Partial<Values>) => setS({...s, ...part});
   const text = (name: 'title' | 'author' | 'licence' | 'strip_chars' | 'file_name') => <input value={s[name]} onChange={e => set({[name]: e.target.value})} spellCheck={false} />;
+  const fields = (name: keyof Values['json'], label: string, hint: string) => (
+    <Field label={label} hint={hint}><textarea className="code" rows={Math.min(10, Math.max(2, s.json[name].length + 1))} value={s.json[name].join('\n')} onChange={e => set({json: {...s.json, [name]: e.target.value.split('\n')}})} spellCheck={false} /></Field>
+  );
   const notJson = notAnObject(s.custom);
   const keys = s.casefold !== saved.casefold || s.strip_marks !== saved.strip_marks || s.strip_chars !== saved.strip_chars;
   return (
@@ -130,10 +134,22 @@ export function Settings({project, active, revision, writable, version, run, onD
             <option value="html">HTML</option>
             {saved.content === 'html-compact' && <option value="html-compact">{t('HTML with MDict’s numbered styles')}</option>}
             <option value="markdown">Markdown</option>
+            <option value="json">JSON</option>
             <option value="text">{t('Plain text')}</option>
           </select>
         </Field>
         </div>
+        {s.content === 'json' && (
+          <>
+            <h2>{t('Fields of the entries')}</h2>
+            <p className="hint">{tx('One pointer in a line, such as {a}; {b} stands for every item or field. What a field looks like is said by the views, on the Templates tab.', {a: <code>/senses/*/example</code>, b: <code>*</code>})}</p>
+            <div className="card">
+            {fields('words', t('Headwords'), t('These texts are words of this dictionary. The check looks whether they have an entry, and renaming changes them.'))}
+            {fields('markup', 'HTML', t('These texts are HTML. Every tag in them has to be closed.'))}
+            {fields('no_search', t('Not searched'), t('Full-text search passes these over, such as names of files and numbers.'))}
+            </div>
+          </>
+        )}
         {compact && s.content === 'html-compact' && (
           <>
             <h2>{t('Numbered styles')}</h2>

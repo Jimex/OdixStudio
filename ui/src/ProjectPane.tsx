@@ -6,7 +6,7 @@ import {api, failure, type Job} from './api';
 import type {Places} from './App';
 import {Check} from './Check';
 import {chooseSource, Compare, inWords, SourceDialog} from './Compare';
-import {NewEntry} from './dialogs';
+import {NewEntry, NewView} from './dialogs';
 import {EntryList, STATUS} from './EntryList';
 import type {Status as PaneStatus} from './Explorer';
 import {join, said, say, t, tx} from './i18n';
@@ -24,8 +24,8 @@ import {covers, marked, type Marks, size} from './selection';
 import {Settings, type SettingsHandle} from './Settings';
 import {Shared} from './Shared';
 import {Snapshots, when} from './Snapshots';
-import {type Doc, TextEditor} from './TextEditor';
-import type {BulkDone, Changed, CheckResult, ComparisonView, Draft, EntryDetail, FoundView, Generation, JobProgress, LinkedTo, LinksView, ListView, Match, ProjectState, PublishCheck, PublishChoices, Recovered, Rows, SharedView, SourceLook, SourceRelation, Status, Unsaved} from './types';
+import {type At, type Doc, setSchema, TextEditor} from './TextEditor';
+import type {BulkDone, Changed, CheckResult, ComparisonView, Draft, EntryDetail, FoundView, Generation, JobProgress, LinkedTo, LinksView, ListView, Match, ProjectState, PublishCheck, PublishChoices, Recovered, Rows, SharedView, SourceLook, SourceRelation, Status, TextProblem, Unsaved} from './types';
 import type {Keys, ListHandle} from './VirtualList';
 import {entries, followed, leading, redirects} from './words';
 
@@ -44,6 +44,11 @@ const PARTS: Record<string, string> = {
   entry_header: t('Before each entry'),
   entry_footer: t('After each entry'),
 };
+/** The views, which make HTML of entries in JSON, are parts under this name and their own. */
+const VIEWS = 'views/';
+const [ENTRY_VIEW, SCHEMA] = [`${VIEWS}entry.html`, `${VIEWS}schema.json`];
+const isView = (part: string) => part.startsWith(VIEWS);
+const partName = (part: string) => PARTS[part] ?? (part === ENTRY_VIEW ? t('View of every entry: {name}', {name: 'entry.html'}) : part === SCHEMA ? t('What entries have to look like: {name}', {name: 'schema.json'}) : t('View {name}', {name: part.slice(VIEWS.length)}));
 /** How a headword has to match the filter. */
 const MATCHES: Record<Match, string> = {starts: t('Starts with'), contains: t('Contains'), ends: t('Ends with'), exact: t('Exact'), regex: t('Regex')};
 /** Minutes between snapshots while the project is open. */
@@ -56,7 +61,7 @@ const differs = (d: Draft, e: EntryDetail) => d.headword !== e.headword || d.sta
 /** Line breaks at the end of a template don't count: they aren't saved. */
 const bare = (text: string) => text.replace(/[\r\n]+$/, '');
 type Texts = Record<string, string>;
-const changedParts = (saved: Texts, texts: Texts) => Object.keys(PARTS).filter(p => p in texts && bare(texts[p]) !== saved[p]);
+const changedParts = (saved: Texts, texts: Texts) => Object.keys(texts).filter(p => bare(texts[p]) !== (saved[p] ?? ''));
 
 export function ProjectPane({project, first, list, active, shared, commands, status: bottom, onRenamed, onStatus, ref}: Places & {
   project: string;
@@ -107,7 +112,8 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
   // Like `entry` and `draft`: what the files hold, and what was typed.
   const [templates, templatesRef, setTemplates] = useLive<Texts>({});
   const [texts, textsRef, setTexts] = useLive<Texts>({});
-  const [part, partRef, setPart] = useLive('entry_header');
+  const [part, partRef, setPart] = useLive(first.content === 'json' ? ENTRY_VIEW : 'entry_header');
+  const [addingView, setAddingView] = useState(false);
   const [partDoc, partDocRef, setPartDoc] = useLive<Doc>({text: ''});
   const settings = useRef<SettingsHandle>(null);
   const [settingsDirty, setSettingsDirty] = useState(false);
@@ -253,8 +259,11 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
     const typed = all ? [] : changedParts(templatesRef.current, textsRef.current);
     const old = textsRef.current[partRef.current] ?? '';
     // What was typed keeps the text it was based on, so that saving it notices another change.
-    setTemplates(Object.fromEntries(Object.keys(PARTS).map(p => [p, typed.includes(p) ? templatesRef.current[p] : files[p]])));
-    setTexts(Object.fromEntries(Object.keys(PARTS).map(p => [p, typed.includes(p) ? textsRef.current[p] : files[p]])));
+    const parts = [...Object.keys(files), ...typed.filter(p => !(p in files))];
+    setTemplates(Object.fromEntries(parts.map(p => [p, typed.includes(p) ? templatesRef.current[p] : files[p]])));
+    setTexts(Object.fromEntries(parts.map(p => [p, typed.includes(p) ? textsRef.current[p] : files[p]])));
+    // The view may be gone, or all views, when the entries are no longer in JSON.
+    if (!(partRef.current in textsRef.current)) setPart(ENTRY_VIEW in files ? ENTRY_VIEW : 'entry_header');
     if (textsRef.current[partRef.current] !== old) setPartDoc({text: textsRef.current[partRef.current]});
   };
   /** Follows templates that were changed together with entries. */
@@ -266,6 +275,34 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
     setPart(p);
     setPartDoc({text: textsRef.current[p] ?? ''});
   };
+  const addView = (name: string) => {
+    setAddingView(false);
+    const p = VIEWS + name;
+    setTemplates({...templatesRef.current, [p]: ''});
+    setTexts({...textsRef.current, [p]: ''});
+    showPart(p);
+  };
+  const removeView = () => act(async () => {
+    const [p, text] = [partRef.current, templatesRef.current[partRef.current]];
+    // One that was never saved has no file.
+    if (text) {
+      if (!(await ask(t('Delete the view {name}? Undo doesn’t bring it back, but a snapshot does.', {name: p.slice(VIEWS.length)}), {title: 'ODIX Studio', kind: 'warning', okLabel: t('Delete'), cancelLabel: t('Cancel')}))) return;
+      await api.takeSnapshot(project, false, null);
+      await api.saveTemplate(project, {part: p, text: ''}, text);
+    }
+    const without = (x: Texts) => Object.fromEntries(Object.entries(x).filter(([k]) => k !== p));
+    setTemplates(without(templatesRef.current));
+    setTexts(without(textsRef.current));
+    await loadTemplates(false);
+    setPage(n => n + 1);
+  });
+  // The editors need the schema, and the views show what is wrong with them, from the start.
+  const json = state.content === 'json';
+  useEffect(() => {
+    if (json) void act(() => loadTemplates(false));
+  }, [json]);
+  useEffect(() => setSchema(project, (json && texts[SCHEMA]) || ''), [json, texts[SCHEMA]]);
+  useEffect(() => () => setSchema(project, ''), []);
   const openTab = (to: Tab) => {
     show(to);
     if (to !== 'templates') return;
@@ -727,6 +764,24 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
   const place = entry ? entry.siblings.indexOf(entry.uid) : 0;
   const template = tab === 'templates' && partsDirty.includes(part) ? {part, text: texts[part]} : null;
   const makePage = useCallback(() => api.preview(project, draft!, template), [project, draft?.uid, draft?.headword, draft?.text, template?.part, template?.text, entry?.siblings.join(), page]);
+  // What a build would say to the entry or the views, a moment after typing. The page lists the fields then.
+  const [wrong, setWrong] = useState<TextProblem | null>(null);
+  const [wrongAt, setWrongAt] = useState<At | null>(null);
+  useEffect(() => {
+    if (!json || !draft || !editing) return setWrong(null);
+    let wanted = true;
+    const timer = setTimeout(() => api.textProblem(project, draft, template).then(p => wanted && setWrong(p), e => wanted && setProblem(failure(e).message)), 250);
+    return () => {
+      wanted = false;
+      clearTimeout(timer);
+    };
+  }, [json, editing, draft?.uid, draft?.headword, draft?.text, template?.part, template?.text, page]);
+  const wrongLine = wrong && (
+    <div className="state wrong" role="status">
+      <span className="bad">{wrong.of_views || tab === 'entry' ? '' : `${t('The entry')}: `}{wrong.at ? t('Line {line}: {problem}', {line: wrong.at[0], problem: said(wrong.message)}) : said(wrong.message)}</span>
+      {wrong.at && tab === 'entry' && <button onClick={() => setWrongAt({line: wrong.at![0], column: wrong.at![1]})}>{t('Go there')}</button>}
+    </div>
+  );
   const edit = (part: Partial<Draft>) => draftRef.current && setDraft({...draftRef.current, ...part});
   return (
     <>
@@ -872,8 +927,9 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
             )}
             <button className="revert" onClick={() => entry && showEntry(entry, picked?.position ?? null)} disabled={!entryDirty}><Icon name="undo" />{t('Revert')}</button>
           </div>
+          {wrongLine}
           <div className="text" hidden={!draft}>
-            <TextEditor doc={doc} content={state.content} readOnly={!writable} onChange={(text, of) => of === docRef.current && edit({text})} />
+            <TextEditor doc={doc} content={state.content} project={project} at={wrongAt} readOnly={!writable} onChange={(text, of) => of === docRef.current && edit({text})} />
           </div>
           {!draft && <p className="empty">{state.entries ? t('Choose an entry from the list.') : t('This dictionary has no entries yet.')}</p>}
         </section>
@@ -881,16 +937,21 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
           <section className="editor" hidden={tab !== 'templates'}>
             <div className="heading">
               <select value={part} onChange={e => showPart(e.target.value)} aria-label={t('Template')}>
-                {Object.entries(PARTS).map(([p, where]) => <option key={p} value={p}>{where}{partsDirty.includes(p) ? ' •' : ''}</option>)}
+                {Object.keys(texts).filter(p => isView(p) && (json || partsDirty.includes(p))).concat(Object.keys(PARTS)).map(p => <option key={p} value={p}>{partName(p)}{partsDirty.includes(p) ? ' •' : ''}</option>)}
               </select>
               {partsDirty.includes(part) && <span className="unsaved">{t('Not saved')}</span>}
               <button onClick={revertPart} title={t('Reads the file again')}>{t('Revert')}</button>
-              <button onClick={() => void findShared()} disabled={!writable || !!job || !state.content.startsWith('html')} title={state.content.startsWith('html') ? t('Styles, scripts and tags that entries have in common at their start and end, to move them here') : t('Only for dictionaries in HTML')}>{t('Find shared parts…')}</button>
+              {json && <button onClick={() => setAddingView(true)} disabled={!writable}>{t('New view…')}</button>}
+              {json && isView(part) && part !== ENTRY_VIEW && part !== SCHEMA && <button onClick={() => void removeView()} disabled={!writable}>{t('Delete view')}</button>}
+              {!json && <button onClick={() => void findShared()} disabled={!writable || !!job || !state.content.startsWith('html')} title={state.content.startsWith('html') ? t('Styles, scripts and tags that entries have in common at their start and end, to move them here') : t('Only for dictionaries in HTML')}>{t('Find shared parts…')}</button>}
             </div>
-            <p className="hint">{part.startsWith('entry_')
+            <p className="hint">{part === SCHEMA ? t('A JSON Schema. The editor proposes its fields and marks what doesn’t fit; the check lists those entries. Readers don’t use it.')
+              : isView(part) ? tx('{a} is the entry and {b} its headword. {c} puts another view in, {d} makes HTML of a text that is HTML, and {e} and {f} make links.', {a: <code>entry</code>, b: <code>headword</code>, c: <code>{'{% include "sense.html" %}'}</code>, d: <code>|markup</code>, e: <code>|entry_link</code>, f: <code>|res</code>})
+              : part.startsWith('entry_')
               ? tx('{a}, {b}, {c} and {d} are filled in. Ctrl+Z undoes typing here; the Undo button on other tabs is for entries, redirects and moved parts.', {a: <code>{'{{headword}}'}</code>, b: <code>{'{{entry_id}}'}</code>, c: <code>{'{{anchor}}'}</code>, d: <code>{'{{dict_title}}'}</code>})
               : tx('{a} is filled in. Ctrl+Z undoes typing here; the Undo button on other tabs is for entries, redirects and moved parts.', {a: <code>{'{{dict_title}}'}</code>})}</p>
-            <div className="text">{part in templates && <TextEditor doc={partDoc} content="html" readOnly={!writable} onChange={(text, of) => of === partDocRef.current && setTexts({...textsRef.current, [partRef.current]: text})} />}</div>
+            {wrongLine}
+            <div className="text">{part in templates && <TextEditor doc={partDoc} content={part === SCHEMA ? 'json' : isView(part) ? 'view' : 'html'} readOnly={!writable} onChange={(text, of) => of === partDocRef.current && setTexts({...textsRef.current, [partRef.current]: text})} />}</div>
           </section>
         )}
         <section className="side" hidden={!editing}>
@@ -899,7 +960,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
         </section>
         {panel('redirects', <Redirects project={project} active={tab === 'redirects'} writable={writable} revision={state.revision} query={redirectQuery} onQuery={setRedirectQuery} current={entry} change={change} onFollow={followRedirect} />)}
         {panel('replace', (
-          <Replace project={project} found={found} searches={searches} scope={scope} listed={view.total} selected={many} revision={state.revision} busy={!!job || !writable}
+          <Replace project={project} content={state.content} found={found} searches={searches} scope={scope} listed={view.total} selected={many} revision={state.revision} busy={!!job || !writable}
             onScope={setScope} onFind={a => void find(a)} onFound={setFound} onReplace={f => void replaceFound(f)}
             onEntry={uid => {
               show('entry');
@@ -929,7 +990,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
           </section>
         )}
         {comparison && (
-          <Compare key={comparisons.current} project={project} view={comparison} hidden={tab !== 'compare'} revision={state.revision} busy={!!job || !writable} matches={MATCHES}
+          <Compare key={comparisons.current} project={project} content={state.content} view={comparison} hidden={tab !== 'compare'} revision={state.revision} busy={!!job || !writable} matches={MATCHES}
             onChoices={choices => comparisonRef.current && setComparison({...comparisonRef.current, choices})}
             onImport={(media, review) => void importCompared(media, review)} onAgain={() => void compareAgain()}
             onEnd={() => {
@@ -943,6 +1004,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
       {renaming && <RenameDialog project={project} entry={renaming.entry} typed={renaming.typed} onRename={(h, all, follow) => rename(renaming.entry.uid, h, all, follow)} onClose={() => setRenaming(null)} />}
       {snapshots && <Snapshots project={project} writable={writable && !job} onRestore={restore} onClose={() => setSnapshots(false)} />}
       {publishing && <PublishDialog project={project} profiles={state.profiles} chosen={state.default_profile} onPublish={(to, p, choices) => void publish(to, p, choices)} onClose={() => setPublishing(false)} />}
+      {addingView && <NewView names={Object.keys(texts).filter(isView).map(p => p.slice(VIEWS.length))} onAdd={addView} onClose={() => setAddingView(false)} />}
       {adding && (
         <NewEntry onClose={() => setAdding(false)}
           onAdd={headword => {

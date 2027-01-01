@@ -43,6 +43,8 @@
     "allow-find-link",
     "allow-save-entry",
     "allow-format-html",
+    "allow-format-json",
+    "allow-text-problem",
     "allow-add-entry",
     "allow-delete-entry",
     "allow-reorder",

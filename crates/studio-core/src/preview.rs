@@ -4,10 +4,14 @@
 
 use std::borrow::Cow;
 
+use odix_core::view::{self, json, plain_view, Views};
 use odix_core::{render, ContentType, Extension, HostPage, LinkMap, PageContent, PageEntry, Templates};
+use odix_project::manifest::Dictionary;
 use odix_project::text::BodyRules;
 use odix_project::{Manifest, Uuid};
 use odix_tools::{links, templates};
+use serde::Serialize;
+use ts_rs::TS;
 
 /// What a dictionary's page may do. `{base}` stands for the address its project is served under,
 /// which ends with a slash.
@@ -69,44 +73,99 @@ impl Preview {
     }
 }
 
-/// How a project's texts become a page. Follows what a build does to texts, templates and styles.
-pub(crate) struct Renderer {
-    title: String,
-    content: ContentType,
-    rules: BodyRules,
-    styles: render::Styles,
-    templates: Templates,
+/// Before the name of a view where the other parts that entries share have theirs.
+pub(crate) const VIEWS: &str = "views/";
+
+/// Why a build would refuse an entry in JSON, or the views.
+#[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
+pub struct TextProblem {
+    /// Of the views, and not of the entry.
+    pub of_views: bool,
+    pub message: String,
+    /// Where in the entry, from 1, if it isn't JSON.
+    pub at: Option<(usize, usize)>,
 }
 
+/// How a project's texts become a page. Follows what a build does to texts, templates and styles.
+pub(crate) struct Renderer {
+    /// With its styles as they are built.
+    dictionary: Dictionary,
+    rules: BodyRules,
+    templates: Templates,
+    views: Views,
+    entries: Entries,
+}
+
+/// What makes HTML of entries, or what is wrong with the views.
+type Entries = Result<render::Renderer, String>;
+
 impl Renderer {
-    /// `written`: the templates as the author wrote them.
-    pub fn new(m: &Manifest, written: &Templates) -> Renderer {
-        let d = &m.dictionary;
-        let styles = d.compact_styles.iter().map(|(k, v)| (k.clone(), v.clone().map(|s| links::rewrite(&s).into_owned()))).collect();
+    /// `written`: the templates as the author wrote them. `views` are only used for JSON.
+    pub fn new(m: &Manifest, written: &Templates, views: Views) -> Renderer {
+        let mut d = m.dictionary.clone();
+        d.compact_styles.values_mut().flatten().for_each(|s| *s = links::rewrite(s).into_owned());
         Renderer {
-            title: d.title.clone(),
-            content: d.content,
+            entries: d.renderer(&views).map_err(|e| e.to_string()),
             rules: BodyRules::new(d.content),
-            styles: render::styles_from_meta(&styles),
             templates: templates::map(written, |t| links::rewrite(t).into_owned()),
+            dictionary: d,
+            views,
         }
     }
 
+    /// What makes HTML of entries when `template` is a view that isn't saved yet; `None` when it isn't one.
+    fn with_view(&self, template: Option<(&str, &str)>) -> Option<Entries> {
+        let (name, text) = template.filter(|_| self.dictionary.content == ContentType::Json)?;
+        let (name, text) = (name.strip_prefix(VIEWS)?, text.trim_end_matches(['\r', '\n']));
+        let mut views = self.views.clone();
+        // An empty one is no file.
+        views.0.remove(name);
+        if !text.is_empty() {
+            views.0.insert(name.into(), text.into());
+        }
+        Some(self.dictionary.renderer(&views).map_err(|e| e.to_string()))
+    }
+
+    /// Why a build would refuse this entry, or the views with `template` among them.
+    pub fn problem(&self, headword: &str, text: &str, template: Option<(&str, &str)>) -> Option<TextProblem> {
+        if self.dictionary.content != ContentType::Json {
+            return None;
+        }
+        let made = self.with_view(template);
+        let r = match made.as_ref().unwrap_or(&self.entries) {
+            Ok(r) => r,
+            Err(e) => return Some(TextProblem { of_views: true, message: e.clone(), at: None }),
+        };
+        if let Err(view::Error::Json { line, column, message }) = json::parse(text) {
+            return Some(TextProblem { of_views: false, message, at: Some((line, column)) });
+        }
+        let mut used = vec![false; r.fields().map_or(0, |f| f.len())];
+        let e = r.checked_html(headword, &self.rules.built_text(text), &mut used).err()?;
+        Some(TextProblem { of_views: false, message: e.to_string(), at: None })
+    }
+
     /// The page with these entries: number, headword and text as the author wrote it. `template`
-    /// is a part that isn't saved yet and its text.
+    /// is a part or a view that isn't saved yet and its text. An entry that can't be shown has its
+    /// fields listed instead, as in a reader.
     pub fn page(&self, entries: &[(u32, String, String)], template: Option<(&str, &str)>, host: &HostPage) -> String {
         let mut shared = Cow::Borrowed(&self.templates);
         if let Some((part, text)) = template.filter(|t| templates::PARTS.contains(&t.0)) {
             *templates::part_mut(shared.to_mut(), part) = links::rewrite(text.trim_end_matches(['\r', '\n'])).into_owned();
         }
+        let made = self.with_view(template);
+        let with = made.as_ref().unwrap_or(&self.entries);
         let entries = entries
             .iter()
             .map(|(id, headword, text)| {
-                let built = self.rules.built_text(text);
-                PageEntry { id: *id, headword: Cow::Borrowed(headword.as_str()), html: Cow::Owned(render::body_to_html(self.content, &built, &self.styles).into_owned()) }
+                let built = self.rules.built_text(text).into_owned();
+                let html = match with {
+                    Ok(r) => r.html(headword, built.clone()).unwrap_or_else(|e| plain_view(&built, &e.to_string())),
+                    Err(e) => plain_view(&built, e),
+                };
+                PageEntry { id: *id, headword: Cow::Borrowed(headword.as_str()), html: Cow::Owned(html) }
             })
             .collect();
-        PageContent { title: Cow::Borrowed(self.title.as_str()), templates: shared, entries }.assemble(host)
+        PageContent { title: Cow::Borrowed(self.dictionary.title.as_str()), templates: shared, entries }.assemble(host)
     }
 }
 

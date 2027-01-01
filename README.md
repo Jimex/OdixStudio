@@ -18,6 +18,7 @@ What works so far:
 - find styles, scripts and tags that entries share at their start and end, and move them into the templates
 - rename a headword together with the links and redirects that lead to it
 - redirects, the shared templates, media sources and the dictionary's settings
+- entries in JSON, with fields of your own: checked while you type, also against a JSON Schema, and shown by views that you edit beside them
 - MDict's numbered styles, with how many entries use each, and data of your own: a JSON object and whole files that a build puts into the dictionary
 - undo and redo of entries, redirects and moved markup, also after a restart
 - snapshots to go back to, and unsaved texts brought back after a crash
@@ -64,4 +65,4 @@ node tests/texts.mjs                            # are the translations complete?
 node tests/window/run.mjs target/release/odix-studio.exe
 ```
 
-`tests/window/run.mjs` opens thirteen windows, six at a time, and Edge in the background, for about a minute; `PART=words`, `recovery`, `tabs`, `large`, `solution`, `library`, `compare`, `bulk`, `shared`, `styles`, `publish`, `phone` or `languages` runs one part. `PART=manual` takes the pictures of the manual; the top of the file says how. It uses temporary folders and browser profiles of its own.
+`tests/window/run.mjs` opens fourteen windows, six at a time, and Edge in the background, for about a minute; `PART=words`, `recovery`, `tabs`, `large`, `solution`, `library`, `compare`, `bulk`, `shared`, `styles`, `json`, `publish`, `phone` or `languages` runs one part. `PART=manual` takes the pictures of the manual; the top of the file says how. It uses temporary folders and browser profiles of its own.

@@ -8,9 +8,11 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use odix_project::Uuid;
+use odix_tools::views::is_view;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::preview::VIEWS;
 use crate::project::Draft;
 use crate::{Error, Result};
 
@@ -21,6 +23,7 @@ const FOLDER: &str = "session-";
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Unsaved {
     Entry { draft: Draft },
+    /// One of the templates, or a view: `views/<name>`.
     Template { part: String, text: String },
 }
 
@@ -30,6 +33,7 @@ impl Unsaved {
             Unsaved::Entry { draft } => Ok(format!("entry-{}.json", draft.uid)),
             // It becomes part of a path.
             Unsaved::Template { part, .. } if odix_tools::templates::PARTS.contains(&part.as_str()) => Ok(format!("template-{part}.json")),
+            Unsaved::Template { part, .. } if part.strip_prefix(VIEWS).is_some_and(is_view) => Ok(format!("view-{}.json", &part[VIEWS.len()..])),
             Unsaved::Template { part, .. } => Err(Error::Invalid(format!("there is no template {part:?}"))),
         }
     }
