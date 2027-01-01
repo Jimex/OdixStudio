@@ -1,0 +1,6 @@
+<h1>{{ headword }} <small>{{ entry.zh }}</small></h1>
+<p class="pos">{{ entry.pos }}</p>
+{% if entry.picture %}<img src="{{ entry.picture|res }}" alt="">{% endif %}
+<ol>
+{% for sense in entry.senses %}{% include "sense.html" %}{% endfor %}
+</ol>

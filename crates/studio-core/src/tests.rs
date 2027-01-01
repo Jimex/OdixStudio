@@ -1814,6 +1814,42 @@ fn what_is_wrong_with_json_is_listed() {
     assert!(p.save_settings(&s, &NoJob).unwrap_err().to_string().starts_with("json: "));
 }
 
+/// The steps of `examples/weather`, as its README tells them.
+#[test]
+fn the_example_does_what_its_readme_says() {
+    let dir = Dir::new();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/weather/source/weather.txt");
+    let studio = Studio::default();
+    let r = studio.import(&[src], &dir.join("p"), AS_BEFORE, false, &NoJob).unwrap();
+    let p = studio.project(r.project).unwrap();
+    let ids = p.list().first;
+    assert_eq!(heads(&ids), ["drizzle", "lightning", "rain", "storm", "thunder"]);
+    let [drizzle, lightning, rain, storm, thunder] = [0, 1, 2, 3, 4].map(|i| ids[i].0);
+    assert!(page(&p, &draft(&p, lightning)).contains("lightning.svg"));
+    let html = page(&p, &draft(&p, rain));
+    assert!(html.contains("0.50 and more mm per hour") && html.contains("Rain &amp; wind"), "{html}");
+
+    // One entry doesn't fit the schema, on purpose. It is the only problem, and no obstacle.
+    let found = || {
+        let c = p.check(false, &NoJob).unwrap();
+        assert_eq!((c.wrong_entries_count, c.dead_links_count, c.missing_media.len(), c.view_problems.len(), c.unused_fields.len()), (0, 0, 0, 0, 0));
+        c.against_schema.iter().map(|w| format!("{}: {}", w.headword, w.problem)).collect::<Vec<_>>()
+    };
+    assert!(found().len() == 1 && found()[0].starts_with("drizzle: /pos: "), "{:?}", found());
+    p.build(None, &NoJob).unwrap();
+    let d = draft(&p, drizzle);
+    p.save(&Draft { text: d.text.replace("nuon", "noun"), ..d }).unwrap();
+    assert!(found().is_empty());
+
+    let l = p.links_to("thunder", &NoJob).unwrap();
+    assert_eq!((l.links, l.linking, l.redirects), (3, 2, 1));
+    p.rename(thunder, "thunderbolt", false, true, &NoJob).unwrap();
+    let text = draft(&p, storm).text;
+    assert!(text.contains(r#"<a href=\"entry://thunderbolt\">"#) && text.contains("\"thunderbolt\",") && found().is_empty(), "{text}");
+    let odix = Odix::open(&p.build(Some("release".into()), &NoJob).unwrap().odix).unwrap();
+    assert_eq!(odix.lookup("thunderclap").unwrap().len(), 1);
+}
+
 #[test]
 fn unsaved_views_survive() {
     let dir = Dir::new();

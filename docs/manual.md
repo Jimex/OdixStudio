@@ -192,7 +192,9 @@ An entry can be written as fields instead of HTML:
 
 You choose the fields. **Views** make HTML of them, so the look of all entries is changed in one place, and the entries stay as they are. The built dictionary holds the JSON and the views; older versions of DictTango can't open it.
 
-To start, choose **JSON** under **Entries are written in** in the settings, or import source text with its `.meta.json` and `.views` beside it. Then write the view of every entry, `entry.html`, on the **Templates** tab. Without it nothing can be built, and the preview lists the fields.
+To try it, import the small [example dictionary](../examples/weather), whose page leads you through the steps.
+
+To start your own, choose **JSON** under **Entries are written in** in the settings, or import source text with its `.meta.json` and `.views` beside it. Then write the view of every entry, `entry.html`, on the **Templates** tab. Without it nothing can be built, and the preview lists the fields.
 
 ```html
 {% for sense in entry.senses %}

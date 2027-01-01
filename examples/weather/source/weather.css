@@ -1,0 +1,8 @@
+body { line-height: 1.5; }
+h1 { margin-bottom: 0; color: #1f5f8b; }
+h1 small { font-weight: normal; font-size: .7em; }
+.pos { margin-top: 0; color: #777; font-style: italic; }
+.amount { padding: 0 .4em; border-radius: .6em; background: #dcebf5; font-size: .85em; }
+.example { margin: .2em 0; color: #555; }
+.see { margin: .2em 0; font-size: .9em; }
+img { width: 5em; }

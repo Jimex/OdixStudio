@@ -1,0 +1,89 @@
+drizzle
+{
+  "pos": "nuon",
+  "zh": "毛毛雨",
+  "senses": [
+    {
+      "id": "drizzle-1",
+      "text": "light rain in <b>very small</b> drops",
+      "mm_per_hour": {"from": 0.10, "to": 0.50},
+      "examples": [{"en": "The drizzle stopped before noon.", "zh": "毛毛雨在中午前停了。"}],
+      "see": ["rain"]
+    }
+  ]
+}
+</>
+lightning
+{
+  "pos": "noun",
+  "zh": "闪电",
+  "picture": "lightning.svg",
+  "senses": [
+    {
+      "id": "lightning-1",
+      "text": "a bright flash of electricity in the sky, seen <b>before</b> the thunder is heard",
+      "examples": [{"en": "Lightning lit up the valley.", "zh": "闪电照亮了山谷。"}],
+      "see": ["thunder", "storm"]
+    }
+  ]
+}
+</>
+rain
+{
+  "pos": "noun",
+  "zh": "雨",
+  "senses": [
+    {
+      "id": "rain-1",
+      "text": "water that falls from clouds in drops",
+      "mm_per_hour": {"from": 0.50},
+      "examples": [
+        {"en": "Rain & wind kept us indoors.", "zh": "风雨交加，我们只好待在屋里。"},
+        {"en": "The rain has washed the dust away.", "zh": "雨水冲走了灰尘。"}
+      ],
+      "see": ["drizzle", "storm"]
+    },
+    {
+      "id": "rain-2",
+      "text": "a large number of things that fall at once",
+      "examples": [{"en": "a rain of falling leaves"}]
+    }
+  ]
+}
+</>
+storm
+{
+  "pos": "noun",
+  "zh": "暴风雨",
+  "senses": [
+    {
+      "id": "storm-1",
+      "text": "very bad weather with strong wind and heavy rain, often with <a href=\"entry://thunder\">thunder</a>",
+      "see": ["rain", "thunder", "lightning"]
+    }
+  ]
+}
+</>
+thunder
+{
+  "pos": "noun",
+  "zh": "雷声",
+  "senses": [
+    {
+      "id": "thunder-1",
+      "text": "the loud noise that follows <i>lightning</i>",
+      "examples": [{"en": "The thunder woke the whole street.", "zh": "雷声把整条街的人都吵醒了。"}],
+      "see": ["lightning"]
+    }
+  ]
+}
+</>
+tempest
+@@@LINK=storm
+</>
+thunderclap
+@@@LINK=thunder
+</>
+shower of things
+@@@LINK=rain#rain-2
+</>

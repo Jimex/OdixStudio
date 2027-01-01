@@ -1,0 +1,6 @@
+<li id="{{ sense.id }}">
+  {{ sense.text|markup }}
+  {% if sense.mm_per_hour %}<span class="amount">{{ sense.mm_per_hour.from }}{% if sense.mm_per_hour.to is defined %}–{{ sense.mm_per_hour.to }}{% else %} and more{% endif %} mm per hour</span>{% endif %}
+  {% for example in sense.examples %}<p class="example">{{ example.en }}{% if example.zh %}<br>{{ example.zh }}{% endif %}</p>{% endfor %}
+  {% if sense.see %}<p class="see">→ {% for word in sense.see %}<a href="{{ word|entry_link }}">{{ word }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
+</li>
