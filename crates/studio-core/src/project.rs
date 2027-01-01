@@ -1599,6 +1599,7 @@ fn state(p: &Project) -> Result<ProjectState> {
         odix_core::ContentType::Html => "html",
         odix_core::ContentType::HtmlCompact => "html-compact",
         odix_core::ContentType::Markdown => "markdown",
+        odix_core::ContentType::Json => "json",
         odix_core::ContentType::Text => "text",
     };
     Ok(ProjectState {
