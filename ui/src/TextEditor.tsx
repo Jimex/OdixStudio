@@ -11,6 +11,7 @@ import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker';
 import JsonWorker from 'monaco-editor/language/json/json.worker.js?worker';
 import {api} from './api';
 import {t} from './i18n';
+import {VIEW} from './viewLanguage';
 
 self.MonacoEnvironment = {getWorker: (_, label) => (label === 'json' ? new JsonWorker() : new EditorWorker())};
 
@@ -44,16 +45,18 @@ let models = 0;
 /** Longer texts are edited without colours, which would make typing slow. */
 const PLAIN_ABOVE = 500_000;
 
-const LANGUAGE: Record<string, string> = {html: 'html', 'html-compact': 'html', markdown: 'markdown', json: 'json', text: 'plaintext', view: 'html'};
+const LANGUAGE: Record<string, string> = {html: 'html', 'html-compact': 'html', markdown: 'markdown', json: 'json', text: 'plaintext', view: VIEW};
 const dark = matchMedia('(prefers-color-scheme: dark)');
 /** The colours of `styles.css`; Monaco takes no variables. */
-const theme = (name: string, base: 'vs' | 'vs-dark', c: Record<'back' | 'text' | 'quiet' | 'line' | 'at' | 'picked' | 'accent' | 'tag' | 'name' | 'value', string>) => {
+const theme = (name: string, base: 'vs' | 'vs-dark', c: Record<'back' | 'text' | 'quiet' | 'line' | 'at' | 'picked' | 'accent' | 'tag' | 'name' | 'value' | 'filter', string>) => {
   const both = (token: string, foreground: string) => ['', '.html'].map(l => ({token: token + l, foreground}));
   monaco.editor.defineTheme(name, {
     base,
     inherit: true,
     rules: [{token: '', foreground: c.text}, ...both('tag', c.tag), ...both('delimiter', c.tag), ...both('attribute.name', c.name), ...both('attribute.value', c.value), ...both('comment', c.quiet),
-      {token: 'string.key.json', foreground: c.name}, {token: 'string.value.json', foreground: c.value}, {token: 'number.json', foreground: c.tag}, {token: 'keyword.json', foreground: c.tag}],
+      {token: 'string.key.json', foreground: c.name}, {token: 'string.value.json', foreground: c.value}, {token: 'number.json', foreground: c.tag}, {token: 'keyword.json', foreground: c.tag},
+      // The template syntax of views, see `viewLanguage.ts`.
+      {token: 'template', foreground: c.text}, {token: 'template.mark', foreground: c.accent}, {token: 'template.keyword', foreground: c.accent}, {token: 'template.name', foreground: c.name}, {token: 'template.filter', foreground: c.filter}, {token: 'template.string', foreground: c.value}, {token: 'template.number', foreground: c.tag}, {token: 'template.comment', foreground: c.quiet, fontStyle: 'italic'}],
     colors: {
       'editor.background': `#${c.back}`,
       'editor.foreground': `#${c.text}`,
@@ -76,8 +79,8 @@ const theme = (name: string, base: 'vs' | 'vs-dark', c: Record<'back' | 'text' |
     },
   });
 };
-theme('light', 'vs', {back: 'fcfdfe', text: '1b232c', quiet: '53606d', line: 'd3dbe4', at: 'd9e7f499', picked: 'd9e7f4', accent: '1d5c94', tag: '8c2f55', name: '7a4b00', value: '1d6640'});
-theme('dark', 'vs-dark', {back: '20272f', text: 'e3e8ed', quiet: 'a3aeb9', line: '333d48', at: '29425b99', picked: '29425b', accent: '7db6e8', tag: 'f0a3b5', name: 'e6c07b', value: '9bd0a5'});
+theme('light', 'vs', {back: 'fcfdfe', text: '1b232c', quiet: '53606d', line: 'd3dbe4', at: 'd9e7f499', picked: 'd9e7f4', accent: '1d5c94', tag: '8c2f55', name: '7a4b00', value: '1d6640', filter: '6b3fa0'});
+theme('dark', 'vs-dark', {back: '20272f', text: 'e3e8ed', quiet: 'a3aeb9', line: '333d48', at: '29425b99', picked: '29425b', accent: '7db6e8', tag: 'f0a3b5', name: 'e6c07b', value: '9bd0a5', filter: 'cbb0f2'});
 const followTheme = () => monaco.editor.setTheme(dark.matches ? 'dark' : 'light');
 followTheme();
 dark.addEventListener('change', followTheme);

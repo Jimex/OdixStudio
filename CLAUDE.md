@@ -68,6 +68,7 @@ What is right, the HTML and the layout come from `odix-view` in the ODIX reposit
 
 - **Views are more parts of the Templates tab,** named `views/<file>` everywhere, also among the unsaved texts. `entry.html` and `schema.json` are always there for a dictionary in JSON; an empty text means no file.
 - **Wrong JSON can be saved and wrong views too.** `text_problem` says what a build would, with the line, and the preview then lists the entry's fields.
+- **`viewLanguage.ts` colours views:** HTML, and Monaco's own rules for scripts and styles rewritten so that the template syntax is seen in every state of them. Its lists of tags, filters and tests are those of `odix-view-1`. It marks nothing as wrong. Look at a view with scripts and styles after updating Monaco.
 - **The schema reaches an editor by the address of its text** (`inmemory://entry/<project>/…`), because several projects are open at once. Nothing it names is ever fetched.
 
 ## The preview

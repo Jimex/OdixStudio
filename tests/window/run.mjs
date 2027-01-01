@@ -1750,8 +1750,13 @@ async function json(dir) {
   const part = app.field('Template');
   await app.until(async () => (await app.js(`${part}.value`)) === 'views/entry.html', 'the view of every entry');
   assert.deepEqual(await app.js(`[...${part}.options].map(o=>o.value).slice(0,4)`), ['views/entry.html', 'views/schema.json', 'views/sense.html', 'page_head']);
-  await app.write('<hr>{{ entry.level }}');
+  await app.write('<hr title="{{ entry.level|default("-") }}">{{ entry.level }}{# a note #}');
   await app.previewSays('1.10');
+  // HTML and the template syntax have their own colours, also in the value of an attribute.
+  const colour = text => app.js(`(()=>{const s=[...document.querySelectorAll('.monaco .view-line span span')].find(s=>s.offsetParent&&s.textContent.replaceAll('\\u00a0',' ').includes(${JSON.stringify(text)}));return s&&getComputedStyle(s).color})()`);
+  await app.until(async () => (await colour('for')) && (await colour('for')) !== (await colour('h1')), 'the colours of the view');
+  const colours = await Promise.all(['h1', 'for', 'senses', 'default', '"-"', 'a note'].map(colour));
+  assert(colours.every(Boolean) && new Set(colours).size === 6, `six colours: ${colours}`);
   await app.picture('json-views');
   await app.write('{% end %}');
   await app.until(async () => /entry\.html/.test(await wrong()), 'what is wrong with the view');

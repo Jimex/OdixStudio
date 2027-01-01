@@ -202,7 +202,7 @@ To start, choose **JSON** under **Entries are written in** in the settings, or i
 {% endfor %}
 ```
 
-- **Typing:** the preview shows the entry and the view as you type. What is wrong stands above the text, with its line; **Go there** puts the cursor at it. An entry that isn't right yet can be saved, but a build stops at it.
+- **Typing:** the preview shows the entry and the view as you type, and the template syntax in a view has colours of its own. What is wrong stands above the text, with its line; **Go there** puts the cursor at it. An entry that isn't right yet can be saved, but a build stops at it.
 - **Format JSON** (Shift+Alt+F, or the editor's context menu) lays the text out on lines. Numbers, letters and the order of the fields stay as you wrote them.
 - **New view…** makes another view, which the others put in with `{% include "sense.html" %}`. **Delete view** removes one and makes a snapshot first. Views are files, like the templates: Undo doesn't cover them, but snapshots do.
 - **`schema.json`** can hold a [JSON Schema](https://json-schema.org), which says what entries have to look like. The editor then proposes the fields and underlines what doesn't fit, and the [check](#check) lists the entries. They can be built all the same.
