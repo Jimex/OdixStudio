@@ -2016,6 +2016,54 @@ fn the_example_does_what_its_readme_says() {
     assert_eq!(odix.lookup("thunderclap").unwrap().len(), 1);
 }
 
+/// The steps of `examples/night-sky`, as its README tells them.
+#[test]
+fn the_example_with_a_contents_tree_does_what_its_readme_says() {
+    let dir = Dir::new();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/night-sky/source/sky.txt");
+    let studio = Studio::default();
+    let r = studio.import(&[src], &dir.join("p"), AS_BEFORE, false, &NoJob).unwrap();
+    let report = r.contents.unwrap();
+    assert_eq!((report.trees, report.remarks.iter().map(|r| (r.kind, r.count)).collect::<Vec<_>>()), (1, vec![(RemarkKind::NotFound, 1)]));
+    let p = studio.project(r.project).unwrap();
+    let all = || lines(&p.open_contents(None, true, true, None).unwrap());
+    assert_eq!(all(), ["Contents", " How to use this dictionary +", " The Sun and its planets", "  Sun +", "  Mercury +", "  Mars +", "  Moon +", "   Its phases +", " Further out", "  star +", " Shooting stars ?"]);
+    let row = |name: &str| p.contents("", None).unwrap().first.into_iter().find(|r| r.title.as_deref().or(r.word.as_deref()) == Some(name)).unwrap();
+    let text = |r: &ContentsRow| ContentsText { title: r.title.clone().unwrap_or_default(), word: r.word.clone().unwrap_or_default(), entry: r.entry, anchor: r.anchor.clone().unwrap_or_default(), slug: r.slug.clone().unwrap_or_default(), expanded: r.expanded };
+    let entry = |word: &str, n: usize| p.list().first.iter().filter(|r| r.1 == word).nth(n).unwrap().0;
+    let phases = row("Its phases");
+    assert_eq!((phases.entry, phases.anchor.as_deref()), (Some(entry("Moon", 0)), Some("phases")));
+
+    let stars = row("Shooting stars");
+    p.set_contents(stars.uid, &ContentsText { word: "meteor".into(), ..text(&stars) }).unwrap();
+    let star = row("star");
+    assert_eq!(star.entry, Some(entry("star", 0)));
+    p.set_contents(star.uid, &ContentsText { entry: Some(entry("star", 1)), ..text(&star) }).unwrap();
+    p.add_contents(Some((star.uid, Spot::After)), &ContentsText { entry: Some(entry("telescope", 0)), ..Default::default() }).unwrap();
+    assert_eq!(all()[8..], [" Further out", "  star +", "  telescope +", " Shooting stars +"]);
+    p.move_contents(row("Moon").uid, row("Mercury").uid, Spot::Before).unwrap();
+    assert_eq!(all()[3..8], ["  Sun +", "  Moon +", "   Its phases +", "  Mercury +", "  Mars +"]);
+    p.undo(false, &NoJob).unwrap();
+
+    let found = || {
+        let c = p.check(true, &NoJob).unwrap();
+        (c.problems, c.contents_links.iter().map(|l| format!("{} in {}", l.word, l.first)).collect::<Vec<_>>())
+    };
+    assert_eq!(found(), (2, vec!["first-steps in telescope".to_owned(), "planets in Mars".to_owned()]));
+    let mars = draft(&p, entry("Mars", 0));
+    p.save(&Draft { text: mars.text.replace("toc://planets", "toc://solar-system"), ..mars }).unwrap();
+    assert_eq!(p.find_contents_link("solar-system").unwrap(), Some(ContentsLink { node: row("The Sun and its planets").uid, to: None }));
+    let tonight = p.add_contents(None, &node("Tonight", "")).unwrap().node.unwrap();
+    p.add_contents(Some((tonight, Spot::Last)), &ContentsText { slug: "first-steps".into(), ..node("Without a telescope", "") }).unwrap();
+    assert_eq!(found(), (0, vec![]));
+
+    p.rename(entry("telescope", 0), "spyglass", false, true, &NoJob).unwrap();
+    assert_eq!(all()[10], "  spyglass +");
+    let odix = Odix::open(&p.build(None, &NoJob).unwrap().odix).unwrap();
+    let toc = odix.toc().unwrap().unwrap();
+    assert_eq!((toc.tree_count(), toc.check(odix.entry_count()).is_ok()), (2, true));
+}
+
 #[test]
 fn unsaved_views_survive() {
     let dir = Dir::new();

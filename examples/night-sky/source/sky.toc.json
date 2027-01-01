@@ -1,0 +1,15 @@
+{"title": "Contents", "children": [
+  {"title": "How to use this dictionary", "entry": "how to use"},
+  {"title": "The Sun and its planets", "slug": "solar-system", "expanded": true, "children": [
+    {"entry": "Sun"},
+    {"entry": "Mercury"},
+    {"entry": "Mars"},
+    {"entry": "Moon", "children": [
+      {"title": "Its phases", "entry": "Moon", "anchor": "phases"}
+    ]}
+  ]},
+  {"title": "Further out", "children": [
+    {"entry": "star"}
+  ]},
+  {"title": "Shooting stars", "entry": "shooting star"}
+]}

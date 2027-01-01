@@ -1,0 +1,43 @@
+how to use
+<link rel="stylesheet" href="sky.css">
+<p>Look a word up, or browse the contents. Begin with <a href="toc://solar-system">the Sun and its planets</a>.</p>
+</>
+Sun
+<link rel="stylesheet" href="sky.css">
+<p>The star nearest to us. See also <a href="entry://star">star</a>.</p>
+</>
+Moon
+<link rel="stylesheet" href="sky.css">
+<p>The round body that goes around the Earth.</p>
+<h4 id="phases">Phases</h4>
+<p>New moon, first quarter, full moon, last quarter.</p>
+<h4 id="eclipse">Eclipse</h4>
+<p>The Moon goes dark when it passes through the Earth’s shadow.</p>
+</>
+Mercury
+<link rel="stylesheet" href="sky.css">
+<p>The planet nearest to the <a href="entry://Sun">Sun</a>.</p>
+</>
+Mars
+<link rel="stylesheet" href="sky.css">
+<p>The red planet. More about <a href="toc://planets">planets</a>.</p>
+</>
+star
+<link rel="stylesheet" href="sky.css">
+<p>A famous actor or singer.</p>
+</>
+star
+<link rel="stylesheet" href="sky.css">
+<p>A ball of hot gas that shines by its own light.</p>
+</>
+meteor
+<link rel="stylesheet" href="sky.css">
+<p>A streak of light made by a small stone that burns up in the air.</p>
+</>
+telescope
+<link rel="stylesheet" href="sky.css">
+<p>A tube with lenses or mirrors for looking at things far away. Good <a href="toc://first-steps">first steps</a> don’t need one.</p>
+</>
+lunar eclipse
+@@@LINK=Moon#eclipse
+</>

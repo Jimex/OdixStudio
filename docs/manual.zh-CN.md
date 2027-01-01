@@ -169,6 +169,8 @@ kitty
 - **导入目录树…** 用文件中的目录树替换这里的所有目录树：可以是 `.toc.json` 文件（[格式说明](https://github.com/Jimex/Odix/blob/main/docs/toc-input.md)，英文），也可以是电子书的 `.ncx` 文件。**导出目录树…** 会写出 `.toc.json` 文件。
 - 导入词典时，随附的目录树也会一并导入，例如 `animals.txt` 旁边的 `animals.toc.json`。导入到已有项目时，项目的目录树保持不变。
 
+想先试一试，可以导入小型[示例词典](../examples/night-sky/README.zh-CN.md)，它的说明会带您逐步操作。
+
 ## 查找和替换
 
 ![查找和替换](images/zh-CN/replace.png)

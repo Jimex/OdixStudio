@@ -6,7 +6,7 @@
 
 ODIX Studio 是 [ODIX 格式](https://github.com/Jimex/Odix)的桌面词典编辑器。它处理的是词典项目（`.odixproj`），项目格式的约定见 ODIX 仓库的 `docs/project-format.md`。目前只支持 Windows。
 
-使用方法见[用户手册](docs/manual.zh-CN.md)，附有图片。[`examples/weather`](examples/weather/README.zh-CN.md) 是一部供试用的小型 JSON 词条词典。程序界面有英文、简体中文和繁体中文，可以随时切换。
+使用方法见[用户手册](docs/manual.zh-CN.md)，附有图片。[`examples/weather`](examples/weather/README.zh-CN.md) 是一部供试用的小型 JSON 词条词典，[`examples/night-sky`](examples/night-sky/README.zh-CN.md) 则带有目录树。程序界面有英文、简体中文和繁体中文，可以随时切换。
 
 目前已有的功能：
 
@@ -49,6 +49,7 @@ src-tauri            窗口：命令、预览的地址、权限
 ui                   界面：React、TypeScript、Monaco
 tests/window         操作真实窗口的测试，其中包含一部恶意词典
 examples/weather     供试用 JSON 词条的小型词典；有一个测试按照其 README 的步骤进行
+examples/night-sky   供试用目录树的小型词典，同样有测试
 ```
 
 ODIX 仓库必须检出到本仓库旁边，文件夹名为 `odix`。

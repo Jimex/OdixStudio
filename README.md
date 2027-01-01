@@ -4,7 +4,7 @@ English · [简体中文](README.zh-CN.md)
 
 A desktop editor for dictionaries in the [ODIX format](https://github.com/Jimex/Odix). It works on dictionary projects (`.odixproj`), whose contract is `docs/project-format.md` in the ODIX repository. Windows only for now. The interface is in English, Simplified Chinese and Traditional Chinese, and can be changed at any time.
 
-The [user manual](docs/manual.md) shows how to use it, with pictures. [`examples/weather`](examples/weather) is a small dictionary with entries in JSON to try it with.
+The [user manual](docs/manual.md) shows how to use it, with pictures. [`examples/weather`](examples/weather) is a small dictionary with entries in JSON to try it with, and [`examples/night-sky`](examples/night-sky) one with a contents tree.
 
 What works so far:
 
@@ -47,6 +47,7 @@ src-tauri            the window: commands, the preview's address, permissions
 ui                   the interface: React, TypeScript, Monaco
 tests/window         a test that drives the real window, with a hostile dictionary
 examples/weather     a small dictionary to try entries in JSON with; a test follows its README
+examples/night-sky   the same for contents trees
 ```
 
 The ODIX repository must be checked out beside this one, in a folder named `odix`.

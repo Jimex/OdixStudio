@@ -169,6 +169,8 @@ Click a node to change it. Double-click it, or press Enter, to open its entry. T
 - **Import trees…** takes the trees of a file in place of all that are here: a `.toc.json` file, [described here](https://github.com/Jimex/Odix/blob/main/docs/toc-input.md), or the `.ncx` file of an e-book. **Export trees…** writes a `.toc.json` file.
 - When you import a dictionary, the trees that come with it are imported too, such as `animals.toc.json` beside `animals.txt`. Importing into a project that is already there leaves its trees as they are.
 
+To try it, import the small [example dictionary](../examples/night-sky), whose page leads you through the steps.
+
 ## Find and replace
 
 ![Find and replace](images/replace.png)
