@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime};
 
 use odix_core::view::engine::{ENTRY, SCHEMA};
-use odix_core::{ContentType, HostPage};
+use odix_core::{ContentType, HostPage, NormProfile};
 use odix_project::build::{self, BuildOptions, Built};
 use odix_project::bulk::{link_words, links_to, Links};
 use odix_project::library::LibraryFile;
@@ -16,13 +16,16 @@ use odix_project::snapshot::{self, Snapshot};
 use odix_project::shared::Place;
 use odix_project::update::{Choice, Group};
 use odix_project::publish::publish;
-use odix_project::{check, media, path, styles, Database, Edit, EntryStatus, Error, Import, Manifest, Mode, Project, Target, Uuid};
+use odix_project::{check, media, path, styles, ContentsNode, Database, Edit, EntryStatus, Error, Import, Manifest, Mode, NodeTarget, Project, Target, Uuid};
+use odix_tools::anchors;
 use odix_tools::job::{check as check_job, Job, NoJob};
+use odix_tools::toc::Toc;
 use odix_tools::{resources, templates};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::compare::{look_at, Chosen, ComparedList, ComparedRow, ComparedTexts, Comparing, ComparisonView, Imported, SourceLook, SourceRelation};
+use crate::contents::{Contents, ContentsImported, ContentsLink, ContentsReport, ContentsRow, ContentsText, ContentsView, Shift, Spot};
 use crate::drafts::{Recovered, Session, Unsaved};
 use crate::list::{Index, ListView, Match, Query, Row};
 use crate::media::{content_type, copy_files, library_folder, LibraryFolder, Listing, Media, MediaFiles, MediaSource};
@@ -163,7 +166,12 @@ pub struct ProjectState {
     pub entries: u64,
     #[ts(type = "number")]
     pub redirects: u64,
-    /// Goes up with every change to entries and redirects.
+    /// The contents trees, and the nodes in them.
+    #[ts(type = "number")]
+    pub trees: u64,
+    #[ts(type = "number")]
+    pub nodes: u64,
+    /// Goes up with every change to entries, redirects and contents trees.
     #[ts(type = "number")]
     pub revision: u64,
     /// What undo and redo would undo or make again.
@@ -178,8 +186,13 @@ pub struct ProjectState {
 pub struct Changed {
     pub state: ProjectState,
     pub list: ListView,
-    /// False when no entry was changed, only redirects.
+    /// False when no entry was changed, only redirects or contents trees.
     pub entries_changed: bool,
+    /// A contents tree was changed.
+    pub contents_changed: bool,
+    /// The contents node to show: one that changed, if any of them is there.
+    #[ts(type = "string | null")]
+    pub node: Option<Uuid>,
     /// The entry to show: the one that changed, or none when it is gone.
     pub entry: Option<EntryDetail>,
     /// Its place in the list as it is filtered now.
@@ -263,6 +276,15 @@ pub struct CheckResult {
     /// they weren't looked for, as before publishing.
     pub missing_anchors: Vec<String>,
     pub missing_anchors_count: usize,
+    /// Contents nodes that lead to no entry, by their path.
+    pub contents_nowhere: Vec<String>,
+    pub contents_nowhere_count: usize,
+    /// Links to contents nodes, by the slug that no node has.
+    pub contents_links: Vec<DeadLink>,
+    pub contents_links_count: usize,
+    /// As `missing_anchors`, for contents nodes: `path → headword#anchor`.
+    pub contents_anchors: Vec<String>,
+    pub contents_anchors_count: usize,
 }
 
 /// An entry with what is wrong with it.
@@ -279,9 +301,11 @@ impl From<check::Check> for CheckResult {
         let (wrong_entries_count, wrong_entries) = wrong(std::mem::take(&mut c.wrong_entries));
         let (against_schema_count, against_schema) = wrong(std::mem::take(&mut c.against_schema));
         let counts = (c.nowhere.len(), c.circles.len(), c.control_characters.len(), c.missing_media.len(), c.dead_links.len(), c.missing_anchors.len());
-        for v in [&mut c.nowhere, &mut c.circles, &mut c.control_characters, &mut c.missing_anchors] {
+        let of_contents = (c.contents_nowhere.len(), c.contents_links.len(), c.contents_anchors.len());
+        for v in [&mut c.nowhere, &mut c.circles, &mut c.control_characters, &mut c.missing_anchors, &mut c.contents_nowhere, &mut c.contents_anchors] {
             v.truncate(MAX_ROWS);
         }
+        let dead = |v: Vec<check::DeadLink>| v.into_iter().take(MAX_ROWS).map(|l| DeadLink { word: l.word, links: l.links, first: l.first }).collect();
         CheckResult {
             problems,
             entries: c.entries,
@@ -304,10 +328,16 @@ impl From<check::Check> for CheckResult {
             against_schema,
             against_schema_count,
             unused_fields: c.unused_fields,
-            dead_links: c.dead_links.into_iter().take(MAX_ROWS).map(|l| DeadLink { word: l.word, links: l.links, first: l.first }).collect(),
+            dead_links: dead(c.dead_links),
             dead_links_count: counts.4,
             missing_anchors: c.missing_anchors,
             missing_anchors_count: counts.5,
+            contents_nowhere: c.contents_nowhere,
+            contents_nowhere_count: of_contents.0,
+            contents_links: dead(c.contents_links),
+            contents_links_count: of_contents.1,
+            contents_anchors: c.contents_anchors,
+            contents_anchors_count: of_contents.2,
         }
     }
 }
@@ -370,6 +400,7 @@ pub struct OpenProject {
     media: RwLock<Arc<Media>>,
     listing: Mutex<Listing>,
     redirects: Mutex<Redirects>,
+    contents: Mutex<Contents>,
     /// What importing a source would change. Lock it before `project`.
     comparison: Mutex<Option<Comparing>>,
     /// The build that is to be published.
@@ -421,6 +452,7 @@ impl OpenProject {
             media: RwLock::new(Arc::new(Media::open(project.folder(), m))),
             listing: Mutex::default(),
             redirects: Mutex::default(),
+            contents: Mutex::default(),
             comparison: Mutex::default(),
             finding: Mutex::default(),
             sharing: Mutex::default(),
@@ -519,7 +551,10 @@ impl OpenProject {
 
     /// The same with the anchor of the first redirect on the way that has one.
     fn lead(&self, word: &str) -> Result<Option<LinkedTo>> {
-        let project = locked(&self.project);
+        self.lead_in(&locked(&self.project), word)
+    }
+
+    fn lead_in(&self, project: &Project, word: &str) -> Result<Option<LinkedTo>> {
         let index = self.index.read().unwrap_or_else(|e| e.into_inner());
         let rules = project.manifest().dictionary.key_rules();
         let (mut word, mut anchor) = (word.to_owned(), None);
@@ -654,6 +689,7 @@ impl OpenProject {
         let mut project = locked(&self.project);
         let before = project.db().imports()?;
         let uids = project.db().step_entries(redo)?;
+        let nodes = project.db().step_contents(redo)?;
         let templates = project.templates()?;
         let make = |p: &mut Project| {
             let r = if redo { p.redo(overwrite, job) } else { p.undo(overwrite, job) };
@@ -675,6 +711,7 @@ impl OpenProject {
                 }
             }
             let c = self.changed(&mut project, BTreeSet::new(), show)?;
+            let c = self.with_node(&project, &nodes, c)?;
             return Ok(Changed { entries_changed: true, templates_changed, media_left: media_left(&project, &before)?, ..c });
         }
         let mut headwords = BTreeSet::new();
@@ -693,6 +730,7 @@ impl OpenProject {
         let templates_changed = make(&mut project)?;
         let show = note(&project)?;
         let c = self.changed(&mut project, headwords, show)?;
+        let c = self.with_node(&project, &nodes, c)?;
         Ok(Changed { templates_changed, media_left: media_left(&project, &before)?, ..c })
     }
 
@@ -708,7 +746,7 @@ impl OpenProject {
         let entries_changed = !headwords.is_empty();
         let position = entry.as_ref().and_then(|e| index.position(&v.rows, e.uid, &e.headword));
         let list = ListView { gen, total: v.rows.len(), first: index.rows(&v.rows, 0, FIRST_ROWS) };
-        Ok(Changed { state: state(project)?, list, entries_changed, entry, position, templates_changed: false, media_left: None })
+        Ok(Changed { state: state(project)?, list, entries_changed, contents_changed: false, node: None, entry, position, templates_changed: false, media_left: None })
     }
 
     // The preview
@@ -759,8 +797,9 @@ impl OpenProject {
     }
 
     /// The entry a link leads to and its page, from what is saved.
-    pub(crate) fn linked_page(&self, link: &str, host: &HostPage) -> Result<Option<(LinkedTo, String)>> {
-        let Some(to) = self.find_link(link)? else { return Ok(None) };
+    pub(crate) fn linked_page(&self, link: &str, of_contents: bool, host: &HostPage) -> Result<Option<(LinkedTo, String)>> {
+        let to = if of_contents { self.find_contents_link(link)?.and_then(|l| l.to) } else { self.find_link(link)? };
+        let Some(to) = to else { return Ok(None) };
         let entries = self.saved_entries(&locked(&self.project), to.uid)?;
         Ok(entries.map(|e| (to, self.render(&e, None, host))))
     }
@@ -1222,6 +1261,218 @@ impl OpenProject {
         self.apply(&mut project, &format!("Delete redirect \u{201c}{}\u{201d}", old.key), &[Edit::DeleteRedirect { uid }], BTreeSet::new(), None)
     }
 
+    // Contents trees
+
+    /// Calls `f` with the contents trees and with what says whether anything has a word.
+    fn with_contents<T>(&self, project: &Project, f: impl FnOnce(&mut Contents, &NormProfile, &dyn Fn(&str) -> bool) -> Result<T>) -> Result<T> {
+        let rules = project.manifest().dictionary.key_rules();
+        let index = self.index.read().unwrap_or_else(|e| e.into_inner());
+        // Most trees have no word that isn't an entry, and then nobody needs the redirects.
+        let has = |w: &str| {
+            index.find(w).is_some() || {
+                let mut redirects = locked(&self.redirects);
+                redirects.load(project.db()).is_ok() && redirects.has(&rules.normalize(w))
+            }
+        };
+        f(&mut locked(&self.contents), &rules, &has)
+    }
+
+    /// The contents trees as far as they are open, or the nodes that `query` is in. What is above the
+    /// node `show` is opened.
+    pub fn contents(&self, query: &str, show: Option<Uuid>) -> Result<ContentsView> {
+        let project = locked(&self.project);
+        self.with_contents(&project, |c, rules, has| c.view(project.db(), rules, has, query, show, FIRST_ROWS))
+    }
+
+    /// Lines of the contents trees' view `gen`; `None` when it isn't the newest any more.
+    pub fn contents_rows(&self, gen: u64, start: usize, count: usize) -> Result<Option<Vec<ContentsRow>>> {
+        self.with_contents(&locked(&self.project), |c, _, has| Ok(c.rows(has, gen, start, count.min(MAX_ROWS))))
+    }
+
+    /// Shows or hides what is below a node, or below all of them, and lists the trees anew. `all`:
+    /// also what is further down. `show` as in [`OpenProject::contents`].
+    pub fn open_contents(&self, node: Option<Uuid>, open: bool, all: bool, show: Option<Uuid>) -> Result<ContentsView> {
+        let project = locked(&self.project);
+        self.with_contents(&project, |c, rules, has| {
+            c.set_open(project.db(), node, open, all)?;
+            c.view(project.db(), rules, has, "", show, FIRST_ROWS)
+        })
+    }
+
+    /// What was typed for a node, with its word looked up as an import does it.
+    fn contents_node(&self, project: &Project, t: &ContentsText, was: Option<&ContentsNode>) -> Result<ContentsNode> {
+        let some = |s: &str| Some(s.trim()).filter(|s| !s.is_empty()).map(str::to_owned);
+        let mut anchor = typed_anchor(&t.anchor);
+        let target = match (t.entry, some(&t.word)) {
+            (Some(uid), _) => Some(NodeTarget::Entry(uid)),
+            (None, None) => None,
+            (None, Some(word)) => {
+                let index = match was.and_then(|w| w.target.as_ref()) {
+                    Some(NodeTarget::Word(w, index)) if *w == word => *index,
+                    _ => None,
+                };
+                let mut to = self.lead_in(project, &word)?;
+                if to.is_none() && anchor.is_none() {
+                    for (w, a) in anchors::ways(&word) {
+                        to = self.lead_in(project, w)?.map(|to| LinkedTo { anchor: Some(a.to_owned()), ..to });
+                        if to.is_some() {
+                            break;
+                        }
+                    }
+                }
+                Some(match to {
+                    None => NodeTarget::Word(word, index),
+                    Some(to) => {
+                        anchor = anchor.or(to.anchor);
+                        let wanted = match index {
+                            Some(i) => detail(project.db(), to.uid)?.and_then(|e| e.siblings.get(i as usize).copied()),
+                            None => None,
+                        };
+                        NodeTarget::Entry(wanted.unwrap_or(to.uid))
+                    }
+                })
+            }
+        };
+        Ok(ContentsNode { title: some(&t.title), target, anchor, slug: some(&t.slug), expanded: t.expanded })
+    }
+
+    fn change_contents(&self, project: &mut Project, label: &str, edit: Edit, show: Option<Uuid>) -> Result<Changed> {
+        let c = self.apply(project, label, &[edit], BTreeSet::new(), None)?;
+        Ok(Changed { contents_changed: true, node: show, ..c })
+    }
+
+    /// A change after which one of these nodes is to be shown.
+    fn with_node(&self, project: &Project, nodes: &[Uuid], c: Changed) -> Result<Changed> {
+        if nodes.is_empty() {
+            return Ok(c);
+        }
+        let node = {
+            let mut contents = locked(&self.contents);
+            let mut there = None;
+            for &n in nodes.iter().take(LARGE_STEP) {
+                if contents.about(project.db(), n)?.is_some() {
+                    there = Some(n);
+                    break;
+                }
+            }
+            there
+        };
+        Ok(Changed { contents_changed: true, node, ..c })
+    }
+
+    fn about_node(&self, project: &Project, node: Uuid) -> Result<(String, usize)> {
+        locked(&self.contents).about(project.db(), node)?.ok_or(Error::NotFound(node))
+    }
+
+    /// Adds a node at a place seen from another one, or a tree behind all others.
+    pub fn add_contents(&self, at: Option<(Uuid, Spot)>, text: &ContentsText) -> Result<Changed> {
+        let mut project = locked(&self.project);
+        let (parent, before) = match at {
+            None => (None, None),
+            Some((at, spot)) => locked(&self.contents).spot(project.db(), at, spot)?.ok_or(Error::NotFound(at))?,
+        };
+        let (uid, node) = (Uuid::now_v7(), self.contents_node(&project, text, None)?);
+        let name = if text.title.trim().is_empty() { text.word.trim() } else { text.title.trim() };
+        self.change_contents(&mut project, &format!("Add \u{201c}{name}\u{201d} to the contents"), Edit::AddNode { uid, parent, before, node }, Some(uid))
+    }
+
+    pub fn set_contents(&self, node: Uuid, text: &ContentsText) -> Result<Changed> {
+        let mut project = locked(&self.project);
+        let old = project.db().contents_node(node)?.ok_or(Error::NotFound(node))?;
+        let (name, _) = self.about_node(&project, node)?;
+        let new = self.contents_node(&project, text, Some(&old))?;
+        self.change_contents(&mut project, &format!("Edit \u{201c}{name}\u{201d} in the contents"), Edit::SetNode { uid: node, node: new }, Some(node))
+    }
+
+    /// Moves a node with everything below it to a place seen from another one.
+    pub fn move_contents(&self, node: Uuid, at: Uuid, spot: Spot) -> Result<Changed> {
+        let mut project = locked(&self.project);
+        let to = locked(&self.contents).spot(project.db(), at, spot)?.ok_or(Error::NotFound(at))?;
+        self.move_node(&mut project, node, to)
+    }
+
+    /// Moves a node one step. `None` when there is no way for it.
+    pub fn shift_contents(&self, node: Uuid, shift: Shift) -> Result<Option<Changed>> {
+        let mut project = locked(&self.project);
+        let to = locked(&self.contents).shifted(project.db(), node, shift)?;
+        to.map(|to| self.move_node(&mut project, node, to)).transpose()
+    }
+
+    fn move_node(&self, project: &mut Project, uid: Uuid, (parent, before): (Option<Uuid>, Option<Uuid>)) -> Result<Changed> {
+        let (name, _) = self.about_node(project, uid)?;
+        self.change_contents(project, &format!("Move \u{201c}{name}\u{201d} in the contents"), Edit::MoveNode { uid, parent, before }, Some(uid))
+    }
+
+    /// Deletes a node with everything below it. The one after it is shown next, or the one before it
+    /// or above it.
+    pub fn delete_contents(&self, node: Uuid) -> Result<Changed> {
+        let mut project = locked(&self.project);
+        let (name, below) = self.about_node(&project, node)?;
+        let next = {
+            let mut c = locked(&self.contents);
+            let db = project.db();
+            match c.spot(db, node, Spot::After)?.and_then(|s| s.1) {
+                Some(n) => Some(n),
+                None => c.before(db, node)?,
+            }
+        };
+        let label = match below {
+            0 => format!("Delete \u{201c}{name}\u{201d} from the contents"),
+            n => format!("Delete \u{201c}{name}\u{201d} and {n} below it from the contents"),
+        };
+        self.change_contents(&mut project, &label, Edit::DeleteNode { uid: node }, next)
+    }
+
+    /// Where a link `toc://slug` leads. `None` when no node has the slug.
+    pub fn find_contents_link(&self, slug: &str) -> Result<Option<ContentsLink>> {
+        let project = locked(&self.project);
+        let Some((node, n)) = project.db().node_of_slug(slug.trim_end_matches('/'))? else { return Ok(None) };
+        let to = match &n.target {
+            Some(NodeTarget::Entry(uid)) => project.db().entry(*uid)?.map(|e| LinkedTo { uid: e.uid, anchor: n.anchor.clone() }),
+            Some(NodeTarget::Word(word, _)) => {
+                let text = ContentsText { word: word.clone(), anchor: n.anchor.clone().unwrap_or_default(), ..Default::default() };
+                match self.contents_node(&project, &text, Some(&n))? {
+                    ContentsNode { target: Some(NodeTarget::Entry(uid)), anchor, .. } => Some(LinkedTo { uid, anchor }),
+                    _ => None,
+                }
+            }
+            None => None,
+        };
+        Ok(Some(ContentsLink { node, to }))
+    }
+
+    /// The node a line of the check is about. `lost`: it is one that leads nowhere.
+    pub fn contents_of_line(&self, line: &str, lost: bool) -> Result<Option<Uuid>> {
+        let project = locked(&self.project);
+        self.with_contents(&project, |c, _, has| c.of_line(project.db(), has, line, lost))
+    }
+
+    /// Puts the trees of a file in the place of those there are.
+    pub fn import_contents(&self, file: &Path, job: &dyn Job) -> Result<ContentsImported> {
+        let toc = Toc::read(file)?;
+        if toc.trees.is_empty() {
+            return Err(Error::Invalid("there are no contents trees in the file".into()));
+        }
+        let mut project = locked(&self.project);
+        let (report, _) = project.set_toc(&toc, job)?;
+        let changed = self.changed(&mut project, BTreeSet::new(), None)?;
+        Ok(ContentsImported { changed: Changed { contents_changed: true, ..changed }, report: ContentsReport::from(&report) })
+    }
+
+    /// Writes the trees into a file and returns what it can't have: nodes whose entry was deleted,
+    /// which are headings there, and trees without nodes.
+    pub fn export_contents(&self, file: &Path) -> Result<Vec<String>> {
+        let toc = locked(&self.project).toc()?.ok_or_else(|| Error::Invalid("the project has no contents trees".into()))?;
+        std::fs::write(file, toc.to_json()?).map_err(|e| Error::Io(file.into(), e))?;
+        Ok(toc.incomplete)
+    }
+
+    pub fn remove_contents(&self, job: &dyn Job) -> Result<Changed> {
+        let mut project = locked(&self.project);
+        project.set_toc(&Toc::default(), job)?;
+        Ok(Changed { contents_changed: true, ..self.changed(&mut project, BTreeSet::new(), None)? })
+    }
+
     // Templates. They are files, so undo covers only what moving markup did to them.
 
     /// Makes the preview follow the templates and settings.
@@ -1599,6 +1850,7 @@ impl OpenProject {
         let renderer = Renderer::new(m, &project.templates()?, project.views()?);
         let media = Arc::new(Media::open(project.folder(), m));
         locked(&self.redirects).reset();
+        locked(&self.contents).reset();
         let mut index = self.index.write().unwrap_or_else(|e| e.into_inner());
         *index = new;
         *self.renderer.write().unwrap_or_else(|e| e.into_inner()) = renderer;
@@ -1647,6 +1899,7 @@ fn counted(n: usize) -> String {
 fn state(p: &Project) -> Result<ProjectState> {
     let (m, db) = (p.manifest(), p.db());
     let (entries, redirects) = db.counts()?;
+    let (trees, nodes) = db.toc_counts()?;
     let content = match m.dictionary.content {
         odix_core::ContentType::Html => "html",
         odix_core::ContentType::HtmlCompact => "html-compact",
@@ -1662,6 +1915,8 @@ fn state(p: &Project) -> Result<ProjectState> {
         content: content.into(),
         entries,
         redirects,
+        trees: trees as u64,
+        nodes: nodes as u64,
         revision: db.revision()?,
         undo: db.undo_label()?,
         redo: db.redo_label()?,

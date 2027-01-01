@@ -1,7 +1,7 @@
 // Drives the real window with real mouse and keyboard input, through WebView2's debugging port.
 //   node tests/window/run.mjs [path of the program] [folder for pictures]
 // SCHEME=dark or light shows it so, whatever the system does.
-// PART=words, recovery, tabs, large, solution, library, compare, bulk, shared, styles, json, publish, phone or languages runs one part.
+// PART=words, recovery, tabs, large, solution, library, contents, compare, bulk, shared, styles, json, publish, phone or languages runs one part.
 // PART=manual takes the pictures of the manual: with LANGUAGE=en or zh-Hans, and in FOLDER, which must not exist yet and is
 // seen in them, so it shouldn't name anyone. It is deleted afterwards.
 // Everything else is made in a temporary folder with a browser profile of its own.
@@ -750,6 +750,234 @@ async function tabs(dir) {
 }
 
 /** A list higher than an element can be, on a scaled screen, and jobs that take a while. */
+/** The contents trees: made, moved about, undone, followed, checked, and read from files. */
+async function contents(dir) {
+  const inDir = (...p) => path.join(dir, ...p);
+  texts(inDir('words.txt'), ['ant\r\n<p id="top">an ant <a href="toc://bees">all bees</a> <a href="toc://second">the second</a> <a href="TOC://nobody/">nobody</a></p><div style="height:3000px"></div><p id="end">its end</p>', 'bee\r\n<p>first bee</p>', 'bee\r\n<p>second bee</p>', 'cat nap\r\n<p>a nap</p>', 'emmet\r\n@@@LINK=ant#end']);
+  fs.writeFileSync(inDir('words.toc.json'), JSON.stringify({trees: [{title: 'Animals', children: [{title: 'Bees', slug: 'bees', children: [{entry: 'bee'}, {title: 'Another', entry: 'bee', index: 1, slug: 'second'}]}, {entry: 'wasp'}]}, {title: 'Rest', children: [{entry: 'cat nap', colour: 'red'}]}]}));
+  const app = await App.start(dir);
+  await importTexts(app, inDir('words.txt'), 4);
+  assert.match(await app.notice(), /The dictionary has 2 contents trees with 5 nodes\. 1 node leads to a word that nothing has: Animals › wasp → "wasp"\. 1 field isn’t known and was left out: /);
+  ok('contents: an import says what came with the source');
+
+  /** What the tree shows, each level further in. */
+  const lines = () => app.js(`${seen('.contents .row')}.sort((a,b)=>a.dataset.row-b.dataset.row).map(r=>' '.repeat(r.ariaLevel-1)+[...r.querySelectorAll('.name,.word,.mark')].map(x=>x.textContent).join(' '))`);
+  const shows = async (want, what) => app.until(async () => JSON.stringify(await lines()) === JSON.stringify(want), `${what}: ${JSON.stringify(want)}, not ${JSON.stringify(await lines())}`).catch(async e => assert.fail(`${what}: ${JSON.stringify(await lines())}; ${e.message.slice(0, 300)}`));
+  const node = name => `${seen('.contents .row')}.find(r=>r.querySelector('.name').textContent===${JSON.stringify(name)})`;
+  const chosen = () => app.js(`${seen('.contents .row.selected .name')}[0]?.textContent`);
+  const value = label => app.js(`${app.field(label)}?.value`);
+  const choose = async name => {
+    await app.click(node(name));
+    await app.until(async () => (await chosen()) === name, `the node ${name}`);
+  };
+  await app.open('cat nap');
+  await app.tab('Contents');
+  await shows(['Animals', ' Bees toc://bees', ' wasp leads nowhere', 'Rest', ' cat nap'], 'the imported trees');
+  await app.click(`${node('Bees')}.querySelector('.twist')`);
+  const first = ['Animals', ' Bees toc://bees', '  bee', '  Another → bee toc://second', ' wasp leads nowhere', 'Rest', ' cat nap'];
+  await shows(first, 'an opened node');
+  assert.equal(await chosen(), undefined, 'opening a node selects nothing');
+  assert.equal(await app.js(`${node('Bees')}.ariaExpanded+${node('bee')}.ariaExpanded`), 'truenull');
+
+  // A new tree, and nodes one after the other.
+  await app.button('New tree');
+  await app.until(() => app.js(`document.activeElement===${app.field('Title of the tree')}`), 'the field for the title');
+  await app.type('Topics');
+  await app.cdp('Input.dispatchKeyEvent', {type: 'char', text: '\r', key: 'Enter', windowsVirtualKeyCode: 13});
+  await app.until(async () => (await lines()).at(-1) === 'Topics' && (await chosen()) === 'Topics', 'the new tree');
+  await app.button('New node');
+  await app.click(app.field('Word the node leads to'));
+  await app.type('EMMET');
+  await app.button('Add node');
+  await app.until(async () => (await lines()).at(-1) === ' ant #end', 'a node found by a redirect');
+  await app.until(async () => (await value('Word the node leads to')) === '', 'the empty form for the next node');
+  await app.click(app.field('Title'));
+  await app.type('Sleep');
+  await app.button('Add node');
+  await app.until(async () => (await lines()).at(-1) === ' Sleep', 'a heading');
+  await app.button('Cancel');
+  await app.button('Add “cat nap”');
+  await app.until(async () => (await lines()).at(-1) === ' cat nap', 'the entry of the editor');
+  await shows([...first, 'Topics', ' ant #end', ' Sleep', ' cat nap'], 'the new nodes');
+  ok('contents: a tree, nodes, and the entry open in the editor');
+
+  // By the keyboard.
+  await app.click(`${node('Sleep')}`);
+  await app.key('ArrowDown', 40);
+  await app.key('ArrowRight', 39, {alt: true});
+  await app.until(async () => (await lines()).at(-1) === '  cat nap', 'a node moved in');
+  await app.key('ArrowLeft', 37);
+  await app.until(async () => (await chosen()) === 'Sleep', 'the node above');
+  await app.key('ArrowLeft', 37);
+  await app.until(async () => (await lines()).at(-1) === ' Sleep', 'the closed node');
+  await app.key('ArrowUp', 38, {alt: true});
+  await app.until(async () => (await lines()).slice(-2).join() === ' Sleep, ant #end', 'a node moved up');
+  await app.key('ArrowRight', 39);
+  await app.until(async () => (await lines()).at(-2) === '  cat nap', 'the opened node');
+  await app.key('ArrowRight', 39);
+  await app.until(async () => (await chosen()) === 'cat nap', 'the node below');
+  await app.key('ArrowLeft', 37, {alt: true});
+  await app.until(async () => (await lines()).slice(-3).join() === ' Sleep, cat nap, ant #end', 'a node moved out');
+  await app.key('Delete', 46);
+  await app.until(async () => (await lines()).slice(-2).join() === ' Sleep, ant #end' && (await chosen()) === 'ant', 'the node is gone, and the next one chosen');
+  await app.button('Undo');
+  await app.until(async () => (await lines()).slice(-3).join() === ' Sleep, cat nap, ant #end' && (await chosen()) === 'cat nap', 'the node is back');
+  for (let i = 0; i < 3; i++) await app.button('Undo');
+  await app.until(async () => (await lines()).slice(-3).join() === ' ant #end, Sleep, cat nap', 'the steps before it');
+  assert.equal(await app.js(`document.querySelector('[role=tab][aria-selected=true]').textContent`), 'Contents');
+  assert.match(await app.js(`${app.field('Redo')}.title`), /^Redo: Move “cat nap” in the contents$/);
+  ok('contents: keys, and undoing');
+
+  // By the pointer: into a node, in front of one, and behind an open one as its first.
+  const drag = async (from, to, part, look) => {
+    const [x, y] = await app.spot(`${node(from)}.querySelector('.name')`);
+    const at = await app.js(`(()=>{const r=${node(to)}.getBoundingClientRect();return r.y+r.height*${part}})()`);
+    await app.cdp('Input.dispatchMouseEvent', {type: 'mousePressed', x, y, button: 'left', clickCount: 1});
+    for (const [dx, dy] of [[4, y + 3], [12, (y + at) / 2], [14, at]]) await app.cdp('Input.dispatchMouseEvent', {type: 'mouseMoved', x: x + dx, y: dy, button: 'left', buttons: 1});
+    await wait(150);
+    const mark = await app.js(`document.querySelector('.contents .drop')?.className`);
+    if (look) await look();
+    await app.cdp('Input.dispatchMouseEvent', {type: 'mouseReleased', x: x + 14, y: at, button: 'left', clickCount: 1});
+    return mark;
+  };
+  const base = [...first, 'Topics', ' ant #end', ' Sleep', ' cat nap'];
+  assert.equal(await drag('wasp', 'Sleep', 0.5), 'drop into');
+  await shows([...base.filter(l => l !== ' wasp leads nowhere').slice(0, 8), ' Sleep', '  wasp leads nowhere', ' cat nap'], 'a node dropped into another');
+  assert.equal(await drag('wasp', 'Bees', 0.9, () => app.picture('contents-drag')), 'drop');
+  await shows(['Animals', ' Bees toc://bees', '  wasp leads nowhere', '  bee', '  Another → bee toc://second', 'Rest', ' cat nap', 'Topics', ' ant #end', ' Sleep', ' cat nap'], 'a node dropped behind an open one');
+  assert.equal(await drag('Topics', 'Animals', 0.1), 'drop');
+  await app.until(async () => (await lines())[0] === 'Topics', 'a tree dropped in front of another');
+  // Not into itself, and not after Escape.
+  const now = await lines();
+  assert.equal(await drag('Bees', 'bee', 0.5), undefined);
+  await drag('Bees', 'Sleep', 0.5, () => app.key('Escape', 27));
+  await wait(300);
+  assert.deepEqual(await lines(), now);
+  for (let i = 0; i < 3; i++) await app.button('Undo');
+  await shows(base, 'undone');
+  ok('contents: dragging');
+
+  // The form: an entry among those of a headword, a name for links, and what is refused.
+  await choose('Another');
+  await app.until(async () => (await app.js(`${app.field('Which entry')}?.selectedOptions[0].textContent`)) === '2 of 2', 'which entry it is');
+  await app.replace(app.field('Title'), '');
+  await app.replace(app.field('Name for links'), 'bees');
+  await app.button('Save node');
+  await app.until(async () => /Another contents node has the slug "bees"/.test(await app.notice()), 'the refusal');
+  await app.replace(app.field('Name for links'), '2nd');
+  await app.button('Save node');
+  await app.until(async () => (await lines())[3] === '  bee toc://2nd', 'the changed node');
+  await app.button('Undo');
+  await app.until(async () => (await value('Title')) === 'Another' && (await value('Name for links')) === 'second', 'the form follows');
+  await choose('wasp');
+  await app.picture('contents');
+  await app.button('Show entry');
+  await app.until(async () => /No entry for “wasp”/.test(await app.notice()), 'a word nothing has');
+  // It is found once there is such an entry.
+  await app.button('New entry');
+  await app.until(() => app.js(`!!document.querySelector('dialog')`), 'the dialog');
+  await app.type('wasp');
+  await app.button('Add');
+  await app.until(async () => (await app.headword()) === 'wasp', 'the new entry');
+  await app.tab('Contents');
+  await app.until(async () => (await lines())[4] === ' wasp', 'the word is found');
+  await app.js(`${node('ant')}.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));0`);
+  await app.until(async () => (await app.headword()) === 'ant', 'the entry of a node');
+  await app.previewSays('an ant');
+  await app.until(async () => (await app.js('scrollY', await app.previewSession())) > 1000, 'the place in the entry');
+  ok('contents: the form, and following a node');
+
+  // Links to nodes, from the page.
+  const link = async text => {
+    const session = await app.until(() => app.previewSession(), 'the page');
+    await app.js('scrollTo(0,0)', session);
+    const [fx, fy] = await app.js(`(()=>{const r=${seen('.preview iframe:not(.waiting)')}[0].getBoundingClientRect();return [r.x,r.y]})()`);
+    const [x, y] = await app.js(`(()=>{const r=[...document.links].find(a=>a.textContent===${JSON.stringify(text)}).getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()`, session);
+    await app.clickAt(fx + x, fy + y);
+  };
+  await link('nobody');
+  await app.until(async () => /No contents node has the name “nobody”/.test(await app.notice()), 'a name no node has');
+  await link('the second');
+  await app.previewSays('second bee');
+  await app.until(async () => (await app.js(`${seen('.order')}[0]?.innerText`))?.startsWith('2 of 2'), 'the second entry');
+  await app.open('ant');
+  await app.previewSays('an ant');
+  await link('all bees');
+  await app.until(async () => (await chosen()) === 'Bees', 'the heading in its tree');
+  ok('contents: links from an entry');
+
+  // The filter, and the check.
+  await app.replace(app.field('Filter the contents trees'), 'nap');
+  await app.until(async () => (await lines()).join() === 'cat nap Rest,cat nap Topics', 'the filter');
+  await app.click(`${seen('.contents .row')}[1]`);
+  await app.replace(app.field('Filter the contents trees'), '');
+  await app.until(async () => (await lines()).length === base.length && (await chosen()) === 'cat nap', 'all trees, with the chosen node');
+  // What was typed for a node outlives a change of an entry.
+  await app.replace(app.field('Title'), 'Short sleep');
+  await app.open('bee');
+  await app.write('<i>x</i>');
+  await app.key('s', 83, {ctrl: true});
+  await app.until(async () => !(await app.unsaved()), 'saving');
+  await app.tab('Contents');
+  await wait(300);
+  assert.equal(await value('Title'), 'Short sleep');
+  await app.button('Save node');
+  await app.until(async () => (await lines()).at(-1) === ' Short sleep → cat nap', 'the new title');
+  await app.button('Undo');
+  await app.until(async () => (await lines()).at(-1) === ' cat nap', 'the old title');
+  await app.open('cat nap');
+  await app.button('Delete entry');
+  await app.until(async () => !(await app.rows()).includes('cat nap'), 'the deleted entry');
+  await app.tab('Check');
+  await app.click(`${seen('.panel .option input,.panel .check input')}[0]`);
+  await app.button('Check the project');
+  await app.until(async () => /2 contents nodes lead nowhere[^]*1 name in links to contents nodes is missing[^]*toc:\/\/nobody/.test(await app.panel()), 'what the check found');
+  await app.picture('contents-check');
+  await app.click(`${seen('.panel .line')}.find(l=>l.textContent.startsWith('Topics › cat nap'))`);
+  await app.until(async () => (await lines()).at(-1) === ' cat nap a deleted entry' && (await app.js(`${seen('.contents .row.selected')}[0]?.dataset.row`)) === String(base.length - 1), 'the node the check names');
+  ok('contents: the filter and the check');
+
+  // Out of the project, away, and back.
+  app.dialogs.push(inDir('out.toc.json'));
+  await app.button('Export trees…');
+  await app.until(async () => /its entry "cat nap" was deleted/.test(await app.notice()), 'what the file can’t have');
+  assert.equal(JSON.parse(fs.readFileSync(inDir('out.toc.json'), 'utf8')).trees.length, 3);
+  await app.button('Delete all');
+  await app.until(async () => /has no contents trees/.test(await app.panel()), 'no trees');
+  app.dialogs.push(inDir('out.toc.json'));
+  await app.button('Import trees…');
+  await app.until(async () => (await lines()).filter(l => !l.startsWith(' ')).join() === 'Animals,Rest,Topics', 'the trees from the file');
+  assert.match(await app.notice(), /Imported 3 contents trees with 8 nodes/);
+  fs.writeFileSync(inDir('bad.toc.json'), '{"children": 1}');
+  app.dialogs.push(inDir('bad.toc.json'));
+  await app.button('Import trees…');
+  await app.until(async () => /bad\.toc\.json is not a file of contents trees/.test(await app.notice()), 'a file that isn’t one');
+  ok('contents: files');
+
+  // A large tree: 80,000 nodes in 400 chapters.
+  fs.writeFileSync(inDir('many.toc.json'), JSON.stringify({title: 'Large', children: Array.from({length: 400}, (_, i) => ({title: `Chapter ${i}`, children: Array.from({length: 199}, (_, j) => ({title: `Node ${i}-${j}`, entry: 'bee'}))}))}));
+  app.dialogs.push(inDir('many.toc.json'));
+  const took = async (what, f, done, most) => {
+    const t = performance.now();
+    await f();
+    await app.until(done, what, 30000);
+    const ms = Math.round(performance.now() - t);
+    console.log(`     ${what}: ${ms} ms`);
+    assert(ms < most, `${what} took ${ms} ms`);
+  };
+  await took('importing 80,000 nodes', () => app.button('Import trees…'), async () => (await lines())[1] === ' Chapter 0', 25000);
+  await took('opening all', () => app.button('Open all'), async () => (await lines())[2] === '  Node 0-0 → bee', 4000);
+  await app.click(node('Node 0-0'));
+  await took('going to the end', () => app.key('End', 35), async () => (await chosen()) === 'Node 399-198', 4000);
+  await took('moving the last node', () => app.key('ArrowUp', 38, {alt: true}), async () => (await lines()).at(-1) === '  Node 399-197 → bee', 4000);
+  await took('undoing it', () => app.button('Undo'), async () => (await lines()).at(-1) === '  Node 399-198 → bee', 4000);
+  await took('a filter', () => app.replace(app.field('Filter the contents trees'), 'node 7-19'), async () => (await lines())[0]?.startsWith('Node 7-19 '), 4000);
+  assert.match(await app.panel(), /10 of 80,000 nodes/);
+  ok('contents: 80,000 nodes');
+  assert.deepEqual(app.errors, []);
+  await app.close();
+}
+
 async function large(dir) {
   const inDir = (...p) => path.join(dir, ...p);
   const many = 330000;
@@ -2209,12 +2437,13 @@ const READ = `(()=>{const out=[];const own='.monaco,.list,code,iframe,input,text
   for(const e of document.querySelectorAll('[aria-label],[title],[placeholder]'))if(!e.closest('.monaco')&&see(e))for(const a of ['aria-label','title','placeholder'])if(e.getAttribute(a))out.push(e.getAttribute(a));
   return out})()`;
 /** Names and technical words that are the same in every language. */
-const SAME = /ODIX|Studio|HTML|MDict|MDX|MDD|ZIP|DictTango|JSON|Markdown|English|Language|Ctrl|Shift|LINK=word#part|\bword\b|\bpart\b|Wi-Fi|USB|Android|adb|Windows|zh-Han[st]|cafe|café|draft|release|edition|project_id|\.odixs?[a-z]*|\.res\.zip|resources|[A-Z]:\\\S.*/g;
+const SAME = /ODIX|Studio|HTML|MDict|MDX|MDD|ZIP|DictTango|JSON|Markdown|English|Language|Ctrl|Shift|Alt|\(Delete\)|toc:\/\/|\.toc\.json|\.ncx|LINK=word#part|\bword\b|\bpart\b|Wi-Fi|USB|Android|adb|Windows|zh-Han[st]|cafe|café|draft|release|edition|project_id|\.odixs?[a-z]*|\.res\.zip|resources|[A-Z]:\\\S.*/g;
 
 /** The interface in the other languages, and changing it. */
 async function languages(dir) {
   const inDir = (...p) => path.join(dir, ...p);
   texts(inDir('words.txt'), ['ant\r\n<p>ant <a href="entry://nothing">dead</a></p>', 'bee\r\n<p>bee</p>', 'emmet\r\n@@@LINK=ant', 'lost\r\n@@@LINK=nowhere']);
+  fs.writeFileSync(inDir('words.toc.json'), JSON.stringify({title: '动物', children: [{entry: 'bee', slug: 'bee'}, {entry: 'nothing'}]}));
   const app = await App.start(dir, {language: 'zh-Hans'});
   const none = async where => {
     const rest = (await app.js(READ)).filter(t => /[A-Za-z]{3,}/.test(t.replace(SAME, '').replace(/ant|bee|emmet|lost|nowhere|nothing|words/g, '')));
@@ -2230,6 +2459,7 @@ async function languages(dir) {
   await app.replace(`document.querySelector('dialog .field input')`, inDir('words project'));
   await app.button('导入');
   await app.until(async () => (await app.notice()).includes('已导入 2 个词条和 2 个重定向。'), 'the word about the import');
+  assert.match(await app.notice(), /词典含有 1 棵目录树，共 2 个节点。1 个节点指向的词不存在/);
   await app.until(async () => (await app.rows()).length === 2, 'the list');
   await app.click(app.row('ant'));
   await app.previewSays('dead');
@@ -2254,7 +2484,7 @@ async function languages(dir) {
       await none(t);
       if (t === tabs.at(-1)) {
         await app.button(check);
-        await app.until(() => app.js(`document.querySelectorAll('.group').length===2`), 'what the check found');
+        await app.until(() => app.js(`document.querySelectorAll('.group').length===3`), 'what the check found');
         await none('the result of the check');
       }
       await app.picture(`${await app.language()}-${tabs.indexOf(t)}`);
@@ -2269,7 +2499,7 @@ async function languages(dir) {
       await app.until(() => app.js(`!document.querySelector('dialog')`), 'the closed dialog');
     }
   };
-  await walk(['词条', '重定向', '替换', '模板', '媒体文件', '设置', '检查'], '检查项目', [['快照…', 'snapshots'], ['发布…', 'publish'], ['手机预览…', 'phone']]);
+  await walk(['词条', '重定向', '目录', '替换', '模板', '媒体文件', '设置', '检查'], '检查项目', [['快照…', 'snapshots'], ['发布…', 'publish'], ['手机预览…', 'phone']]);
   ok('Simplified Chinese: every tab');
 
   // Another language: what was typed is saved, and everything is still open.
@@ -2285,7 +2515,7 @@ async function languages(dir) {
   await app.until(async () => (await app.rows()).length === 2, 'the project after the change');
   await app.click(app.row('ant'));
   await app.until(async () => (await app.text()).includes('<b>typed</b><i>unsaved</i>'), 'the text that was typed');
-  await walk(['詞條', '重新導向', '取代', '範本', '媒體檔案', '設定', '檢查'], '檢查專案', [['快照…', 'snapshots'], ['發佈…', 'publish'], ['手機預覽…', 'phone']]);
+  await walk(['詞條', '重新導向', '目錄', '取代', '範本', '媒體檔案', '設定', '檢查'], '檢查專案', [['快照…', 'snapshots'], ['發佈…', 'publish'], ['手機預覽…', 'phone']]);
   assert.equal(await app.js(`${seen('aside footer')}.at(-1).textContent`), '2 個詞條，2 個重新導向');
   app.dialogs.push(inDir('All.odixsln'));
   await app.from('檔案', '新增方案…');
@@ -2347,6 +2577,10 @@ async function manual(dir) {
   const css = 'body{font:16px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;margin:16px;color:#223}h2{margin:0 0 8px;color:#1b5e8c}.zh{font-size:.8em;color:#777;font-weight:400}.example{border-left:3px solid #8fc1e3;padding-left:10px;color:#456}.source{font-size:12px;color:#999}a{color:#1b5e8c}';
   put('animals.txt', source(animals));
   put('animals.css', css);
+  put('animals.toc.json', JSON.stringify({title: own('Topics', '专题'), children: [
+    {title: own('At home', '在家里'), slug: 'home', expanded: true, children: [{entry: 'pet'}, {entry: 'cat', children: [{title: own('Young cats', '小猫'), entry: 'cat', anchor: 'young'}]}, {entry: 'dog'}]},
+    {title: own('On the farm', '在农场'), slug: 'farm', entry: 'farm', children: [{entry: 'cow'}, {entry: 'horse'}, {entry: 'duck'}]},
+    {title: own('Small creatures', '小动物'), children: [{entry: 'ant'}, {entry: 'bee'}, {entry: 'caterpillar'}]}]}));
   put('new version/animals.txt', source([...newer, ['frog', '青蛙', 'A small green animal that jumps and swims.', 'The frog jumped into the pond.', 'duck']]));
   put('new version/animals.css', css);
   put('styles/animals.css', css);
@@ -2401,6 +2635,14 @@ async function manual(dir) {
     await app.until(async () => (await app.rows('.panel:not([hidden])')).length === 8, 'the redirects');
     await app.click(app.row('kitten', '.panel'));
     await shot('redirects');
+
+    await tab('Contents');
+    await app.until(() => app.js(`${seen('.contents .row')}.length>0`), 'the trees');
+    await press('Open all');
+    const young = `${seen('.contents .row')}.find(r=>r.textContent.includes('#young'))`;
+    await app.until(() => app.js(`!!${young}`), 'the nodes');
+    await app.click(young);
+    await shot('contents');
 
     await tab('Replace');
     const inputs = seen('.panel form input');
@@ -2507,7 +2749,7 @@ async function manual(dir) {
     await dialog();
     await app.type(library);
     await press('Create');
-    await app.until(() => app.js(`!!document.querySelector('.library-page')`), 'the library');
+    await app.until(() => app.js(`${seen('.library-page button')}.some(b=>b.textContent===${JSON.stringify(T('Add files…'))})`), 'the library');
     app.dialogs.push([inRoot('styles', 'animals.css')]);
     await press('Add files…');
     await app.until(() => app.js(`document.querySelector('.library-page').innerText.includes('animals.css')`), 'its file');
@@ -2549,7 +2791,7 @@ async function manual(dir) {
   }
 }
 
-const parts = process.env.PART === 'manual' ? [manual] : [large, phone, words, tabs, solution, languages, recovery, compare, shared, bulk, styles, json, publish, library].filter(f => !process.env.PART || f.name === process.env.PART);
+const parts = process.env.PART === 'manual' ? [manual] : [large, phone, words, tabs, contents, solution, languages, recovery, compare, shared, bulk, styles, json, publish, library].filter(f => !process.env.PART || f.name === process.env.PART);
 const giveUp = why => {
   console.error(why);
   for (const a of running) a.process.kill();

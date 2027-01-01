@@ -59,7 +59,7 @@ What counts as shared, what may go where and the moving are `odix-project`'s (`s
 
 - **Unsaved texts** go to `.work/session-<uuid>/` about a second after they change (`keep.ts`, `drafts.rs`) and are removed when they are saved. A folder of an earlier session that still exists means a crash. Anything new that can be typed and lost for longer than a moment needs a kind of `Unsaved`.
 - **Snapshots** are made and restored by `odix-project` (`snapshot.rs` there); Studio decides when. After a restore everything read from the project is read again (`reload` in `project.rs`, `refresh` in `ProjectPane.tsx`).
-- **Undo covers entries, redirects and what moving shared markup did to the templates.** Other changes to templates, and media, settings and the author's own files (`user/`, `user.rs`), are files. Snapshots don't hold media or `user/` either, so replacing or deleting one of those files asks first.
+- **Undo covers entries, redirects, contents trees and what moving shared markup did to the templates.** Other changes to templates, and media, settings and the author's own files (`user/`, `user.rs`), are files. Snapshots don't hold media or `user/` either, so replacing or deleting one of those files asks first.
 - **A numbered style that entries use can't be removed,** which `save_settings` checks, and changing one asks first with the number of entries: DictTango ties its users' edits to the finished HTML, which the styles are a part of.
 
 ## Entries in JSON
@@ -103,7 +103,15 @@ English, Simplified and Traditional Chinese. An English text is its own key: `t(
 
 ## The list
 
-The list lives in memory (`list.rs`), not in SQL queries, and is drawn by a virtualizer of our own (`VirtualList.tsx`, which the redirects, the comparison and the search results use too; several rows can be selected by `selection.ts`): browsers cap the height of an element, lower on scaled screens, so with an ordinary one the last rows of a long list can't be reached.
+The list lives in memory (`list.rs`), not in SQL queries, and is drawn by a virtualizer of our own (`VirtualList.tsx`, which the redirects, the contents trees, the comparison and the search results use too; several rows can be selected by `selection.ts`): browsers cap the height of an element, lower on scaled screens, so with an ordinary one the last rows of a long list can't be reached.
+
+## Contents trees
+
+`contents.rs` keeps the trees in memory, read again for each revision, with what is open in them; `Contents.tsx` shows them as one list of rows, so a tree of any size costs what is in view. The rules for nodes are in `odix-project` (`db.rs`), and which entry a word means in `odix-tools` (`anchors::ways`): nothing here decides either.
+
+- **The form above the tree always has two lines,** also with nothing chosen. When its height depended on the node, a press moved the rows under the pointer, and dragging and double-clicks hit another one.
+- **`toc://` links** come from a page like links to entries, through `CLICKS`, as `{contents: name}`. `find_contents_link` says where one leads; a heading is shown in its tree, and on the phone it says that there is no entry.
+- **A line of the check** names a node by its path, which isn't unique. `contents_of_line` finds the node again.
 
 ## The look
 

@@ -18,7 +18,8 @@ use ts_rs::TS;
 pub const PREVIEW_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' {base}; style-src 'unsafe-inline' {base}; img-src {base} data:; font-src {base} data:; media-src {base} data:; connect-src {base}; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'; webrtc 'block'";
 
 /// Runs in every frame of the window before the page's own scripts. It reports a link that was
-/// really clicked, through a channel the page can't get at: the page's scripts can send messages and
+/// really clicked, a text for one to a word and an object for one to a contents node (`toc://`),
+/// through a channel the page can't get at: the page's scripts can send messages and
 /// make clicks of their own, but those aren't `isTrusted`. One click is one link. The editor keeps the
 /// first channel of a frame, so the empty document that may come before the page must not open one.
 pub const CLICKS: &str = r"(function(){
@@ -27,8 +28,9 @@ var c=new MessageChannel(),send=c.port1.postMessage.bind(c.port1);
 parent.postMessage({odix:'port'},'*',[c.port2]);
 addEventListener('click',function(e){
   if(!e.isTrusted)return;
-  var a=e.target.closest&&e.target.closest('a[href]'),m=a&&/^\/[0-9a-f-]{36}\/entry\/([^]*)$/.exec(a.getAttribute('href'));
+  var a=e.target.closest&&e.target.closest('a[href]'),h=a?a.getAttribute('href'):'',m=/^\/[0-9a-f-]{36}\/entry\/([^]*)$/.exec(h),n=/^\s*toc:\/\/([^]*?)\s*$/i.exec(h);
   if(m)send(m[1]);
+  else if(n)send({contents:n[1]});
 });
 })();";
 
@@ -43,6 +45,7 @@ document.addEventListener('click',function(e){
   e.preventDefault();
   if(h.indexOf(base+'sound/')===0)new Audio(h).play().catch(function(){});
   else if(h.indexOf(base+'entry/')===0)tell({odix:'entry',link:h.slice(base.length+6)});
+  else if(/^\s*toc:\/\//i.test(h))tell({odix:'contents',link:h.trim().slice(6)});
 });
 addEventListener('scroll',function(){clearTimeout(late);late=setTimeout(function(){tell({odix:'scroll',y:scrollY})},80)},{passive:true});
 var element=function(id){return document.getElementById(id)||document.getElementsByName(id)[0]};

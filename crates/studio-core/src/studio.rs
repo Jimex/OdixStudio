@@ -14,6 +14,7 @@ use odix_workspace::{Outcome, State, Workspace};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::contents::ContentsReport;
 use crate::media::{copy_files, Listing, MediaFiles, MediaSource};
 use crate::phone::Phone;
 use crate::preview::Preview;
@@ -132,6 +133,8 @@ pub struct ImportResult {
     pub project: Uuid,
     pub entries: usize,
     pub redirects: usize,
+    /// The contents trees that came with the source, if it has any that can be read.
+    pub contents: Option<ContentsReport>,
     pub warnings: Vec<String>,
 }
 
@@ -360,7 +363,7 @@ impl Studio {
         let ImportChoices { expand_compact, find_shared, format, link_anchors } = choices;
         let (project, r) = import(sources, folder, &ImportOptions { expand_compact, find_shared, format, link_anchors }, job)?;
         let new = self.show_new(project, add)?;
-        Ok(ImportResult { solution: new.solution, project: new.project, entries: r.entries, redirects: r.redirects, warnings: r.warnings })
+        Ok(ImportResult { solution: new.solution, project: new.project, entries: r.entries, redirects: r.redirects, contents: r.toc.as_ref().filter(|t| t.trees > 0).map(ContentsReport::from), warnings: r.warnings })
     }
 
     /// Makes an empty library in a new or empty folder and adds it to the open Solution.

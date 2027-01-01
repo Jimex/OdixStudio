@@ -5,7 +5,7 @@ import {api, failure} from './api';
 import {Dialog} from './dialogs';
 import {join, num, said, say, t, tx} from './i18n';
 import {TextDiff} from './TextEditor';
-import {Preview} from './Preview';
+import {type Link, Preview} from './Preview';
 import {covers, marked, type Marks, size, useTurns} from './selection';
 import {when} from './Snapshots';
 import type {Choice, ComparedList, ComparedRow, ComparedTexts, ComparisonView, EarlierImport, Group, GroupCount, Match, Names, Outcome, SourceLook, SourceRelation} from './types';
@@ -133,7 +133,7 @@ export function Compare({project, content, view, hidden, revision, busy, matches
   onImport: (media: boolean, review: boolean) => void;
   onAgain: () => void;
   onEnd: () => void;
-  onLink: (link: string) => void;
+  onLink: (link: Link) => void;
 }) {
   const {groups, outcome, writes} = view.choices;
   // Null is the overview.

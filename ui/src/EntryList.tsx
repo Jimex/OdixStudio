@@ -25,7 +25,7 @@ export function EntryList({project, onSelect, ...rest}: {
   chosen?: (position: number) => boolean;
   onSelect: (uid: string, position: number, keys: Keys) => void;
   onAll: () => void;
-  ref?: Ref<ListHandle>;
+  ref?: Ref<ListHandle<Row>>;
 }) {
   const fetch = useCallback((gen: number, start: number, count: number) => api.rows(project, gen, start, count), [project]);
   return <VirtualList label={t('Entries')} fetch={fetch} id={id} draw={draw} onSelect={(r, i, keys) => onSelect(r[0], i, keys)} {...rest} />;

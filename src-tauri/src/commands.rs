@@ -8,8 +8,8 @@ use std::sync::{Mutex, PoisonError};
 
 use serde::Serialize;
 use studio_core::{
-    BuildStep, BulkDone, Cancel, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, Error, FoundRow, FoundTexts, FoundView, Generation, Group, ImportChoices, ImportResult, Imported, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, NumberedStyle, PhoneAddress, PhoneTexts, PhoneView, Place, ProjectState, PublishCheck, PublishChoices, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Reporter,
-    Row, Rows, Search, Settings, SharedLacking, SharedMoved, SharedView, SnapshotInfo, SolutionView, SourceLook, SourceRelation, Status, Studio, StyleUse, TemplateText, Unsaved, UserFiles, Uuid,
+    BuildStep, BulkDone, Cancel, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, ContentsImported, ContentsLink, ContentsRow, ContentsText, ContentsView, Draft, EntryDetail, Error, FoundRow, FoundTexts, FoundView, Generation, Group, ImportChoices, ImportResult, Imported, JobProgress, LibraryFolder, LibraryView, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, NumberedStyle, PhoneAddress, PhoneTexts, PhoneView, Place, ProjectState, PublishCheck, PublishChoices, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Reporter,
+    Row, Rows, Search, Settings, SharedLacking, SharedMoved, SharedView, Shift, SnapshotInfo, SolutionView, SourceLook, SourceRelation, Spot, Status, Studio, StyleUse, TemplateText, Unsaved, UserFiles, Uuid,
 };
 use tauri::ipc::{Channel, Invoke};
 use tauri::{State, Wry};
@@ -409,6 +409,73 @@ fn media_files(studio: State<Studio>, project: Uuid, query: String) -> Answer<Me
 }
 
 #[tauri::command(async)]
+fn contents(studio: State<Studio>, project: Uuid, query: String, show: Option<Uuid>) -> Answer<ContentsView> {
+    Ok(studio.project(project)?.contents(&query, show)?)
+}
+
+#[tauri::command(async)]
+fn contents_rows(studio: State<Studio>, project: Uuid, gen: u64, start: usize, count: usize) -> Answer<Option<Vec<ContentsRow>>> {
+    Ok(studio.project(project)?.contents_rows(gen, start, count)?)
+}
+
+#[tauri::command(async)]
+fn open_contents(studio: State<Studio>, project: Uuid, node: Option<Uuid>, open: bool, all: bool, show: Option<Uuid>) -> Answer<ContentsView> {
+    Ok(studio.project(project)?.open_contents(node, open, all, show)?)
+}
+
+#[tauri::command(async)]
+fn add_contents(studio: State<Studio>, project: Uuid, at: Option<(Uuid, Spot)>, text: ContentsText) -> Answer<Changed> {
+    Ok(studio.project(project)?.add_contents(at, &text)?)
+}
+
+#[tauri::command(async)]
+fn set_contents(studio: State<Studio>, project: Uuid, node: Uuid, text: ContentsText) -> Answer<Changed> {
+    Ok(studio.project(project)?.set_contents(node, &text)?)
+}
+
+#[tauri::command(async)]
+fn move_contents(studio: State<Studio>, project: Uuid, node: Uuid, at: Uuid, spot: Spot) -> Answer<Changed> {
+    Ok(studio.project(project)?.move_contents(node, at, spot)?)
+}
+
+#[tauri::command(async)]
+fn shift_contents(studio: State<Studio>, project: Uuid, node: Uuid, shift: Shift) -> Answer<Option<Changed>> {
+    Ok(studio.project(project)?.shift_contents(node, shift)?)
+}
+
+#[tauri::command(async)]
+fn delete_contents(studio: State<Studio>, project: Uuid, node: Uuid) -> Answer<Changed> {
+    Ok(studio.project(project)?.delete_contents(node)?)
+}
+
+#[tauri::command(async)]
+fn find_contents_link(studio: State<Studio>, project: Uuid, slug: String) -> Answer<Option<ContentsLink>> {
+    Ok(studio.project(project)?.find_contents_link(&slug)?)
+}
+
+#[tauri::command(async)]
+fn contents_of_line(studio: State<Studio>, project: Uuid, line: String, lost: bool) -> Answer<Option<Uuid>> {
+    Ok(studio.project(project)?.contents_of_line(&line, lost)?)
+}
+
+#[tauri::command(async)]
+fn import_contents(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, file: PathBuf, job: u32, progress: Channel<JobProgress>) -> Answer<ContentsImported> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.import_contents(&file, j))
+}
+
+#[tauri::command(async)]
+fn export_contents(studio: State<Studio>, project: Uuid, file: PathBuf) -> Answer<Vec<String>> {
+    Ok(studio.project(project)?.export_contents(&file)?)
+}
+
+#[tauri::command(async)]
+fn remove_contents(studio: State<Studio>, jobs: State<Jobs>, project: Uuid, job: u32, progress: Channel<JobProgress>) -> Answer<Changed> {
+    let project = studio.project(project)?;
+    jobs.run(job, progress, |j| project.remove_contents(j))
+}
+
+#[tauri::command(async)]
 fn set_media(studio: State<Studio>, project: Uuid, paths: Vec<String>) -> Answer<()> {
     Ok(studio.project(project)?.set_media(&paths)?)
 }
@@ -781,6 +848,19 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
         add_redirect,
         set_redirect,
         delete_redirect,
+        contents,
+        contents_rows,
+        open_contents,
+        add_contents,
+        set_contents,
+        move_contents,
+        shift_contents,
+        delete_contents,
+        find_contents_link,
+        contents_of_line,
+        import_contents,
+        export_contents,
+        remove_contents,
         templates,
         save_template,
         media,

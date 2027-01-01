@@ -9,7 +9,7 @@ use odix_project::{Edit, EntryStatus, Manifest, Project, Target, Uuid};
 use odix_tools::job::NoJob;
 use odix_workspace::Workspace;
 
-use crate::{BuildStep, Cancel, Changed, Choice, ComparedList, ComparisonView, Draft, Error, Group, ImportChoices, Match, OpenProject, PublishChoices, RedirectTarget, Reporter, Rows, Search, SourceRelation, Status, StepState, Studio, TemplateText, Unsaved};
+use crate::{BuildStep, Cancel, Changed, Choice, ComparedList, ComparisonView, ContentsLink, ContentsRow, ContentsText, ContentsView, Draft, Error, Group, ImportChoices, Leads, LinkedTo, Match, OpenProject, PublishChoices, RedirectTarget, RemarkKind, Reporter, Rows, Search, Shift, SourceRelation, Spot, Status, StepState, Studio, TemplateText, Unsaved};
 
 /// A folder under the system temp folder, deleted on drop.
 struct Dir(PathBuf);
@@ -653,6 +653,157 @@ fn the_anchor_of_a_redirect_is_typed_and_undone() {
     assert_eq!(p.set_redirect(uid, "emmet", to("ant"), "a\nb").unwrap_err().code(), "invalid");
     assert_eq!(p.add_redirect("x", to("ant"), "a\tb").unwrap_err().code(), "invalid");
     assert_eq!(shown(), row("emmet", "ant", ""));
+}
+
+/// A node of this title and word.
+fn node(title: &str, word: &str) -> ContentsText {
+    ContentsText { title: title.into(), word: word.into(), ..Default::default() }
+}
+
+/// The trees as they are listed: what each line shows, further in for each level, and a mark.
+fn lines(v: &ContentsView) -> Vec<String> {
+    let mark = |r: &ContentsRow| match r.leads {
+        Leads::Heading => "",
+        Leads::Entry => " +",
+        Leads::Deleted => " x",
+        Leads::Nowhere => " ?",
+    };
+    v.first.iter().map(|r| format!("{}{}{}{}", " ".repeat(r.depth as usize), r.title.as_ref().or(r.word.as_ref()).unwrap(), mark(r), if r.below > 0 && !r.open { " ..." } else { "" })).collect()
+}
+
+#[test]
+fn contents_trees_are_listed_changed_and_undone() {
+    let dir = Dir::new();
+    let (p, [a, b]) = project(&dir, [("ant", "<p id=\"x\">1</p>"), ("bee", "2")]);
+    let all = |show| lines(&p.contents("", show).unwrap());
+    let add = |at, n: ContentsText| {
+        let c = p.add_contents(at, &n).unwrap();
+        assert!(c.contents_changed && !c.entries_changed && c.entry.is_none());
+        (c.node.unwrap(), c.state)
+    };
+    let (t, s) = add(None, node("Animals", ""));
+    assert_eq!((s.trees, s.nodes, s.undo.as_deref()), (1, 0, Some("Add \u{201c}Animals\u{201d} to the contents")));
+    let (g, _) = add(Some((t, Spot::Last)), ContentsText { slug: " insects ".into(), expanded: true, ..node(" Insects ", "") });
+    // A word is looked up as a reader does it; one that nothing has stays as it is.
+    p.add_redirect("emmet", RedirectTarget::Entry(a), "x").unwrap();
+    let (n1, _) = add(Some((g, Spot::Last)), node("", "EMMET"));
+    let (n2, _) = add(Some((g, Spot::First)), node("The bee", "bee#sting"));
+    let (n3, _) = add(Some((n1, Spot::After)), node("", "wasp"));
+    let (n4, s) = add(Some((g, Spot::Before)), ContentsText { entry: Some(b), ..node("", "whatever") });
+    assert_eq!((s.trees, s.nodes), (1, 5));
+    assert_eq!(all(None), ["Animals", " bee +", " Insects", "  The bee +", "  ant +", "  wasp ?"]);
+    let v = p.contents("", Some(n1)).unwrap();
+    let row = v.node.unwrap();
+    assert_eq!((v.position, row.entry, row.anchor.as_deref(), row.title), (Some(4), Some(a), Some("x"), None));
+    let row = p.contents("", Some(n2)).unwrap().node.unwrap();
+    assert_eq!((row.entry, row.anchor.as_deref()), (Some(b), Some("sting")));
+    assert_eq!(p.contents_rows(v.gen, 0, 9).unwrap(), None, "an older list");
+
+    // Closed nodes hide what is below them, until one of those is to be shown.
+    assert_eq!(lines(&p.open_contents(Some(g), false, false, None).unwrap()), ["Animals", " bee +", " Insects ..."]);
+    assert_eq!(all(None).len(), 3);
+    assert_eq!(all(Some(n3)).len(), 6);
+    assert_eq!(lines(&p.open_contents(None, false, true, None).unwrap()), ["Animals", " bee +", " Insects ..."]);
+    assert_eq!(lines(&p.open_contents(Some(t), false, true, None).unwrap()), ["Animals ..."]);
+    assert_eq!(lines(&p.open_contents(None, true, true, None).unwrap()).len(), 6);
+    // A filter shows nodes by what they say, with what is above them.
+    let v = p.contents("INSECTS", Some(n1)).unwrap();
+    assert_eq!((v.total, v.first[0].uid, v.first[0].path.as_deref(), v.position, v.node.unwrap().uid, v.nodes), (1, g, Some("Animals"), None, n1, 5));
+    assert_eq!(p.contents("ant", None).unwrap().first[0].path.as_deref(), Some("Animals › Insects"));
+
+    // One step at a time, and to a place.
+    let shift = |n, s| p.shift_contents(n, s).unwrap().map(|c| (c.node, lines(&p.contents("", c.node).unwrap())));
+    assert_eq!(shift(n1, Shift::Up).unwrap(), (Some(n1), ["Animals", " bee +", " Insects", "  ant +", "  The bee +", "  wasp ?"].map(String::from).to_vec()));
+    assert_eq!(shift(n1, Shift::Up), None);
+    assert_eq!(shift(n1, Shift::In), None);
+    assert_eq!(shift(n1, Shift::Down).unwrap().1[3..], ["  The bee +", "  ant +", "  wasp ?"]);
+    assert_eq!(shift(n1, Shift::In).unwrap().1[3..], ["  The bee +", "   ant +", "  wasp ?"]);
+    assert_eq!(shift(n1, Shift::Out).unwrap().1[3..], ["  The bee +", "  ant +", "  wasp ?"]);
+    assert_eq!(shift(n1, Shift::Out).unwrap().1[2..], [" Insects", "  The bee +", "  wasp ?", " ant +"]);
+    assert_eq!(shift(n1, Shift::Out), None, "a node stays in its tree");
+    assert_eq!((shift(t, Shift::In), shift(t, Shift::Down), shift(t, Shift::Out)), (None, None, None));
+    let before = p.state().unwrap();
+    assert_eq!(p.move_contents(n1, g, Spot::After).unwrap().state, before, "it is there already");
+    assert_eq!(p.move_contents(n1, n1, Spot::After).unwrap().state, before);
+    assert_eq!(p.move_contents(g, n3, Spot::Last).unwrap_err().code(), "invalid");
+    let c = p.move_contents(g, n4, Spot::Before).unwrap();
+    assert_eq!((c.state.undo.as_deref(), all(c.node)), (Some("Move \u{201c}Insects\u{201d} in the contents"), ["Animals", " Insects", "  The bee +", "  wasp ?", " bee +", " ant +"].map(String::from).to_vec()));
+
+    // A word is found once something has it, and saving the node then leads it there.
+    p.add("wasp").unwrap();
+    assert_eq!(all(None)[3], "  wasp +");
+    let c = p.set_contents(n3, &node("", "wasp")).unwrap();
+    assert_eq!(c.state.undo.as_deref(), Some("Edit \u{201c}wasp\u{201d} in the contents"));
+    assert!(p.contents("", Some(n3)).unwrap().node.unwrap().entry.is_some());
+    assert_eq!(p.set_contents(n3, &node("", "wasp")).unwrap().state, c.state, "nothing changed");
+    assert_eq!(p.set_contents(n3, &ContentsText { slug: "insects".into(), ..node("", "wasp") }).unwrap_err().code(), "invalid");
+    // Nodes follow their entries.
+    p.save(&Draft { headword: "hornet".into(), ..draft(&p, b) }).unwrap();
+    assert_eq!(all(None)[4], " hornet +");
+    p.delete(b).unwrap();
+    assert_eq!(all(None)[2..5], ["  The bee x", "  wasp +", " hornet x"]);
+
+    // Links to nodes.
+    let to = |slug: &str| p.find_contents_link(slug).unwrap();
+    assert_eq!(to("insects/"), Some(ContentsLink { node: g, to: None }));
+    assert_eq!((to("Insects"), to("")), (None, None));
+    p.set_contents(n1, &ContentsText { entry: Some(a), anchor: "#x".into(), slug: "a".into(), ..Default::default() }).unwrap();
+    assert_eq!(to("a"), Some(ContentsLink { node: n1, to: Some(LinkedTo { uid: a, anchor: Some("x".into()) }) }));
+    p.set_contents(n2, &ContentsText { slug: "gone".into(), ..node("x", "gone") }).unwrap();
+    assert_eq!(to("gone"), Some(ContentsLink { node: n2, to: None }));
+
+    // Undo says which node to look at, and that no entry changed.
+    let seen = all(None);
+    let c = p.delete_contents(g).unwrap();
+    assert_eq!((c.state.undo.as_deref(), c.node, c.state.nodes), (Some("Delete \u{201c}Insects\u{201d} and 2 below it from the contents"), Some(n4), 2));
+    let c = p.undo(false, &NoJob).unwrap();
+    assert!(c.contents_changed && !c.entries_changed && c.node.is_some());
+    assert_eq!(all(None), seen);
+    let c = p.redo(false, &NoJob).unwrap();
+    assert_eq!((c.contents_changed, c.node), (true, None));
+    assert_eq!(p.delete_contents(n1).unwrap().node, Some(n4), "the one before it");
+    assert_eq!(p.delete_contents(n4).unwrap().node, Some(t), "the one above it");
+    assert_eq!(p.delete_contents(n4).unwrap_err().code(), "not-found");
+    // A step that changes entries only says nothing about the trees.
+    p.add("x").unwrap();
+    assert!(!p.undo(false, &NoJob).unwrap().contents_changed);
+}
+
+#[test]
+fn contents_trees_come_from_a_file_and_go_into_one() {
+    let dir = Dir::new();
+    let (p, [a, _]) = project(&dir, [("ant", "<p id=\"x\">1</p><a href=\"toc://none\">"), ("bee", "2")]);
+    let file = dir.write("t.toc.json", r#"{"trees":[{"title":"A","children":[{"title":"G","children":[{"entry":"ant","anchor":"x"},{"entry":"ant","anchor":"y"},{"entry":"wasp"},{"entry":"wasp","index":1}]}]},{"title":"B","note":1,"children":[{"entry":"bee","index":3}]},{"title":"Empty"}]}"#);
+    let r = p.import_contents(&file, &NoJob).unwrap();
+    assert!(r.changed.contents_changed && !r.changed.entries_changed);
+    assert_eq!((r.report.trees, r.report.nodes, r.changed.state.nodes, r.changed.state.undo.as_deref()), (2, 6, 6, Some("Import contents trees")));
+    assert_eq!(r.report.remarks.iter().map(|r| (r.kind, r.count)).collect::<Vec<_>>(), [(RemarkKind::NotFound, 2), (RemarkKind::WrongIndex, 1), (RemarkKind::Incomplete, 1), (RemarkKind::UnknownField, 1)]);
+    assert_eq!(lines(&p.contents("", None).unwrap()), ["A", " G ...", "B", " bee +"]);
+
+    // Each line of the check leads to its node.
+    let c = p.check(true, &NoJob).unwrap();
+    assert_eq!((c.contents_nowhere_count, c.contents_links_count, c.contents_anchors_count), (2, 1, 1));
+    assert_eq!((c.problems, c.contents_links[0].word.as_str(), c.contents_links[0].first.as_str()), (3, "none", "ant"));
+    let of = |line: &str, lost| p.contents_of_line(line, lost).unwrap().map(|n| p.contents("", Some(n)).unwrap().node.unwrap());
+    assert_eq!(of(&c.contents_nowhere[0], true).unwrap().word.as_deref(), Some("wasp"));
+    assert_eq!(of(&c.contents_anchors[0], false).unwrap().entry, Some(a));
+    assert!(of("A › nothing", true).is_none());
+
+    // The file that is written has the same trees.
+    let out = dir.join("out.toc.json");
+    assert!(p.export_contents(&out).unwrap().is_empty());
+    let state = p.state().unwrap();
+    assert!(p.remove_contents(&NoJob).unwrap().contents_changed);
+    assert_eq!((p.state().unwrap().trees, p.contents("", None).unwrap().total), (0, 0));
+    assert_eq!(p.export_contents(&out).unwrap_err().code(), "invalid");
+    assert_eq!(p.import_contents(&out, &NoJob).unwrap().changed.state.nodes, state.nodes);
+    p.undo(false, &NoJob).unwrap();
+    p.undo(false, &NoJob).unwrap();
+    assert_eq!(p.state().unwrap().nodes, state.nodes);
+    // Nothing changes when the file isn't one.
+    let wrong = dir.write("w.toc.json", r#"{"children":[{"title":"A","slug":"x y"}]}"#);
+    assert!(p.import_contents(&wrong, &NoJob).is_err() && p.import_contents(&dir.write("e.json", "{}"), &NoJob).is_err());
+    assert_eq!(p.state().unwrap().nodes, state.nodes);
 }
 
 #[test]
@@ -1524,6 +1675,7 @@ fn a_phone_is_shown_the_entry_in_the_editor_and_nothing_else() {
     let mut paths = vec![
         format!("/{outer}"), format!("/{wrong}/"), format!("/{outer}/x"), format!("/{outer}/../"), format!("/{outer}/{id}/page/1"), format!("/{inner}/"), format!("/{inner}/events"), format!("/{inner}/{id}/"),
         format!("{base}page/0"), format!("{base}page/3"), format!("{base}page/x"), format!("{base}page/l1"), format!("{base}res/../../example.odixproj"), format!("{base}res/..%2f..%2fexample.odixproj"), format!("{base}entry/bee"), format!("{base}entry/626565"), format!("/{inner}/entry/626565"), format!("/{outer}/entry/bee"), format!("/{outer}/entry/62656"),
+        format!("{base}contents/626565"), format!("/{inner}/contents/626565"), format!("/{outer}/contents/bee"),
         // Another open project, and Studio's own address for this one.
         format!("/{inner}/{other_id}/page/1"), format!("/{id}/page/1"), format!("/{id}/res/a.css"),
     ];
@@ -1561,6 +1713,20 @@ fn a_phone_is_shown_the_entry_in_the_editor_and_nothing_else() {
     }
     for link in ["wasp", "", "cat"] {
         assert_eq!(follow(link), serde_json::Value::Null, "{link}");
+    }
+    // Links to contents nodes: the entry, and nothing for a heading or a name no node has.
+    let tree = p.add_contents(None, &ContentsText { title: "Contents".into(), ..Default::default() }).unwrap().node.unwrap();
+    for (word, anchor, slug) in [("Bee", "part", "the-bee"), ("", "", "heading")] {
+        p.add_contents(Some((tree, Spot::Last)), &ContentsText { title: "x".into(), word: word.into(), anchor: anchor.into(), slug: slug.into(), ..Default::default() }).unwrap();
+    }
+    let node = |link: &str| serde_json::from_str::<serde_json::Value>(&get(port, &format!("{shell}contents/{}", hex(link)), "").1).unwrap();
+    for link in ["the-bee", "the-bee/"] {
+        let to = node(link);
+        assert_eq!((to["entry"].as_str(), to["anchor"].as_str()), (Some(&*bee.to_string()), Some("part")), "{link}");
+        assert!(get(port, to["path"].as_str().unwrap(), "").1.contains("a saved bee"), "{link}");
+    }
+    for link in ["heading", "bee", ""] {
+        assert_eq!(node(link), serde_json::Value::Null, "{link}");
     }
     // The page of the editor is still there, and Studio's own preview knows nothing of it.
     assert!(get(port, &path, "").1.contains("<b>new</b>"));

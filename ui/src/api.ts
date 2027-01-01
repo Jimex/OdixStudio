@@ -2,8 +2,8 @@
 import {Channel, invoke} from '@tauri-apps/api/core';
 import {said} from './i18n';
 import type {
-  BuildStep, BulkDone, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, Draft, EntryDetail, FoundRow, FoundTexts, FoundView, Generation, Group, Imported, ImportChoices, ImportResult, JobProgress, LibraryFolder, LibraryView, LinkedTo, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, NumberedStyle, PhoneAddress, PhoneTexts, PhoneView, ProjectState, PublishCheck, PublishChoices, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Row, Rows, Search, Settings, SharedLacking, SharedMoved, SharedPlace, SharedView, SnapshotInfo,
-  SolutionView, SourceLook, SourceRelation, Status, StyleUse, TemplateText, TextProblem, Unsaved, UserFiles,
+  BuildStep, BulkDone, Changed, CheckResult, Choice, Chosen, ComparedList, ComparedRow, ComparedTexts, ComparisonView, ContentsImported, ContentsLink, ContentsRow, ContentsText, ContentsView, Draft, EntryDetail, FoundRow, FoundTexts, FoundView, Generation, Group, Imported, ImportChoices, ImportResult, JobProgress, LibraryFolder, LibraryView, LinkedTo, LinksView, ListView, Match, MediaFiles, MediaSource, NewProject, NumberedStyle, PhoneAddress, PhoneTexts, PhoneView, ProjectState, PublishCheck, PublishChoices, Recovered, RedirectRow, RedirectTarget, RedirectView, Replaced, Row, Rows, Search, Settings, SharedLacking, SharedMoved, SharedPlace, SharedView, Shift, SnapshotInfo,
+  SolutionView, SourceLook, SourceRelation, Spot, Status, StyleUse, TemplateText, TextProblem, Unsaved, UserFiles,
 } from './types';
 
 /** An error of the backend: a code that stays the same, and a text, which `failure` puts in the interface's language. */
@@ -92,6 +92,26 @@ export const api = {
   addRedirect: (project: string, key: string, target: RedirectTarget, anchor: string) => invoke<[string, Changed]>('add_redirect', {project, key, target, anchor}),
   setRedirect: (project: string, uid: string, key: string, target: RedirectTarget, anchor: string) => invoke<Changed>('set_redirect', {project, uid, key, target, anchor}),
   deleteRedirect: (project: string, uid: string) => invoke<Changed>('delete_redirect', {project, uid}),
+
+  /** The trees as far as they are open, or the nodes `query` is in. What is above `show` is opened. */
+  contents: (project: string, query: string, show: string | null) => invoke<ContentsView>('contents', {project, query, show}),
+  contentsRows: (project: string, gen: number, start: number, count: number) => invoke<ContentsRow[] | null>('contents_rows', {project, gen, start, count}),
+  /** Shows or hides what is below a node, or below all. `all`: further down too. */
+  openContents: (project: string, node: string | null, open: boolean, all: boolean, show: string | null) => invoke<ContentsView>('open_contents', {project, node, open, all, show}),
+  /** `at`: a node and where the new one goes, seen from it; null for a new tree. */
+  addContents: (project: string, at: [string, Spot] | null, text: ContentsText) => invoke<Changed>('add_contents', {project, at, text}),
+  setContents: (project: string, node: string, text: ContentsText) => invoke<Changed>('set_contents', {project, node, text}),
+  moveContents: (project: string, node: string, at: string, spot: Spot) => invoke<Changed>('move_contents', {project, node, at, spot}),
+  /** Null when there is no way for it. */
+  shiftContents: (project: string, node: string, shift: Shift) => invoke<Changed | null>('shift_contents', {project, node, shift}),
+  deleteContents: (project: string, node: string) => invoke<Changed>('delete_contents', {project, node}),
+  findContentsLink: (project: string, slug: string) => invoke<ContentsLink | null>('find_contents_link', {project, slug}),
+  /** The node a line of the check is about. */
+  contentsOfLine: (project: string, line: string, lost: boolean) => invoke<string | null>('contents_of_line', {project, line, lost}),
+  importContents: (project: string, file: string, progress: (p: JobProgress) => void) => start<ContentsImported>('import_contents', {project, file}, progress),
+  /** Gives the nodes that can't be written as they are. */
+  exportContents: (project: string, file: string) => invoke<string[]>('export_contents', {project, file}),
+  removeContents: (project: string, progress: (p: JobProgress) => void) => start<Changed>('remove_contents', {project}, progress),
 
   templates: (project: string) => invoke<TemplateText[]>('templates', {project}),
   /** Refused when the file no longer holds `old`. Gives the text as it was saved. An empty one removes the file. */

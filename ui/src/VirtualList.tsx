@@ -149,18 +149,21 @@ export interface Keys {
   ctrl: boolean;
 }
 
-const ListRow = memo(({i, y, selected, pick, open, children}: {i: number; y: number; selected: boolean; pick: (i: number, keys: Keys) => void; open: (i: number) => void; children: ReactNode}) => (
-  <div className={selected ? 'row selected' : 'row'} style={{transform: `translateY(${y}px)`}} role="option" aria-selected={selected} aria-posinset={i + 1} data-row={i}
+const ListRow = memo(({i, y, selected, level, unfolded, pick, open, children}: {i: number; y: number; selected: boolean; level?: number; unfolded?: boolean; pick: (i: number, keys: Keys) => void; open: (i: number) => void; children: ReactNode}) => (
+  <div className={selected ? 'row selected' : 'row'} style={{transform: `translateY(${y}px)`}} role={level ? 'treeitem' : 'option'} aria-selected={selected} aria-posinset={level ? undefined : i + 1} aria-level={level} aria-expanded={unfolded} data-row={i}
     onMouseDown={e => pick(i, {shift: e.shiftKey, ctrl: e.ctrlKey})} onDoubleClick={() => open(i)}>
     {children}
   </div>
 ));
 
-export interface ListHandle {
+export interface ListHandle<R = unknown> {
   focus: () => void;
+  /** The row at a place, if it is loaded. */
+  row: (position: number) => R | undefined;
+  scroll: (by: number) => void;
 }
 
-export function VirtualList<R extends object>({label, view, fetch, id, draw, filter, selected, position, chosen, onSelect, onAll, onOpen, ref}: {
+export function VirtualList<R extends object>({label, view, fetch, id, draw, filter, selected, position, chosen, level, onKey, onSelect, onAll, onOpen, ref}: {
   label: string;
   view: View<R>;
   fetch: Fetch<R>;
@@ -174,17 +177,21 @@ export function VirtualList<R extends object>({label, view, fetch, id, draw, fil
   position: number | null;
   /** For lists in which several rows can be selected: whether this one is. */
   chosen?: (position: number) => boolean;
+  /** For a tree: how far in a row is, from 1, and whether what is below it is shown; null without any. */
+  level?: (row: R) => {level: number; open: boolean | null};
+  /** Sees every key first. True: the list does nothing with it. */
+  onKey?: (e: KeyboardEvent) => boolean;
   onSelect: (row: R, position: number, keys: Keys) => void;
   /** Ctrl+A. */
   onAll?: () => void;
   /** A double click or the Enter key. */
   onOpen?: (row: R) => void;
-  ref?: Ref<ListHandle>;
+  ref?: Ref<ListHandle<R>>;
 }) {
   const rows = useRows(fetch, view);
   const list = useVirtualRows(view.total, filter);
   const {first, last} = list;
-  useImperativeHandle(ref, () => ({focus: () => list.ref.current?.focus()}));
+  useImperativeHandle(ref, () => ({focus: () => list.ref.current?.focus(), row: rows.get, scroll: by => void (list.ref.current!.scrollTop += by)}));
   useEffect(() => rows.need(first, last), [first, last, view]);
   useLayoutEffect(() => {
     if (position !== null) list.show(position);
@@ -215,6 +222,7 @@ export function VirtualList<R extends object>({label, view, fetch, id, draw, fil
     if (row) latest.current.onSelect(row, i, keys);
   };
   const key = (e: KeyboardEvent) => {
+    if (onKey?.(e)) return e.preventDefault();
     if (e.ctrlKey && e.key === 'a' && onAll) {
       e.preventDefault();
       return onAll();
@@ -231,11 +239,12 @@ export function VirtualList<R extends object>({label, view, fetch, id, draw, fil
     void go(to, {shift: e.shiftKey, ctrl: false});
   };
   return (
-    <div className="list" ref={list.ref} tabIndex={0} role="listbox" aria-multiselectable={!!onAll} aria-label={label} onKeyDown={key}>
+    <div className="list" ref={list.ref} tabIndex={0} role={level ? 'tree' : 'listbox'} aria-multiselectable={!!onAll} aria-label={label} onKeyDown={key}>
       <div style={{height: list.height, position: 'relative'}}>
         {list.rows.map(([i, y]) => {
           const row = rows.get(i);
-          return <ListRow key={i} i={i} y={y} selected={chosen ? chosen(i) : !!row && id(row) === selected} pick={pick} open={open}>{contents(row)}</ListRow>;
+          const at = row && level?.(row);
+          return <ListRow key={i} i={i} y={y} level={level && (at?.level ?? 1)} unfolded={at?.open ?? undefined} selected={chosen ? chosen(i) : !!row && id(row) === selected} pick={pick} open={open}>{contents(row)}</ListRow>;
         })}
       </div>
     </div>

@@ -4,6 +4,7 @@
 //! Every call names the project it is about. There is no "current project" here.
 
 mod compare;
+mod contents;
 mod drafts;
 mod jobs;
 mod list;
@@ -22,6 +23,7 @@ mod user;
 mod tests;
 
 pub use compare::{Choices, Chosen, ComparedList, ComparedMedia, ComparedRow, ComparedTexts, ComparisonView, EarlierImport, GroupCount, Imported, Names, Outcome, SourceLook, SourceRelation};
+pub use contents::{ContentsImported, ContentsLink, ContentsRemark, ContentsReport, ContentsRow, ContentsText, ContentsView, Leads, RemarkKind, Shift, Spot};
 pub use drafts::{Recovered, Unsaved};
 pub use odix_project::layout::format as format_html;
 pub use jobs::{Cancel, JobProgress, Reporter};
@@ -82,6 +84,17 @@ mod bindings {
         add(crate::RedirectTarget::decl());
         add(crate::RedirectRow::decl());
         add(crate::RedirectView::decl());
+        add(crate::Leads::decl());
+        add(crate::ContentsRow::decl());
+        add(crate::ContentsView::decl());
+        add(crate::ContentsText::decl());
+        add(crate::Spot::decl());
+        add(crate::Shift::decl());
+        add(crate::ContentsLink::decl());
+        add(crate::RemarkKind::decl());
+        add(crate::ContentsRemark::decl());
+        add(crate::ContentsReport::decl());
+        add(crate::ContentsImported::decl());
         add(crate::TemplateText::decl());
         add(crate::TextProblem::decl());
         add(crate::LibraryUse::decl());

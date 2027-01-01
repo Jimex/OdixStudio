@@ -7,6 +7,13 @@ import type {LinkedTo} from './types';
 
 const DELAY = 250;
 
+/** What a clicked link names: what follows `entry://`, or the name of a contents node. */
+export type Link = string | {contents: string};
+const isLink = (x: unknown): x is Link => {
+  const text = typeof x === 'object' && x ? (x as {contents?: unknown}).contents : x;
+  return typeof text === 'string' && text.length < 2000;
+};
+
 export function Preview({id, make, place, onLink}: {
   /** What is shown: as long as it is the same, the page keeps its place when it changes. */
   id: string;
@@ -14,7 +21,7 @@ export function Preview({id, make, place, onLink}: {
   make: () => Promise<string>;
   /** Where to scroll, once for each object: now, or when the page of that entry has loaded. */
   place?: LinkedTo | null;
-  onLink: (link: string) => void;
+  onLink: (link: Link) => void;
 }) {
   // The next page loads behind the one that is shown, so that typing doesn't make it flicker.
   const [pages, setPages] = useState<{uid: string; path: string; shown: boolean}[]>([]);
@@ -61,7 +68,7 @@ export function Preview({id, make, place, onLink}: {
       const from = [...frames.current].find(([, f]) => f.contentWindow === e.source)?.[0];
       if (from && !clicks.current.has(from) && (e.data as {odix?: unknown} | null)?.odix === 'port' && e.ports[0]) {
         clicks.current.set(from, e.ports[0]);
-        e.ports[0].onmessage = c => typeof c.data === 'string' && c.data.length < 2000 && link.current(c.data);
+        e.ports[0].onmessage = c => isLink(c.data) && link.current(typeof c.data === 'string' ? c.data : {contents: c.data.contents});
       }
       if (!shown || e.source !== frames.current.get(shown.path)?.contentWindow) return;
       const m = e.data as {odix?: unknown; y?: unknown} | null;

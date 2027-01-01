@@ -15,7 +15,7 @@ import {connected, PhoneDialog, usePhone} from './Phone';
 import {type ProjectHandle, ProjectPane} from './ProjectPane';
 import {Recover} from './Snapshots';
 import type {ListView, ProjectState, SnapshotInfo, SolutionView} from './types';
-import {entries, redirects} from './words';
+import {entries, nodes, noticed, redirects, trees} from './words';
 
 /** An open project that was looked at. It stays as it is while another one is in view. */
 interface Pane {
@@ -407,7 +407,7 @@ export function App() {
             onImport={(folder, choices, add) =>
               void make(add, async () => {
                 const r = await run(t('Importing'), progress => api.importProject(asked.sources, folder, choices, add, progress));
-                setNotes([t('Imported {entries} and {redirects}.', {entries: entries(r.entries), redirects: redirects(r.redirects)}), ...r.warnings.map(said)]);
+                setNotes([t('Imported {entries} and {redirects}.', {entries: entries(r.entries), redirects: redirects(r.redirects)}), ...(r.contents ? [say([t('The dictionary has {trees} with {nodes}.', {trees: trees(r.contents.trees), nodes: nodes(r.contents.nodes)}), noticed(r.contents)])] : []), ...r.warnings.map(said)]);
                 return r;
               })
             } />

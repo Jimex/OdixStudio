@@ -75,7 +75,7 @@ pub(crate) struct Redirects {
 }
 
 impl Redirects {
-    fn load(&mut self, db: &Database) -> Result<()> {
+    pub fn load(&mut self, db: &Database) -> Result<()> {
         let revision = db.revision()?;
         if self.revision == Some(revision) {
             return Ok(());
@@ -102,6 +102,11 @@ impl Redirects {
     /// Forgets what was read, after the key rules or the whole database changed.
     pub fn reset(&mut self) {
         self.revision = None;
+    }
+
+    /// Whether one of them has this key, by the key rules.
+    pub fn has(&self, key: &str) -> bool {
+        !key.is_empty() && self.items.binary_search_by(|x| x.norm_key.as_str().cmp(key)).is_ok()
     }
 
     /// Shows the redirects whose key or target contains `query`.

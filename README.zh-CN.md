@@ -19,10 +19,11 @@ ODIX Studio 是 [ODIX 格式](https://github.com/Jimex/Odix)的桌面词典编�
 - 一次修改许多词条：在正文或词头中查找和替换、设置状态或删除；替换前会先列出将要改动的内容
 - 找出各词条开头和结尾共有的样式、脚本和标签，并移入模板
 - 重命名词头，同时修改指向它的链接和重定向
+- 供浏览的目录树，可以用拖动或按键编排，词条中的链接可以指向其中的节点
 - 重定向、共享模板、媒体来源和词典设置
 - JSON 词条，字段由您自定：输入时即检查，也可按 JSON Schema 检查；显示方式由视图决定，视图可与词条一同编辑
 - MDict 的编号样式，并显示每个样式有多少词条在使用；以及您自己的数据：一个 JSON 对象和若干完整的文件，构建时会放入词典
-- 撤销和重做词条、重定向和移动过的标记，重启后仍然有效
+- 撤销和重做词条、重定向、目录树和移动过的标记，重启后仍然有效
 - 可以随时恢复的快照；程序崩溃后可找回未保存的文本
 - 项目检查，以及带进度显示、可以取消的构建
 - 手机预览：通过 Wi-Fi 或 USB 数据线，在手机浏览器中边编辑边查看
@@ -68,4 +69,4 @@ node tests/texts.mjs                            # 检查翻译是否完整
 node tests/window/run.mjs target/release/odix-studio.exe
 ```
 
-`tests/window/run.mjs` 会打开十三个窗口（每次六个），并在后台打开 Edge，约需一分钟；设置 `PART=words`、`recovery`、`tabs`、`large`、`solution`、`library`、`compare`、`bulk`、`shared`、`styles`、`publish`、`phone` 或 `languages` 可以只运行其中一部分。`PART=manual` 用于截取手册中的图片，用法见该文件开头。测试使用自己的临时文件夹和浏览器配置。
+`tests/window/run.mjs` 会打开十五个窗口（每次六个），并在后台打开 Edge，约需一分钟；设置 `PART=words`、`recovery`、`tabs`、`large`、`solution`、`library`、`contents`、`compare`、`bulk`、`shared`、`styles`、`json`、`publish`、`phone` 或 `languages` 可以只运行其中一部分。`PART=manual` 用于截取手册中的图片，用法见该文件开头。测试使用自己的临时文件夹和浏览器配置。

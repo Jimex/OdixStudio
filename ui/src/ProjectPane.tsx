@@ -6,6 +6,7 @@ import {api, failure, type Job} from './api';
 import type {Places} from './App';
 import {Check} from './Check';
 import {chooseSource, Compare, inWords, SourceDialog} from './Compare';
+import {Contents} from './Contents';
 import {NewEntry, NewView} from './dialogs';
 import {EntryList, STATUS} from './EntryList';
 import type {Status as PaneStatus} from './Explorer';
@@ -15,7 +16,7 @@ import {JobBar, useJob} from './jobs';
 import {useKeep} from './keep';
 import {useLive} from './live';
 import {Media} from './Media';
-import {Preview} from './Preview';
+import {type Link, Preview} from './Preview';
 import {NotYet, PublishDialog, remarks, today} from './Publish';
 import {Redirects} from './Redirects';
 import {RenameDialog} from './Rename';
@@ -25,16 +26,16 @@ import {Settings, type SettingsHandle} from './Settings';
 import {Shared} from './Shared';
 import {Snapshots, when} from './Snapshots';
 import {type At, type Doc, setSchema, TextEditor} from './TextEditor';
-import type {BulkDone, Changed, CheckResult, ComparisonView, Draft, EntryDetail, FoundView, Generation, JobProgress, LinkedTo, LinksView, ListView, Match, ProjectState, PublishCheck, PublishChoices, Recovered, Rows, SharedView, SourceLook, SourceRelation, Status, TextProblem, Unsaved} from './types';
+import type {BulkDone, Changed, CheckResult, ComparisonView, Draft, EntryDetail, FoundView, Generation, JobProgress, LinkedTo, LinksView, ListView, Match, ProjectState, PublishCheck, PublishChoices, Recovered, Row, Rows, SharedView, SourceLook, SourceRelation, Status, TextProblem, Unsaved} from './types';
 import type {Keys, ListHandle} from './VirtualList';
-import {entries, followed, leading, redirects} from './words';
+import {entries, followed, leading, nodes, noticed, redirects, trees} from './words';
 
 export interface ProjectHandle {
   /** Saves everything that is being edited. False when that failed; the reason is then shown. */
   save: () => Promise<boolean>;
 }
 
-const TABS = {entry: t('Entry'), redirects: t('Redirects'), replace: t('Replace'), templates: t('Templates'), media: t('Media'), settings: t('Settings'), check: t('Check'), compare: t('Comparison'), shared: t('Shared parts')};
+const TABS = {entry: t('Entry'), redirects: t('Redirects'), contents: t('Contents'), replace: t('Replace'), templates: t('Templates'), media: t('Media'), settings: t('Settings'), check: t('Check'), compare: t('Comparison'), shared: t('Shared parts')};
 type Tab = keyof typeof TABS;
 /** The shared parts of every page, and where they go. */
 const PARTS: Record<string, string> = {
@@ -104,7 +105,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
   const [ready, setReady] = useState<{check: PublishCheck; to: string} | null>(null);
   const [published, setPublished] = useState<{folder: string; remarks: string} | null>(null);
   const {job, run} = useJob();
-  const listRef = useRef<ListHandle>(null);
+  const listRef = useRef<ListHandle<Row>>(null);
   const filterRef = useRef<HTMLInputElement>(null);
 
   const [tab, setTab] = useState<Tab>('entry');
@@ -119,6 +120,8 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
   const [settingsDirty, setSettingsDirty] = useState(false);
   const [settingsVersion, setSettingsVersion] = useState(0);
   const [redirectQuery, setRedirectQuery] = useState('');
+  const [contentsQuery, setContentsQuery] = useState('');
+  const [node, setNode] = useState<{uid: string | null} | null>(null);
   const [checked, setChecked] = useState<{result: CheckResult; revision: number} | null>(null);
   // Goes up when something other than the entry changes the page.
   const [page, setPage] = useState(0);
@@ -250,8 +253,27 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
       if (r.entries_changed) {
         showEntry(r.entry, r.position);
         if (!stays) show('entry');
-      } else if (!stays) show('redirects');
+      } else if (!stays) show(r.contents_changed ? 'contents' : 'redirects');
+      if (r.contents_changed) setNode({uid: r.node});
     });
+  const showNode = (uid: string) => {
+    setContentsQuery('');
+    setNode({uid});
+    show('contents');
+  };
+  const importContents = (file: string) => act(async () => {
+    await saveNow();
+    const r = await run(t('Importing contents trees'), progress => api.importContents(project, file, progress));
+    changed(r.changed);
+    setContentsQuery('');
+    setNode({uid: null});
+    setNote(say([t('Imported {trees} with {nodes}.', {trees: trees(r.report.trees), nodes: nodes(r.report.nodes)}), noticed(r.report)]));
+  });
+  const exportContents = (file: string) => act(async () => {
+    const lost = await api.exportContents(project, file);
+    setNote(say([t('The contents trees are in {path}.', {path: file}), lost.length > 0 && t('The file can’t have all of it as it is here: {list}.', {list: join(lost.slice(0, 5).map(said)) + (lost.length > 5 ? '…' : '')})]));
+  });
+  const removeContents = () => void change(() => run(t('Deleting'), progress => api.removeContents(project, progress)));
 
   /** Reads the files again. What was typed into other parts stays, unless `all`. */
   const loadTemplates = async (all: boolean) => {
@@ -562,7 +584,8 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
   };
 
   /** `anchor`: the place in the entry, when it isn't the one the link leads to. */
-  const follow = (link: string, anchor = '') => {
+  const follow = (link: Link, anchor = '') => {
+    if (typeof link !== 'string') return void followNode(link.contents);
     if (!seenWith) show('entry');
     void act(async () => {
       const to = await api.findLink(project, link);
@@ -581,6 +604,23 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
       if (wanted.current === uid) setAim({uid, anchor: anchor || to.anchor});
     });
   };
+  /** A link to a contents node leads to its entry, or else to the node. */
+  const followNode = (name: string) => act(async () => {
+    const to = await api.findContentsLink(project, name);
+    if (!to) throw {code: 'no-node', message: t('No contents node has the name “{name}”.', {name: name.replace(/\/+$/, '')})};
+    if (!to.to) return showNode(to.node);
+    if (!seenWith) show('entry');
+    const {uid, anchor} = to.to;
+    wanted.current = uid;
+    await go(uid);
+    if (wanted.current === uid) setAim({uid, anchor});
+  });
+  /** The node a line of the check is about. */
+  const showLine = (line: string, lost: boolean) => void act(async () => {
+    const uid = await api.contentsOfLine(project, line, lost);
+    if (uid) showNode(uid);
+    else show('contents');
+  });
   const followRedirect = (word: string, uid: string | null, anchor: string) => {
     if (uid) select(uid, null, anchor);
     else follow(encodeURIComponent(word), anchor);
@@ -756,7 +796,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
   }, []);
 
   const editing = tab === 'entry' || tab === 'templates';
-  const covered = tab === 'entry' || tab === 'redirects' || stays;
+  const covered = tab === 'entry' || tab === 'redirects' || tab === 'contents' || stays;
   const several = marks?.gen === view.gen ? marks : null;
   const many = several ? size(several) : 0;
   const removeMarked = () => void changeMarked(t('Deleting'), (rows, show, progress) => api.deleteOf(project, rows, show, progress));
@@ -959,6 +999,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
           {!draft && tab === 'templates' && <p className="empty">{t('Add an entry to see the templates with it.')}</p>}
         </section>
         {panel('redirects', <Redirects project={project} active={tab === 'redirects'} writable={writable} revision={state.revision} query={redirectQuery} onQuery={setRedirectQuery} current={entry} change={change} onFollow={followRedirect} />)}
+        {panel('contents', <Contents project={project} active={tab === 'contents'} writable={writable} busy={!!job} revision={state.revision} query={contentsQuery} onQuery={setContentsQuery} want={node} current={entry} title={state.title} change={change} onFollow={followRedirect} onImport={f => void importContents(f)} onExport={f => void exportContents(f)} onRemove={removeContents} />)}
         {panel('replace', (
           <Replace project={project} content={state.content} found={found} searches={searches} scope={scope} listed={view.total} selected={many} revision={state.revision} busy={!!job || !writable}
             onScope={setScope} onFind={a => void find(a)} onFound={setFound} onReplace={f => void replaceFound(f)}
@@ -975,7 +1016,7 @@ export function ProjectPane({project, first, list, active, shared, commands, sta
               setSettingsVersion(n => n + 1);
             }} />
         ))}
-        {panel('check', <Check result={checked?.result ?? null} stale={!!checked && checked.revision !== state.revision} busy={!!job} onCheck={anchors => void check(anchors)} onRedirect={showRedirect} onPlace={showPlace} />)}
+        {panel('check', <Check result={checked?.result ?? null} stale={!!checked && checked.revision !== state.revision} busy={!!job} onCheck={anchors => void check(anchors)} onRedirect={showRedirect} onNode={showLine} onPlace={showPlace} />)}
         {sharing && (
           <section className="panel" hidden={tab !== 'shared'} role="tabpanel" aria-label={TABS.shared}>
             <Shared project={project} view={sharing.view} entry={entry} names={PARTS} hidden={tab !== 'shared'} revision={state.revision} busy={!!job || !writable} run={run}

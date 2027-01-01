@@ -158,6 +158,30 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .setting small { display: block; color: var(--quiet); margin-top: 3px; font-size: 12px; }
 .panel .row .head:first-child { flex: 0 0 40%; }
 .to { color: var(--quiet); }
+.bar.tools { align-items: center; gap: 6px; border-bottom: 1px solid var(--line); }
+.bar.tools button[aria-label] { padding: 0 6px; }
+.bar.tools .long { display: block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node-form fieldset { display: contents; }
+.bar.fields { flex-wrap: nowrap; padding-bottom: 8px; }
+.bar.fields label { flex: 1 1 0; min-width: 0; white-space: nowrap; }
+.bar.fields label.narrow { flex: 0 0 90px; }
+.bar.fields :is(input, select) { display: block; width: 100%; margin-top: 4px; }
+.bar.does { align-items: center; padding-top: 0; }
+.bar.does label.check { flex: none; margin-left: 8px; }
+.bar.does select { max-width: 260px; }
+.contents { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.contents.dragging { cursor: grabbing; }
+.contents .row { gap: 5px; }
+.contents .row > * { flex: none; }
+.contents .row .in:empty { margin-right: -5px; }
+.contents .twist { display: flex; align-items: center; justify-content: center; width: 18px; height: 24px; border-radius: 4px; color: var(--quiet); }
+.contents .twist:not(.none):hover { background: var(--hover); color: var(--text); }
+.contents .row .name, .contents .row .word { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.contents .row .root { font-weight: 600; }
+.contents .row .word { flex-shrink: 3; color: var(--quiet); }
+.contents .row .grow { flex: 1 0 0; }
+.contents .drop { position: absolute; right: 6px; height: 2px; margin-top: -1px; background: var(--accent); pointer-events: none; }
+.contents .drop.into { height: 28px; margin-top: 0; border: 2px solid var(--accent); border-radius: 6px; background: none; }
 
 .explorer { flex: 0 0 232px; min-width: 0; margin-right: 8px; display: flex; flex-direction: column; user-select: none; }
 .explorer .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

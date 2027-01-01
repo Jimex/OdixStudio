@@ -2,7 +2,7 @@
 import {type ReactNode, useCallback, useEffect, useRef, useState} from 'react';
 import {api, failure, type Job} from './api';
 import {say, t, tx} from './i18n';
-import {Preview} from './Preview';
+import {type Link, Preview} from './Preview';
 import {useTurns} from './selection';
 import {TextDiff} from './TextEditor';
 import type {EntryDetail, FoundTexts, JobProgress, SharedKind, SharedLacking, SharedPart, SharedPlace, SharedView} from './types';
@@ -43,7 +43,7 @@ export function Shared({project, view, entry, names, hidden, revision, busy, run
   onMove: () => void;
   onEnd: () => void;
   onEntry: (uid: string) => void;
-  onLink: (link: string) => void;
+  onLink: (link: Link) => void;
 }) {
   const [show, setShow] = useState<View>('text');
   const [template, setTemplate] = useState('');

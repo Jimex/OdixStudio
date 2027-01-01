@@ -84,13 +84,14 @@ function show(page){
   };
   document.body.append(f);
 }
-async function follow(link,again){
+/* `of`: what the link names, an entry or a contents node. */
+async function follow(link,again,of='entry'){
   asking=true;
   const mine=++turn,hex=[...new TextEncoder().encode(link)].map(b=>b.toString(16).padStart(2,'0')).join('');
-  const page=await fetch('entry/'+hex).then(r=>r.ok?r.json():null,()=>null);
+  const page=await fetch(of+'/'+hex).then(r=>r.ok?r.json():null,()=>null);
   if(mine!==turn)return;
   if(!page){asking=false;return mention(texts.no_entry)}
-  if(!again)history.pushState({link},'');
+  if(!again)history.pushState({link,of},'');
   // Going back leads to where the page was left.
   else if(places.has(page.entry))page.anchor=null;
   show(page);
@@ -99,10 +100,10 @@ addEventListener('message',e=>{
   const m=e.data;
   if(!shown||e.source!==shown.frame.contentWindow||!m)return;
   if(m.odix==='scroll'&&typeof m.y==='number')places.set(shown.entry,m.y);
-  if(m.odix==='entry'&&typeof m.link==='string'&&m.link.length<2000&&tapped()&&!asking&&links<3){links++;follow(m.link)}
+  if((m.odix==='entry'||m.odix==='contents')&&typeof m.link==='string'&&m.link.length<2000&&tapped()&&!asking&&links<3){links++;follow(m.link,false,m.odix)}
 });
 addEventListener('popstate',e=>{
-  if(e.state&&e.state.link)follow(e.state.link,true);
+  if(e.state&&e.state.link)follow(e.state.link,true,e.state.of);
   else if(editor&&editor.path){turn++;show(editor)}
 });
 const events=new EventSource('events');
@@ -482,8 +483,10 @@ impl Shared {
             let policy = format!("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; connect-src {own}/{}/; frame-src {own}/{}/; frame-ancestors 'none'; form-action 'none'; base-uri 'none'", self.shell_key, self.page_key);
             return Answer { status: "200 OK", content_type: "text/html; charset=utf-8", policy, body: self.shell.replace("{nonce}", &nonce).into_bytes(), range: None };
         }
-        if let Some(link) = self.after_key(path, &self.shell_key).and_then(|p| p.strip_prefix("entry/")).and_then(unhex) {
-            let page = self.linked(&link).unwrap_or(serde_json::Value::Null);
+        let after = self.after_key(path, &self.shell_key);
+        let link_in = |place: &str| after.and_then(|p| p.strip_prefix(place)).and_then(unhex);
+        if let Some((link, of_contents)) = link_in("entry/").map(|l| (l, false)).or_else(|| link_in("contents/").map(|l| (l, true))) {
+            let page = self.linked(&link, of_contents).unwrap_or(serde_json::Value::Null);
             return Answer { status: "200 OK", content_type: "application/json", policy: "default-src 'none'".into(), body: page.to_string().into_bytes(), range: None };
         }
         let Some((id, rest)) = self.after_key(path, &self.page_key).and_then(|p| p.split_once('/')) else { return Answer::nothing() };
@@ -529,14 +532,14 @@ impl Shared {
         Some(made(html))
     }
 
-    /// Makes the page of the entry a link leads to.
-    fn linked(&self, link: &str) -> Option<serde_json::Value> {
+    /// Makes the page of the entry a link leads to. `of_contents`: by way of a contents node.
+    fn linked(&self, link: &str, of_contents: bool) -> Option<serde_json::Value> {
         let (project, dark) = {
             let now = locked(&self.now);
             (now.project.upgrade()?, now.dark)
         };
         let base = self.base(&project);
-        let (to, html) = project.linked_page(link, &phone_page(&base, dark)).ok()??;
+        let (to, html) = project.linked_page(link, of_contents, &phone_page(&base, dark)).ok()??;
         let mut now = locked(&self.now);
         now.linked += 1;
         let name = format!("l{}", now.linked);

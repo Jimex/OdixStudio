@@ -11,6 +11,7 @@ The dictionary in the pictures is made up.
 - [The window](#the-window)
 - [Entries](#entries)
 - [Redirects](#redirects)
+- [Contents trees](#contents-trees)
 - [Find and replace](#find-and-replace)
 - [Templates](#templates)
 - [Entries in JSON](#entries-in-json)
@@ -84,7 +85,7 @@ kitty
 
 - **At the top** are the commands: save, undo and redo, **New entry**, **Delete entry**, the build profile, **Build**, **Publish…**, **Snapshots…**, **Import into project…** and **Phone…**.
 - **At the left** is the list of entries with its filter. With a [Solution](#solutions) open, its projects are left of that.
-- **The tabs** are **Entry**, **Redirects**, **Replace**, **Templates**, **Media**, **Settings** and **Check**. **Comparison** and **Shared parts** appear when they are used. A dot on a tab means that something on it isn't saved.
+- **The tabs** are **Entry**, **Redirects**, **Contents**, **Replace**, **Templates**, **Media**, **Settings** and **Check**. **Comparison** and **Shared parts** appear when they are used. A dot on a tab means that something on it isn't saved.
 - **At the bottom** are the progress and the result of long jobs. You can go on editing while a build runs, or cancel it.
 
 ## Entries
@@ -137,6 +138,36 @@ A redirect leads from one word to an entry: whoever looks up *kitty* gets *cat*.
 - **Anchor** leads to a part of the entry: enter the `id` of an element in the entry's HTML, such as `noun` for `<div id="noun">`. The list shows it as **#noun**. Leave it empty to lead to the start. If the entry has no such element, it opens at its start; the [check](#check) can list these redirects. **Show entry** opens the entry and scrolls the preview to that part.
 - In the picture, *kitten* leads to the part of *cat* about young cats.
 - **leads nowhere** marks a redirect whose target no entry has. A build leaves it out.
+
+## Contents trees
+
+![Contents trees](images/contents.png)
+
+A contents tree lets readers browse a dictionary: chapters, topics or an appendix. DictTango shows it in Reading Mode. A dictionary can have several trees, each with its own title.
+
+To make one, press **New tree** and give it a title. Then press **New node** for each line of the tree:
+
+- **Leads to** is the word whose entry the node opens: a headword or the key of a redirect. Leave it empty for a heading, which only holds other nodes. If several entries have the headword, choose one under **Which entry** once the node is added.
+- **Title** is what readers see. Leave it empty to show the headword.
+- **Anchor** leads to a part of the entry, as for [redirects](#redirects).
+- **Name for links** is for links in your entries: with the name `home`, `<a href="toc://home">` leads to this node.
+- **Readers show it open at first** shows at once what is below the node.
+
+The list beside **Add node** says where the new node goes. The form then stays ready for the next one. **Add “…”** adds the entry that is open in the editor with one click.
+
+Click a node to change it. Double-click it, or press Enter, to open its entry. To move a node with everything below it, drag it: onto a node to put it below that one, or between two nodes, where a line shows the place. The arrow buttons do the same, and so do the keys:
+
+| Key | |
+|---|---|
+| → and ← | Open or close a node, or go to the first node below it or the one above it |
+| Alt+↑ and Alt+↓ | Move the node up or down |
+| Alt+→ and Alt+← | Move the node in, below the one before it, or out again |
+| Delete | Delete the node with everything below it |
+
+- With the filter you see the nodes that match, and where they are. Nodes can't be moved while you filter.
+- A node stays with its entry when the entry is renamed. **leads nowhere** marks a word that nothing has, and **a deleted entry** a node whose entry was deleted. A build makes headings of both.
+- **Import trees…** takes the trees of a file in place of all that are here: a `.toc.json` file, [described here](https://github.com/Jimex/Odix/blob/main/docs/toc-input.md), or the `.ncx` file of an e-book. **Export trees…** writes a `.toc.json` file.
+- When you import a dictionary, the trees that come with it are imported too, such as `animals.toc.json` beside `animals.txt`. Importing into a project that is already there leaves its trees as they are.
 
 ## Find and replace
 
@@ -269,9 +300,9 @@ This is for people who write an app of their own for a dictionary. **Your own pr
 
 ![The check](images/check.png)
 
-**Check the project** looks for redirects that lead nowhere or in a circle, media that are missing, problems with libraries, control characters in texts, headwords nobody can look up, and mistakes in [entries in JSON](#entries-in-json) and their views. Links to words without an entry are only mentioned, because many dictionaries have them. Click a line to go to the place.
+**Check the project** looks for redirects that lead nowhere or in a circle, [contents nodes](#contents-trees) and links to them that lead nowhere, media that are missing, problems with libraries, control characters in texts, headwords nobody can look up, and mistakes in [entries in JSON](#entries-in-json) and their views. Links to words without an entry are only mentioned, because many dictionaries have them. Click a line to go to the place.
 
-Tick **Look for missing anchors** to also find redirects whose anchor isn't in the entry. It is off at first, because it takes longer in dictionaries with many such redirects. They are only mentioned, because a script may add the element. Publishing doesn't look for them.
+Tick **Look for missing anchors** to also find redirects and contents nodes whose anchor isn't in the entry. It is off at first, because it takes longer when there are many of them. They are only mentioned, because a script may add the element. Publishing doesn't look for them.
 
 ### Build
 
@@ -325,13 +356,13 @@ Under **Afterwards** you can have the entries that get a text from the source ma
 
 ## Undo, snapshots and recovery
 
-**Undo and Redo** at the top cover entries, redirects, imports and parts moved into the templates, also after Studio was closed. While you type in the editor, Ctrl+Z and Ctrl+Y undo the typing. They don't cover what you change on the **Templates**, **Media** and **Settings** tabs. For templates and settings, a snapshot helps.
+**Undo and Redo** at the top cover entries, redirects, contents trees, imports and parts moved into the templates, also after Studio was closed. While you type in the editor, Ctrl+Z and Ctrl+Y undo the typing. They don't cover what you change on the **Templates**, **Media** and **Settings** tabs. For templates and settings, a snapshot helps.
 
 ![Snapshots](images/snapshots.png)
 
 **Snapshots…** holds earlier states of the project. Studio makes them by itself when a project is opened and every half hour while it is being changed. It keeps the newest three and the last one of each of five days. **Make a snapshot now** makes one that stays until you delete it, which is a good idea before large changes. **Keep** does the same for one that is there.
 
-**Go back** restores entries, redirects, templates, views and settings, and first makes a snapshot of the present state. Media files and your own files aren't in snapshots.
+**Go back** restores entries, redirects, contents trees, templates, views and settings, and first makes a snapshot of the present state. Media files and your own files aren't in snapshots.
 
 **After a crash** Studio offers the texts that weren't saved: **Bring back** or **Discard**. If a project is damaged, it offers to put a snapshot in its place.
 
@@ -403,7 +434,7 @@ A project is an ordinary folder. To copy, move or back it up, close it and take 
 ```
 animals project\
   animals.odixproj     the project; open this one
-  data\project.db      entries, redirects and their history
+  data\project.db      entries, redirects, contents trees and their history
   templates\           the five templates
   views\               the views, if the entries are in JSON
   resources\           media files

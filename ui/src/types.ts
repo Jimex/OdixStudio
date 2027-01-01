@@ -69,7 +69,11 @@ writable: boolean,
  */
 content: string, entries: number, redirects: number, 
 /**
- * Goes up with every change to entries and redirects.
+ * The contents trees, and the nodes in them.
+ */
+trees: number, nodes: number, 
+/**
+ * Goes up with every change to entries, redirects and contents trees.
  */
 revision: number, 
 /**
@@ -79,9 +83,17 @@ undo: string | null, redo: string | null, profiles: Array<string>, default_profi
 
 export type Changed = { state: ProjectState, list: ListView, 
 /**
- * False when no entry was changed, only redirects.
+ * False when no entry was changed, only redirects or contents trees.
  */
 entries_changed: boolean, 
+/**
+ * A contents tree was changed.
+ */
+contents_changed: boolean, 
+/**
+ * The contents node to show: one that changed, if any of them is there.
+ */
+node: string | null, 
 /**
  * The entry to show: the one that changed, or none when it is gone.
  */
@@ -125,6 +137,84 @@ export type RedirectView = { gen: number, total: number, first: Array<RedirectRo
  * The place of the redirect that was asked for, if it is in the view.
  */
 position: number | null, };
+
+export type Leads = "heading" | "entry" | "deleted" | "nowhere";
+
+export type ContentsRow = { uid: string, 
+/**
+ * 0: a tree.
+ */
+depth: number, 
+/**
+ * Without one a node shows its word.
+ */
+title: string | null, 
+/**
+ * The headword of its entry, or the word that nothing had when it was typed or imported.
+ */
+word: string | null, entry: string | null, 
+/**
+ * Which entry of the word it wants, from 0, when not the first.
+ */
+index: number | null, anchor: string | null, slug: string | null, 
+/**
+ * Readers show it open at first.
+ */
+expanded: boolean, leads: Leads, 
+/**
+ * How many nodes are below it, at any depth.
+ */
+below: number, 
+/**
+ * Whether those are in the list now.
+ */
+open: boolean, 
+/**
+ * The names of what is above it, in a list that is filtered.
+ */
+path: string | null, };
+
+export type ContentsView = { gen: number, total: number, first: Array<ContentsRow>, 
+/**
+ * The node that was asked for, and its place if it is in the list.
+ */
+node: ContentsRow | null, position: number | null, 
+/**
+ * Of all trees, whatever the list shows.
+ */
+trees: number, nodes: number, };
+
+export type ContentsText = { title: string, 
+/**
+ * Finds an entry as a lookup does. A word that nothing has is kept as it is.
+ */
+word: string, 
+/**
+ * This one entry, whatever `word` says.
+ */
+entry: string | null, anchor: string, slug: string, expanded: boolean, };
+
+export type Spot = "before" | "after" | "first" | "last";
+
+export type Shift = "up" | "down" | "in" | "out";
+
+export type ContentsLink = { node: string, 
+/**
+ * Its entry; none for a heading.
+ */
+to: LinkedTo | null, };
+
+export type RemarkKind = "not-found" | "wrong-index" | "incomplete" | "unknown-field";
+
+export type ContentsRemark = { kind: RemarkKind, count: number, 
+/**
+ * The first of them, by their path.
+ */
+first: Array<string>, };
+
+export type ContentsReport = { trees: number, nodes: number, remarks: Array<ContentsRemark>, };
+
+export type ContentsImported = { changed: Changed, report: ContentsReport, };
 
 export type TemplateText = { part: string, text: string, };
 
@@ -353,7 +443,19 @@ dead_links: Array<DeadLink>, dead_links_count: number,
  * by way of another is there too. Not problems either: a script may make the element. Empty when
  * they weren't looked for, as before publishing.
  */
-missing_anchors: Array<string>, missing_anchors_count: number, };
+missing_anchors: Array<string>, missing_anchors_count: number, 
+/**
+ * Contents nodes that lead to no entry, by their path.
+ */
+contents_nowhere: Array<string>, contents_nowhere_count: number, 
+/**
+ * Links to contents nodes, by the slug that no node has.
+ */
+contents_links: Array<DeadLink>, contents_links_count: number, 
+/**
+ * As `missing_anchors`, for contents nodes: `path → headword#anchor`.
+ */
+contents_anchors: Array<string>, contents_anchors_count: number, };
 
 export type PublishChoices = { 
 /**
@@ -509,7 +611,11 @@ format: boolean,
  */
 link_anchors: boolean, };
 
-export type ImportResult = { solution: SolutionView, project: string, entries: number, redirects: number, warnings: Array<string>, };
+export type ImportResult = { solution: SolutionView, project: string, entries: number, redirects: number, 
+/**
+ * The contents trees that came with the source, if it has any that can be read.
+ */
+contents: ContentsReport | null, warnings: Array<string>, };
 
 export type JobProgress = { 
 /**
